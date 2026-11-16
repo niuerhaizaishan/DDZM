@@ -884,7 +884,7 @@ def test_chopper_rank_quota_blocks_and_counts():
     _receive(service, "c2", "user-0", "/凿 丙", NOW + timedelta(minutes=1))
 
     texts = _replies(factory)
-    assert any("你今天已经凿了 1 次，达到职级配额（1 次），明天再来吧。" in text for text in texts)
+    assert any("你今天已经凿了 1 次，达到职级配额（1 次），可购买春药并 /使用 商品编号，增加当日一次机会。" in text for text in texts)
     # 第 2 凿被拒：乙只被凿 1 次（被拒的不计入）
     info = repository.get_my_estrus("user-1", PRIMARY_GROUP_CHAT_ID, NOW)
     assert info["chopped_count"] == 1
@@ -1199,7 +1199,7 @@ def test_chopper_quota_counts_across_groups():
         service, "c3", "user-0", "/凿 乙", NOW + timedelta(minutes=1), chatroom_id="group-second"
     )
     assert _joined_text(
-        factory, "你今天已经凿了 2 次，达到职级配额（2 次），明天再来吧。"
+        factory, "你今天已经凿了 2 次，达到职级配额（2 次），可购买春药并 /使用 商品编号，增加当日一次机会。"
     )
     # /我的凿 的凿人统计也是跨群合并：今日 2 次 / 累计 2 次
     _receive(service, "q1", "user-0", "/我的凿", NOW)

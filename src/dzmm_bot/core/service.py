@@ -1,3 +1,4 @@
+from .relationships import RELATIONSHIP_COMMANDS
 from dataclasses import dataclass
 from datetime import datetime
 import logging
@@ -37,6 +38,7 @@ _DIRECT_COMMANDS = {
     "/看骰", "/跳开", "/我的罚款",
     "/设置性别", "/修改性别",
 }
+_DIRECT_COMMANDS.update(RELATIONSHIP_COMMANDS)
 _RANDOM_EVENT_INDEPENDENT_COMMANDS = {
     "/我的称号", "/佩戴称号", "/装备称号", "/编辑称号", "/荣誉榜", "/荣誉历史",
     "/发红包", "/抢红包", "/打赏", "/余额", "/当前游戏", "/随礼",

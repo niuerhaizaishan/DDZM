@@ -2083,6 +2083,8 @@ def test_game_management_lists_commands_employees_and_shop_items(client, headers
 
     assert commands.status_code == 200
     assert {record["command"] for record in commands.json()} == {
+            "/股市", "/亲密度", "/我的亲密度", "/绑定关系", "/同意绑定", "/拒绝绑定", "/撤回绑定",
+            "/我的关系", "/关系详情", "/关系申请", "/修改关系", "/解除关系", "/确认解除关系",
             "/事件投票", "/事件投票情况", "/随机事件时间表", "/q", "/ban", "/是", "/黑历史", "/删除黑历史", "/下一页",
             "/我的称号", "/佩戴称号", "/荣誉榜", "/荣誉历史", "/跳开",
             "/入职", "/我的物品", "/购买", "/使用", "/邀请参与", "/取消使用", "/同意使用", "/拒绝使用", "/打卡", "/余额", "/修改名称", "/编辑档案", "/编辑档案形象", "/我的档案", "/公司的故事集", "/发奖金", "/发红包", "/抢红包", "/打赏", "/我", "/商店", "/帮助", "/当前游戏", "/加入", "/退出", "/开始", "/跳过", "/摸鱼躲猫猫", "/记忆考核", "/答案", "/继续", "/收手", "/投降", "/队伍1", "/队伍2", "/队伍1人员", "/队伍2人员", "/公会赛场次", "/开始对战", "/上场", "/谁是卧底", "/开始投票", "/投票", "/退出谁是卧底", "/结束游戏", "/甩锅游戏", "/甩锅", "/退出甩锅", "/我有你没有", "/发言", "/扣", "/不扣", "/国王游戏", "/国王游戏数据", "/蹦蹦数字炸弹", "/报数", "/德州扑克", "/看牌", "/过牌", "/跟注", "/加注", "/全下", "/弃牌", "/上架暗网", "/取消上架", "/确认", "/报价", "/公开", "/不公开", "/查看暗网", "/确认收货", "/投诉", "/预约公演", "/我的公演预约", "/取消公演预约", "/公演日程", "/延期", "/end", "/购买彩票", "/彩票", "/我的彩票", "/确认彩票", "/取消彩票", "/彩票验证", "/部门", "/部门人数", "/我的部门人数", "/加入部门", "/切换部门", "/部门申请列表", "/同意部门", "/全部同意部门", "/拒绝部门", "/全部拒绝部门", "/职位", "/晋升", "/晋升申请列表", "/同意", "/全部同意", "/拒绝", "/全部拒绝", "/投稿", "/我的投稿", "/撤回投稿", "/上一步", "/取消投稿", "/确认取消投稿", "/确认投稿", "/继续添加", "/事件完成", "/修改身份", "/删除身份", "/修改事件", "/删除事件", "/设置生日", "/我的生日", "/本月生日", "/随礼", "/大话骰子", "/开骰", "/看骰", "/牌局", "/大话骰子数据", "/真心换真心", "/真心换真心数据", "/问题", "/真心", "/罚款", "/我的罚款", "/我的津贴", "/凿", "/允许被凿", "/拒绝被凿", "/我的凿", "/人气榜", "/设置性别"
@@ -4404,3 +4406,18 @@ def test_birthday_flow_end_to_end(client, headers, app_context):
     # 寿星：礼金 20 + 随礼 10 + 打卡双倍 10 = 140；同事：随礼 -10
     assert balances["e2e-a"] == 100 + 20 + 10 + 10
     assert balances["e2e-b"] == 100 - 10
+
+
+def test_relationship_settings_api_validation_and_auth(client, headers):
+    assert client.get('/internal/relationships/dashboard').status_code == 401
+    response = client.patch('/internal/relationships/settings', headers=headers,
+        json={'growth_amount': 4, 'relationship_limit': None})
+    assert response.status_code == 200
+    assert response.json()['growth_amount'] == 4
+    assert client.patch('/internal/relationships/settings', headers=headers,
+        json={'growth_amount': 0}).status_code == 422
+    dashboard = client.get('/internal/relationships/dashboard', headers=headers)
+    assert dashboard.status_code == 200
+    assert dashboard.json()['settings']['relationship_limit'] is None
+    assert client.post('/internal/relationships/actions', headers=headers,
+        json={'action': 'end', 'id': 123, 'reason': ''}).status_code == 422

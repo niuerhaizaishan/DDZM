@@ -212,7 +212,7 @@ def item_category(item: SystemShopItem) -> str | None:
         return CATEGORY_SCRATCH
     if item.effect_type == "event_ad_slot":
         return "event_ad_slot"
-    if item.effect_type in ("ai_quota", "multiplayer_quota"):
+    if item.effect_type in ("ai_quota", "multiplayer_quota", "chop_quota"):
         return CATEGORY_FUNCTION
     if item.effect_type.startswith("adult_"):
         return CATEGORY_ADULT

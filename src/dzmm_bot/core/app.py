@@ -1777,6 +1777,69 @@ def create_app(
             accepted=repository.force_end_shop_common_state(state_id, clock())
         )
 
+    @app.get("/internal/relationships/dashboard")
+    def relationship_dashboard(_: Annotated[None, Depends(authorize)]):
+        return repository.relationship_dashboard()
+
+    @app.patch("/internal/relationships/settings")
+    def relationship_settings(request: dict, _: Annotated[None, Depends(authorize)]):
+        actor = request.pop("_actor", "admin")
+        try:
+            return repository.set_relationship_settings(request, actor=actor)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+
+    @app.post("/internal/relationships/actions")
+    def relationship_action(request: dict, _: Annotated[None, Depends(authorize)]):
+        actor = request.pop("_actor", "admin")
+        try:
+            return repository.relationship_admin_action(request, actor)
+        except (ValueError, KeyError) as exc:
+            raise HTTPException(422, str(exc)) from exc
+
+    @app.get("/internal/stocks/lookup")
+    def stock_lookup(symbol: str, _: Annotated[None, Depends(authorize)]):
+        from .stocks import StockSettings, TencentStockFeed
+        import httpx
+        try:
+            StockSettings(symbols=[symbol])
+            quote = TencentStockFeed().quotes([symbol], clock()).get(symbol)
+            if not quote:
+                raise ValueError("未找到股票行情")
+            return quote
+        except (ValueError, httpx.HTTPError, UnicodeError) as error:
+            raise HTTPException(422, "股票代码无效或行情暂不可用")
+
+    @app.get("/internal/stocks/dashboard")
+    def stock_dashboard(_: Annotated[None, Depends(authorize)]):
+        return repository.stock_admin_snapshot(clock())
+
+    @app.post("/internal/stocks/reports/send")
+    def stock_send_report(request: dict, _: Annotated[None, Depends(authorize)]):
+        try:
+            return repository.stock_admin_send_report(request, clock())
+        except ValueError as error:
+            raise HTTPException(422, str(error))
+
+    @app.get("/internal/stocks/settings")
+    def stock_settings(_: Annotated[None, Depends(authorize)]):
+        return repository.get_stock_settings()
+
+    @app.patch("/internal/stocks/settings")
+    def update_stock_settings(request: dict, _: Annotated[None, Depends(authorize)]):
+        try:
+            actor = request.pop("_actor", "系统")
+            return repository.set_stock_settings(request, actor=actor)
+        except ValueError as error:
+            raise HTTPException(422, str(error))
+
+    @app.post("/internal/stocks/fund")
+    def fund_stock_pool(request: dict, _: Annotated[None, Depends(authorize)]):
+        try:
+            return repository.fund_stock_pool(request.get("amount"), request.get("key"), clock(), actor=request.get("_actor", "系统"))
+        except ValueError as error:
+            raise HTTPException(422, str(error))
+
     @app.get("/internal/game/settings", response_model=GameSettingsResponse)
     def game_settings(
         _: Annotated[None, Depends(authorize)],

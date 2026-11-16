@@ -1,0 +1,363 @@
+from datetime import timedelta
+
+from sqlalchemy import select
+
+from tests.core.test_estrus_chop import _service, _join, _receive, _balance, NOW
+from dzmm_bot.core.schema import UserRecord, IntimacyRecord, RelationshipRecord, RelationshipApplicationRecord, OutboundRecord
+
+
+def setup_people():
+    service, repo, factory = _service()
+    for i, name in enumerate(('甲', '乙', '丙')):
+        _join(service, f'join-{i}', str(i), name, NOW)
+    with repo.transaction(), repo._session() as session:
+        users = list(session.scalars(select(UserRecord).order_by(UserRecord.platform_id)))
+        for u in users:
+            repo._apply_balance_change(u, 2000, 'test', NOW)
+        repo._relationship_intimacy(session, users[0].id, users[1].id).value = 100
+        repo._relationship_intimacy(session, users[0].id, users[2].id).value = 100
+    return service, repo, factory
+
+
+def command(repo, who, text, now=NOW):
+    return repo.relationship_command(str(who), text, now)
+
+
+def test_binding_escrow_multi_relationships_titles_and_replay():
+    service, repo, factory = setup_people()
+    _receive(service, 'bind-1', '0', '/绑定关系 乙 主人 小母狗', NOW)
+    assert _balance(factory, '0') == 1500
+    _receive(service, 'bind-1', '0', '/绑定关系 乙 主人 小母狗', NOW)
+    assert _balance(factory, '0') == 1500
+    assert '无权' in command(repo, 2, '/同意绑定 1')
+    assert '成功' in command(repo, 1, '/同意绑定 1')
+    assert '已处理' in command(repo, 1, '/同意绑定 1')
+    assert '你是乙的主人' in command(repo, 0, '/我的关系')
+    assert '你是甲的小母狗' in command(repo, 1, '/我的关系')
+    assert '已经绑定' in command(repo, 0, '/绑定关系 乙 爱人 爱人')
+    assert '申请 #2' in command(repo, 0, '/绑定关系 丙 爱人 爱人')
+    assert '成功' in command(repo, 2, '/同意绑定 2')
+    assert _balance(factory, '0') == 1000
+    listing = command(repo, 0, '/我的关系')
+    assert '2. 你是丙的爱人' in listing
+    assert 'R2' not in listing
+    assert '1. 你是甲的爱人' in command(repo, 2, '/我的关系')
+    assert '（R2）' in command(repo, 2, '/关系详情 1')
+
+
+def test_refund_expiry_and_no_duplicate_refund():
+    _, repo, factory = setup_people()
+    command(repo, 0, '/绑定关系 乙 主人 小母狗')
+    assert '关闭' in command(repo, 1, '/拒绝绑定 1')
+    assert _balance(factory, '0') == 2000
+    command(repo, 1, '/拒绝绑定 1')
+    assert _balance(factory, '0') == 2000
+    command(repo, 0, '/绑定关系 乙 主人 小母狗')
+    repo.expire_relationship_applications(NOW + timedelta(hours=25))
+    assert _balance(factory, '0') == 2000
+    assert 'expired' in command(repo, 1, '/同意绑定 2', NOW + timedelta(hours=25))
+
+
+def test_reverse_title_change_and_confirmed_end():
+    _, repo, factory = setup_people()
+    command(repo, 0, '/绑定关系 乙 主人 小母狗')
+    command(repo, 1, '/同意绑定 1')
+    assert '称谓变更' in command(repo, 1, '/修改关系 R1 饲养员 小猫')
+    assert '主人' in command(repo, 0, '/我的关系')
+    command(repo, 0, '/同意绑定 2')
+    assert '你是乙的小猫' in command(repo, 0, '/我的关系')
+    assert '你是甲的饲养员' in command(repo, 1, '/我的关系')
+    assert '请先' in command(repo, 1, '/确认解除关系 R1')
+    command(repo, 1, '/解除关系 R1')
+    assert '已解除' in command(repo, 1, '/确认解除关系 R1')
+    assert '冷却' in command(repo, 0, '/绑定关系 乙 爱人 爱人')
+    assert _balance(factory, '0') == 1500
+
+
+def test_limit_rechecked_and_snapshot_fee_threshold():
+    _, repo, factory = setup_people()
+    command(repo, 0, '/绑定关系 乙 爱人 爱人')
+    command(repo, 0, '/绑定关系 丙 爱人 爱人')
+    repo.set_relationship_settings({'relationship_limit': 1, 'fee': 900})
+    assert '成功' in command(repo, 1, '/同意绑定 1')
+    assert '费用已退回' in command(repo, 2, '/同意绑定 2')
+    assert _balance(factory, '0') == 1500
+
+
+def test_growth_config_clamps_and_shared_pair():
+    _, repo, factory = setup_people()
+    repo.set_relationship_settings({'growth_percent': 100, 'growth_amount': 7})
+    with repo.transaction(), repo._session() as session:
+        users = list(session.scalars(select(UserRecord).order_by(UserRecord.platform_id)))
+        row = repo._relationship_intimacy(session, users[0].id, users[1].id)
+        row.value = 98
+        assert repo._relationship_growth(session, users[1].id, users[0].id) == (2, 100)
+        assert repo._relationship_growth(session, users[0].id, users[1].id) == (0, 100)
+    repo.set_relationship_settings({'growth_percent': 0})
+    with repo.transaction(), repo._session() as session:
+        assert repo._relationship_growth(session, users[0].id, users[1].id)[0] == 0
+
+
+def test_admin_close_refund_and_adjustment():
+    _, repo, factory = setup_people()
+    command(repo, 0, '/绑定关系 乙 爱人 爱人')
+    repo.relationship_admin_action({'action': 'close', 'id': 1, 'reason': '测试关闭'}, 'operator')
+    assert _balance(factory, '0') == 2000
+    with factory() as session:
+        users = list(session.scalars(select(UserRecord).order_by(UserRecord.platform_id)))
+    repo.relationship_admin_action({'action': 'intimacy', 'user_a': str(users[0].id), 'user_b': str(users[1].id), 'value': 25, 'reason': '纠正'}, 'operator')
+    assert '25/100' in command(repo, 0, '/亲密度 乙')
+
+
+
+
+def test_pending_title_change_invalidated_by_end_and_admin_reason_required():
+    import pytest
+    _, repo, factory = setup_people()
+    command(repo, 0, '/绑定关系 乙 爱人 爱人')
+    command(repo, 1, '/同意绑定 1')
+    command(repo, 0, '/修改关系 R1 主人 小猫')
+    repo.relationship_admin_action({'action': 'end', 'id': 1, 'reason': '纠正'}, 'operator')
+    assert 'relationship_ended' in command(repo, 1, '/同意绑定 2')
+    with pytest.raises(ValueError):
+        repo.relationship_admin_action({'action': 'end', 'id': 1, 'reason': ''}, 'operator')
+
+
+def test_relationship_migration_upgrade_and_downgrade():
+    import importlib.util
+    from pathlib import Path
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+    from sqlalchemy import create_engine, MetaData, Table, Column, Integer, Uuid, inspect
+    path = Path('migrations/versions/20261114_108_relationships.py')
+    spec = importlib.util.spec_from_file_location('relationship_migration', path)
+    migration = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(migration)
+    engine = create_engine('sqlite:///:memory:')
+    metadata = MetaData()
+    Table('users', metadata, Column('id', Uuid, primary_key=True))
+    Table('estrus_chops', metadata, Column('id', Integer, primary_key=True))
+    metadata.create_all(engine)
+    with engine.begin() as connection:
+        migration.op = Operations(MigrationContext.configure(connection))
+        migration.upgrade()
+        assert 'relationship_applications' in inspect(connection).get_table_names()
+        assert 'potion_used' in [c['name'] for c in inspect(connection).get_columns('estrus_chops')]
+        migration.downgrade()
+        assert 'relationships' not in inspect(connection).get_table_names()
+
+
+def test_relationship_private_commands_and_notifications():
+    from dzmm_bot.core.schema import DirectChatRecord
+    service, repo, factory = setup_people()
+    with factory.begin() as session:
+        session.add(DirectChatRecord(platform_user_id='1', chatroom_id='direct-1', discovered_at=NOW))
+    _receive(service, 'private-bind', '0', '/绑定关系 乙 爱人 爱人', NOW,
+        source_type='direct', chatroom_id='direct-0')
+    assert _balance(factory, '0') == 1500
+    with factory() as session:
+        assert any(r.destination_chatroom_id == 'direct-1' and '申请 #1' in r.text
+            for r in session.scalars(select(OutboundRecord)))
+
+
+def test_personal_number_migration_backfills_both_roles_and_ended_rows():
+    import importlib.util
+    from pathlib import Path
+    from uuid import uuid4
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+    from sqlalchemy import create_engine, MetaData, Table, Column, Integer, Uuid, inspect, text
+
+    def load(filename):
+        spec = importlib.util.spec_from_file_location(filename, Path('migrations/versions') / filename)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+
+    base = load('20261114_108_relationships.py')
+    numbers = load('20261115_109_relationship_personal_numbers.py')
+    engine = create_engine('sqlite:///:memory:')
+    metadata = MetaData()
+    Table('users', metadata, Column('id', Uuid, primary_key=True))
+    Table('estrus_chops', metadata, Column('id', Integer, primary_key=True))
+    metadata.create_all(engine)
+    a, b, c = (uuid4().hex for _ in range(3))
+    with engine.begin() as connection:
+        operations = Operations(MigrationContext.configure(connection))
+        base.op = numbers.op = operations
+        base.upgrade()
+        for i, (sender, target) in enumerate(((a, b), (c, a), (b, c)), start=1):
+            connection.execute(text(
+                "INSERT INTO relationships (id,user_a,user_b,title_a,title_b,created_at,ended_at) "
+                "VALUES (:id,:a,:b,'爱人','爱人',:now,:ended)"
+            ), {'id': i, 'a': sender, 'b': target, 'now': NOW,
+                'ended': NOW if i == 1 else None})
+        numbers.upgrade()
+        assert connection.execute(text(
+            'SELECT personal_number_a,personal_number_b FROM relationships ORDER BY id'
+        )).all() == [(1, 1), (1, 2), (2, 2)]
+        columns = {col['name']: col for col in inspect(connection).get_columns('relationships')}
+        assert not columns['personal_number_a']['nullable']
+        assert not columns['personal_number_b']['nullable']
+        numbers.downgrade()
+        assert 'personal_number_a' not in {col['name'] for col in inspect(connection).get_columns('relationships')}
+        assert connection.scalar(text('SELECT count(*) FROM relationships')) == 3
+        base.downgrade()
+
+
+def test_private_acceptance_announces_binding_in_group():
+    service, repo, factory = setup_people()
+    from dzmm_bot.core.schema import DirectChatRecord, PRIMARY_GROUP_CHAT_ID
+    with factory.begin() as session:
+        session.add(DirectChatRecord(platform_user_id='1', chatroom_id='direct-1', discovered_at=NOW))
+    command(repo, 0, '/绑定关系 乙 主人 小母狗')
+    result = repo.relationship_command('1', '/同意绑定 1', NOW, group_chat_id=PRIMARY_GROUP_CHAT_ID)
+    assert '关系确认成功' in result
+    with factory() as session:
+        rows = list(session.scalars(select(OutboundRecord)))
+        assert any(
+            r.group_chat_id == PRIMARY_GROUP_CHAT_ID
+            and r.destination_chatroom_id == 'group-main'
+            and '关系绑定成功' in r.text
+            for r in rows
+        )
+
+
+
+def test_chop_reply_shows_named_intimacy_when_unchanged_growing_and_full():
+    for percent, value, expected in (
+        (0, 35, '糯糯与紫苑的亲密度未增加（当前 35/100）。'),
+        (100, 35, '糯糯与紫苑的亲密度 +1（当前 36/100）。'),
+        (100, 99, '糯糯与紫苑的亲密度 +1（当前 100/100）。'),
+        (100, 100, '糯糯与紫苑的亲密度未增加（当前 100/100）。'),
+    ):
+        service, repo, factory = _service()
+        _join(service, 'copy-a', 'a', '糯糯', NOW)
+        _join(service, 'copy-b', 'b', '紫苑', NOW)
+        repo.set_relationship_settings({'growth_percent': percent, 'growth_amount': 1, 'fee': 700})
+        with repo.transaction(), repo._session() as session:
+            users = list(session.scalars(select(UserRecord).order_by(UserRecord.platform_id)))
+            repo._relationship_intimacy(session, users[0].id, users[1].id).value = value
+        _receive(service, 'copy-chop', 'a', '/凿 紫苑', NOW)
+        with factory() as session:
+            replies = [r.text for r in session.scalars(select(OutboundRecord)) if expected in r.text]
+        assert len(replies) == 1
+        reply = replies[0]
+        if value == 99:
+            assert '亲密度已满！可花费 700 摸鱼币' in reply
+            assert reply.endswith('/绑定关系 紫苑 我的称谓 对方称谓')
+        else:
+            assert reply.endswith(expected)
+
+
+def test_manual_potion_activation_daily_attempts_and_replay():
+    from dataclasses import asdict
+    from dzmm_bot.core.schema import UserItemRecord, PRIMARY_GROUP_CHAT_ID
+    service, repo, factory = setup_people()
+    settings = asdict(repo.get_estrus_settings())
+    settings['chopper_rank_quotas'] = {str(r.id): 1 for r in repo.list_ranks()}
+    settings['chop_cooldown_seconds'] = 60
+    repo.set_estrus_settings(**settings)
+    potion = repo.add_item('春药', '每日/凿的次数+1。', 10, 20)
+    with factory.begin() as session:
+        user = session.scalar(select(UserRecord).where(UserRecord.platform_id == '0'))
+        inventory = UserItemRecord(user_id=user.id, item_id=potion.id, quantity=5)
+        session.add(inventory)
+        session.flush()
+        inventory_id = inventory.id
+    def chop(at=NOW):
+        return repo.execute_estrus_chop('0', target_platform_id='1', now=at, group_chat_id=PRIMARY_GROUP_CHAT_ID)
+    assert chop().status == 'ok'
+    assert chop(at=NOW+timedelta(minutes=2)).status == 'chopper_limit'
+    with factory() as session:
+        assert session.get(UserItemRecord, inventory_id).quantity == 5
+    for i, text in enumerate(('/凿 不存在的人', '/凿 乙', '/凿')):
+        use_id = f'activate-{i}'
+        _receive(service, use_id, '0', f'/使用 {potion.public_number}', NOW)
+        _receive(service, use_id, '0', f'/使用 {potion.public_number}', NOW)
+        _receive(service, f'paid-attempt-{i}', '0', text, NOW)
+        _receive(service, f'paid-attempt-{i}', '0', text, NOW)
+        with factory() as session:
+            assert session.get(UserItemRecord, inventory_id).quantity == 4-i
+            user = session.scalar(select(UserRecord).where(UserRecord.platform_id == '0'))
+            assert repo._chop_bonus_remaining(session, user, NOW) == 0
+    _receive(service, 'activate-unused', '0', f'/使用 {potion.public_number}', NOW)
+    with factory() as session:
+        user = session.scalar(select(UserRecord).where(UserRecord.platform_id == '0'))
+        assert repo._chop_bonus_remaining(session, user, NOW) == 1
+        assert repo._chop_bonus_remaining(session, user, NOW+timedelta(days=1)) == 0
+
+
+def test_manual_potion_free_first_combo_and_growth():
+    from dataclasses import asdict
+    from dzmm_bot.core.schema import UserItemRecord, PRIMARY_GROUP_CHAT_ID
+    service, repo, factory = setup_people()
+    settings = asdict(repo.get_estrus_settings())
+    settings.update(chopper_rank_quotas={str(r.id): 1 for r in repo.list_ranks()}, combo_chop_enabled=True, chop_cooldown_seconds=0)
+    repo.set_estrus_settings(**settings)
+    potion = repo.add_item('春药', '每日/凿的次数+1。', 10, 20)
+    with factory.begin() as session:
+        user = session.scalar(select(UserRecord).where(UserRecord.platform_id == '0'))
+        session.add(UserItemRecord(user_id=user.id, item_id=potion.id, quantity=3))
+    for i in range(3):
+        _receive(service, f'combo-use-{i}', '0', f'/使用 {potion.public_number}', NOW)
+    result = repo.execute_estrus_chop('0', target_platform_id='1', times=3, now=NOW, group_chat_id=PRIMARY_GROUP_CHAT_ID)
+    assert result.times_executed == 3
+    assert result.potion_consumed == 2
+    assert result.potion_remaining == 1
+    result = repo.execute_estrus_chop('0', target_platform_id='1', now=NOW, group_chat_id=PRIMARY_GROUP_CHAT_ID)
+    assert result.potion_consumed == 1
+    assert result.potion_remaining == 0
+
+
+def test_manual_potion_free_priority_and_cooldown_attempt():
+    from dataclasses import asdict
+    from dzmm_bot.core.schema import UserItemRecord, PRIMARY_GROUP_CHAT_ID
+    service, repo, factory = setup_people()
+    settings = asdict(repo.get_estrus_settings())
+    settings.update(chopper_rank_quotas={str(r.id): 1 for r in repo.list_ranks()}, chop_cooldown_seconds=60)
+    repo.set_estrus_settings(**settings)
+    potion = repo.add_item('春药', '每日/凿的次数+1。', 10, 20)
+    with factory.begin() as session:
+        user = session.scalar(select(UserRecord).where(UserRecord.platform_id == '0'))
+        session.add(UserItemRecord(user_id=user.id, item_id=potion.id, quantity=2))
+    _receive(service, 'activate-before-free', '0', f'/使用 {potion.public_number}', NOW)
+    with factory() as session:
+        user = session.scalar(select(UserRecord).where(UserRecord.platform_id == '0'))
+        assert repo._chop_bonus_remaining(session, user, NOW) == 1
+    _receive(service, 'use-free-first', '0', '/凿 乙', NOW)
+    with factory() as session:
+        user = session.scalar(select(UserRecord).where(UserRecord.platform_id == '0'))
+        assert repo._chop_bonus_remaining(session, user, NOW) == 1
+    for _ in range(2):
+        _receive(service, 'cooldown-paid-attempt', '0', '/凿 乙', NOW)
+    with factory() as session:
+        reply = session.scalar(select(OutboundRecord).where(OutboundRecord.text.contains('凿冷却中')))
+        assert reply is not None
+        assert '已消耗额外凿次数 1 次' in reply.text
+        user = session.scalar(select(UserRecord).where(UserRecord.platform_id == '0'))
+        assert repo._chop_bonus_remaining(session, user, NOW) == 0
+        inventory = session.scalar(select(UserItemRecord).where(UserItemRecord.user_id == user.id, UserItemRecord.item_id == potion.id))
+        assert inventory.quantity == 1
+    result = repo.execute_estrus_chop('0', target_platform_id='1', now=NOW+timedelta(minutes=2), group_chat_id=PRIMARY_GROUP_CHAT_ID)
+    assert result.status == 'chopper_limit'
+    with factory() as session:
+        assert session.get(UserItemRecord, inventory.id).quantity == 1
+
+
+def test_me_shows_only_latest_active_relationship_with_correct_title():
+    from dzmm_bot.core.commands import GroupCommandHandler
+    _, repo, factory = setup_people()
+    handler = GroupCommandHandler(repo)
+    assert '关系：暂无' in handler._me('0', NOW)
+    command(repo, 0, '/绑定关系 乙 主人 小母狗')
+    command(repo, 1, '/同意绑定 1')
+    assert '关系：甲的小母狗' in handler._me('1', NOW)
+    command(repo, 0, '/绑定关系 丙 爱人 爱人', NOW+timedelta(minutes=1))
+    command(repo, 2, '/同意绑定 2', NOW+timedelta(minutes=1))
+    reply = handler._me('0', NOW+timedelta(minutes=2))
+    assert '关系：丙的爱人' in reply
+    assert '关系：乙的主人' not in reply
+    assert reply.count('关系：') == 1
+    repo.relationship_admin_action({'action':'end','id':2,'reason':'测试解除'},'test')
+    assert '关系：乙的主人' in handler._me('0', NOW+timedelta(minutes=3))

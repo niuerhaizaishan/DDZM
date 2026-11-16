@@ -1,0 +1,494 @@
+"""Cross-group intimacy and consensual relationships, settled with wallet escrow."""
+from datetime import timedelta
+from uuid import UUID
+import random
+import unicodedata
+
+from pydantic import BaseModel, ConfigDict, Field, StrictBool
+from sqlalchemy import select, or_, and_, func
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+
+from .schema import (BEIJING, beijing_now, UserRecord, IntimacyRecord,
+    RelationshipControlRecord, RelationshipRecord, RelationshipApplicationRecord,
+    RelationshipAuditRecord, RelationshipConfirmationRecord)
+
+RELATIONSHIP_COMMANDS = {
+    '/亲密度', '/我的亲密度', '/绑定关系', '/同意绑定', '/拒绝绑定', '/撤回绑定',
+    '/我的关系', '/关系详情', '/关系申请', '/修改关系', '/解除关系', '/确认解除关系',
+}
+
+
+class RelationshipSettings(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    growth_enabled: StrictBool = True
+    applications_enabled: StrictBool = True
+    growth_percent: int = Field(default=30, ge=0, le=100, strict=True)
+    growth_amount: int = Field(default=1, ge=1, le=100, strict=True)
+    threshold: int = Field(default=100, ge=1, le=100, strict=True)
+    fee: int = Field(default=500, ge=0, le=999999, strict=True)
+    expiry_hours: int = Field(default=24, ge=1, le=720, strict=True)
+    relationship_limit: int | None = Field(default=None, ge=1, le=10000, strict=True)
+    pending_limit: int = Field(default=10, ge=1, le=100, strict=True)
+    rebind_cooldown_hours: int = Field(default=24, ge=0, le=720, strict=True)
+
+
+def pair_key(a, b):
+    return ':'.join(sorted((str(a), str(b))))
+
+
+def pair_filter(model, a, b):
+    return or_(and_(model.user_a == a, model.user_b == b),
+               and_(model.user_a == b, model.user_b == a))
+
+
+def number(value):
+    return int(value.lstrip('Rr#'))
+
+
+class RelationshipsMixin:
+    @staticmethod
+    def _personal_number(row, user_id):
+        return row.personal_number_a if row.user_a == user_id else row.personal_number_b
+
+    @staticmethod
+    def _relationship_for_personal_number(session, user_id, value):
+        return session.scalar(select(RelationshipRecord).where(
+            RelationshipRecord.ended_at.is_(None),
+            or_(and_(RelationshipRecord.user_a == user_id, RelationshipRecord.personal_number_a == value),
+                and_(RelationshipRecord.user_b == user_id, RelationshipRecord.personal_number_b == value)),
+        ))
+
+    def _next_personal_number(self, session, user_id):
+        values = []
+        for row in session.scalars(select(RelationshipRecord).where(or_(RelationshipRecord.user_a == user_id, RelationshipRecord.user_b == user_id))).all():
+            values.append(self._personal_number(row, user_id))
+        return max(values, default=0) + 1
+
+    def _relationship_control(self, session, *, lock=False):
+        if lock:
+            self._lock_gameplay_gate(session)
+        insert = pg_insert if session.bind.dialect.name == 'postgresql' else sqlite_insert
+        session.execute(insert(RelationshipControlRecord).values(
+            id=1, settings=RelationshipSettings().model_dump()
+        ).on_conflict_do_nothing(index_elements=['id']))
+        query = select(RelationshipControlRecord).where(RelationshipControlRecord.id == 1)
+        if lock:
+            query = query.with_for_update().execution_options(populate_existing=True)
+        return session.scalar(query)
+
+    def _relationship_audit(self, session, actor, action, detail, now):
+        session.add(RelationshipAuditRecord(actor=str(actor), action=action, detail=detail, created_at=now))
+
+    def get_relationship_settings(self):
+        with self.transaction(), self._session() as session:
+            return dict(self._relationship_control(session).settings)
+
+    def set_relationship_settings(self, changes, actor='admin'):
+        with self.transaction(), self._session() as session:
+            row = self._relationship_control(session, lock=True)
+            before = dict(row.settings)
+            row.settings = RelationshipSettings(**{**before, **changes}).model_dump()
+            self._relationship_audit(session, actor, 'settings', {'before': before, 'after': row.settings}, beijing_now())
+            return dict(row.settings)
+
+    def _relationship_intimacy(self, session, a, b):
+        key = pair_key(a, b)
+        row = session.get(IntimacyRecord, key)
+        if row is None:
+            a, b = sorted((a, b), key=str)
+            row = IntimacyRecord(pair=key, user_a=a, user_b=b, value=0)
+            session.add(row)
+            session.flush()
+        return row
+
+    def _relationship_growth(self, session, a, b):
+        # Call after locking the two users, like every intimacy writer.
+        settings = self._relationship_control(session).settings
+        row = self._relationship_intimacy(session, a, b)
+        if not settings['growth_enabled'] or not settings['growth_percent']:
+            return 0, row.value
+        gain = 0
+        if row.value < 100 and random.random() * 100 < settings['growth_percent']:
+            gain = min(settings['growth_amount'], 100 - row.value)
+            row.value += gain
+        return gain, row.value
+
+    def _relationship_notify(self, session, user_id, text):
+        from .schema import DirectChatRecord, EstrusChopRecord, GroupChatRecord
+        user = session.get(UserRecord, user_id)
+        destination = session.scalar(select(DirectChatRecord.chatroom_id).where(DirectChatRecord.platform_user_id == user.platform_id))
+        if destination:
+            self.enqueue_system_outbound(text, delivery_kind='direct', destination_chatroom_id=destination)
+            return
+        group = session.scalar(select(GroupChatRecord).join(EstrusChopRecord, EstrusChopRecord.group_chat_id == GroupChatRecord.id).where(
+            or_(EstrusChopRecord.chopper_user_id == user_id, EstrusChopRecord.target_user_id == user_id),
+            GroupChatRecord.deleted_at.is_(None), GroupChatRecord.listening_enabled.is_(True),
+        ).order_by(EstrusChopRecord.created_at.desc()).limit(1))
+        if group and group.chatroom_id:
+            self.enqueue_system_outbound(f'{user.display_name}：{text}', group_chat_id=group.id, destination_chatroom_id=group.chatroom_id)
+
+    def _relationship_close(self, session, application, status, now):
+        if application.status != 'pending':
+            return
+        if application.fee:
+            user = session.scalar(select(UserRecord).where(UserRecord.id == application.sender_id).with_for_update())
+            self._apply_balance_change(user, application.fee, 'relationship_unfreeze', now,
+                                       memo=f'关系申请 #{application.id} {status}')
+        application.status = status
+        application.processed_at = now
+        for uid in (application.sender_id, application.target_id):
+            self._relationship_notify(session, uid, f'关系申请 #{application.id} 已关闭（{status}），申请费用 {application.fee} 币已退回申请人。')
+
+    def expire_relationship_applications(self, now):
+        with self.transaction(), self._session() as session:
+            self._relationship_control(session, lock=True)
+            for app in session.scalars(select(RelationshipApplicationRecord).where(
+                RelationshipApplicationRecord.status == 'pending',
+                RelationshipApplicationRecord.expires_at <= now,
+            ).order_by(RelationshipApplicationRecord.id)).all():
+                self._relationship_close(session, app, 'expired', now)
+
+    def _relationship_capacity(self, session, user_id, settings):
+        limit = settings['relationship_limit']
+        count = session.scalar(select(func.count()).select_from(RelationshipRecord).where(
+            or_(RelationshipRecord.user_a == user_id, RelationshipRecord.user_b == user_id),
+            RelationshipRecord.ended_at.is_(None)))
+        return limit is None or count < limit
+
+    def _relationship_end(self, session, row, reason, now):
+        row.ended_at, row.reason = now, reason
+        for uid in (row.user_a, row.user_b):
+            self._relationship_notify(session, uid, f'关系 R{row.id} 已解除，原因：{reason}。亲密度保留，费用不退。')
+        for app in session.scalars(select(RelationshipApplicationRecord).where(
+            RelationshipApplicationRecord.relationship_id == row.id,
+            RelationshipApplicationRecord.status == 'pending')).all():
+            self._relationship_close(session, app, 'relationship_ended', now)
+
+    @staticmethod
+    def _relationship_target(session, token, reference):
+        if reference:
+            return session.scalar(select(UserRecord).where(UserRecord.platform_id == reference))
+        token = token.lstrip('@')
+        employee_token = token.lstrip('#')
+        candidates = list(session.scalars(select(UserRecord).where(or_(
+            UserRecord.display_name == token, UserRecord.platform_nickname == token,
+            UserRecord.employee_number == int(employee_token) if employee_token.isdecimal() else False,
+        ))).all())
+        if len(candidates) != 1:
+            raise ValueError('未找到唯一员工，请使用工号或引用对方消息。')
+        return candidates[0]
+
+    def relationship_command(self, platform_id, content, now, reference=None, group_chat_id=None):
+        try:
+            with self.transaction(), self._session() as session:
+                # All application writers take the control lock before wallet locks.
+                control = self._relationship_control(session, lock=True)
+                self.expire_relationship_applications(now)
+                settings = control.settings
+                user = session.scalar(select(UserRecord).where(UserRecord.platform_id == platform_id).with_for_update())
+                if user is None:
+                    return '请先入职。'
+                parts = content.split()
+                command, args = parts[0], parts[1:]
+                if command in {'/亲密度', '/绑定关系'}:
+                    expected = 2 if command == '/绑定关系' else 0
+                    if len(args) == expected and reference:
+                        target = self._relationship_target(session, '', reference)
+                    elif len(args) == expected + 1:
+                        target = self._relationship_target(session, args.pop(0), None)
+                    else:
+                        return '用法：/绑定关系 对方 我的称谓 对方称谓；/亲密度 对方。也可引用对方消息省略目标。'
+                    if target.id == user.id:
+                        return '不能与自己建立关系。'
+                    from .repository import _CHOP_BOT_PLATFORM_IDS, _CHOP_BOT_ACCOUNT_NAMES
+                    if target.platform_id in _CHOP_BOT_PLATFORM_IDS or target.display_name in _CHOP_BOT_ACCOUNT_NAMES:
+                        return '不能与机器人建立关系。'
+                    # Stable ordering matches the chop writer.
+                    list(session.scalars(select(UserRecord).where(UserRecord.id.in_([user.id, target.id])).order_by(UserRecord.id).with_for_update()))
+                    intimacy = self._relationship_intimacy(session, user.id, target.id)
+                    active = session.scalar(select(RelationshipRecord).where(pair_filter(RelationshipRecord, user.id, target.id), RelationshipRecord.ended_at.is_(None)))
+                    if command == '/亲密度':
+                        pending = session.scalar(select(RelationshipApplicationRecord).where(
+                            or_(and_(RelationshipApplicationRecord.sender_id == user.id, RelationshipApplicationRecord.target_id == target.id), and_(RelationshipApplicationRecord.sender_id == target.id, RelationshipApplicationRecord.target_id == user.id)), RelationshipApplicationRecord.status == 'pending'))
+                        return f'你与{target.display_name}的亲密度：{intimacy.value}/100\n' + (f'已绑定：R{active.id}' if active else '尚未绑定') + (f'\n待处理申请：#{pending.id}' if pending else '')
+                    if not settings['applications_enabled']:
+                        return '关系新申请已关闭。'
+                    if intimacy.value < settings['threshold']:
+                        return f"亲密度不足，需要 {settings['threshold']}，当前 {intimacy.value}。"
+                    if active:
+                        return f'你们已经绑定，请使用 /修改关系 {self._personal_number(active, user.id)} 我的称谓 对方称谓。'
+                    for uid in (user.id, target.id):
+                        if not self._relationship_capacity(session, uid, settings):
+                            return '有一方的关系数量已达后台上限。'
+                    ended = session.scalar(select(RelationshipRecord).where(pair_filter(RelationshipRecord, user.id, target.id), RelationshipRecord.ended_at.is_not(None)).order_by(RelationshipRecord.ended_at.desc()))
+                    if ended and now < ended.ended_at + timedelta(hours=settings['rebind_cooldown_hours']):
+                        return '你们仍在解除关系后的重新绑定冷却中。'
+                    if user.balance < settings['fee']:
+                        return f"摸鱼币不足，需要 {settings['fee']} 币。"
+                    return self._relationship_create_application(session, user, target, args, None, settings, now)
+                if command == '/我的亲密度':
+                    page = max(1, int(args[0])) if args else 1
+                    rows = session.scalars(select(IntimacyRecord).where(or_(IntimacyRecord.user_a == user.id, IntimacyRecord.user_b == user.id)).order_by(IntimacyRecord.value.desc(), IntimacyRecord.pair).offset((page-1)*10).limit(10)).all()
+                    return f'【我的亲密度】第 {page} 页\n' + ('\n'.join(f'{session.get(UserRecord, r.user_b if r.user_a == user.id else r.user_a).display_name}：{r.value}/100' for r in rows) or '暂无记录。')
+                if command == '/关系申请':
+                    page = max(1, int(args[0])) if args else 1
+                    rows = session.scalars(select(RelationshipApplicationRecord).where(or_(RelationshipApplicationRecord.sender_id == user.id, RelationshipApplicationRecord.target_id == user.id), RelationshipApplicationRecord.status == 'pending').order_by(RelationshipApplicationRecord.id.desc()).offset((page-1)*10).limit(10)).all()
+                    return f'【关系申请】第 {page} 页\n' + ('\n'.join(self._relationship_application_text(session, a, user.id) for a in rows) or '暂无待处理申请。')
+                if command in {'/同意绑定', '/拒绝绑定', '/撤回绑定'}:
+                    if len(args) != 1:
+                        return f'用法：{command} 申请编号'
+                    app = session.get(RelationshipApplicationRecord, number(args[0]))
+                    if app is None or user.id != (app.sender_id if command == '/撤回绑定' else app.target_id):
+                        return '申请不存在或你无权处理。'
+                    if app.status != 'pending':
+                        return f'该申请已处理：{app.status}。'
+                    if command != '/同意绑定':
+                        self._relationship_close(session, app, 'withdrawn' if command == '/撤回绑定' else 'rejected', now)
+                        return '申请已关闭，冻结费用已退回。'
+                    sender = session.scalar(select(UserRecord).where(UserRecord.id == app.sender_id).with_for_update())
+                    if app.relationship_id:
+                        row = session.get(RelationshipRecord, app.relationship_id)
+                        if row is None or row.ended_at:
+                            self._relationship_close(session, app, 'invalid', now)
+                            return '原关系已解除，申请失效。'
+                        if row.user_a == app.sender_id:
+                            row.title_a, row.title_b = app.title_sender, app.title_target
+                        else:
+                            row.title_b, row.title_a = app.title_sender, app.title_target
+                    else:
+                        value = self._relationship_intimacy(session, sender.id, user.id).value
+                        existing = session.scalar(select(RelationshipRecord).where(pair_filter(RelationshipRecord, sender.id, user.id), RelationshipRecord.ended_at.is_(None)))
+                        if value < app.threshold or existing or any(not self._relationship_capacity(session, uid, settings) for uid in (sender.id, user.id)):
+                            self._relationship_close(session, app, 'invalid', now)
+                            return '当前亲密度或关系数量不满足条件，申请关闭，费用已退回。'
+                        row = RelationshipRecord(user_a=sender.id, user_b=user.id, title_a=app.title_sender, title_b=app.title_target,
+                                                 personal_number_a=self._next_personal_number(session, sender.id),
+                                                 personal_number_b=self._next_personal_number(session, user.id), created_at=now)
+                        session.add(row)
+                        session.flush()
+                    app.status, app.processed_at = 'accepted', now
+                    self._relationship_audit(session, platform_id, 'accepted', {'application': app.id, 'relationship': row.id, 'settled_fee': app.fee}, now)
+                    self._relationship_notify(session, sender.id, f'关系 R{row.id} 已确认！{self._relationship_line(session, row, sender.id)}')
+                    self._relationship_announce_accepted(session, row, group_chat_id)
+                    return f'关系确认成功！R{row.id}\n{self._relationship_line(session, row, user.id)}\n申请费用 {app.fee} 摸鱼币已结算。'
+                if command == '/我的关系':
+                    page = max(1, int(args[0])) if args else 1
+                    rows = session.scalars(select(RelationshipRecord).where(or_(RelationshipRecord.user_a == user.id, RelationshipRecord.user_b == user.id), RelationshipRecord.ended_at.is_(None)).order_by(RelationshipRecord.id.desc()).offset((page-1)*10).limit(10)).all()
+                    count = session.scalar(select(func.count()).select_from(RelationshipApplicationRecord).where(or_(RelationshipApplicationRecord.sender_id == user.id, RelationshipApplicationRecord.target_id == user.id), RelationshipApplicationRecord.status == 'pending'))
+                    return f'【我的关系】第 {page} 页\n' + ('\n'.join(f'{self._personal_number(r, user.id)}. {self._relationship_line(session, r, user.id)}' for r in rows) or '暂无关系。') + f'\n待处理申请：{count} 份，使用 /关系申请 查看。'
+                if not args:
+                    return f'用法：{command} 关系编号' + (' 我的称谓 对方称谓' if command == '/修改关系' else '')
+                try:
+                    personal_number = number(args[0])
+                except (TypeError, ValueError):
+                    return '关系序号格式错误，请使用 /我的关系 中显示的个人序号。'
+                row = self._relationship_for_personal_number(session, user.id, personal_number)
+                if row is None:
+                    return '关系不存在或你无权操作。'
+                if command == '/关系详情':
+                    value = self._relationship_intimacy(session, row.user_a, row.user_b).value
+                    return f'【关系 {self._personal_number(row, user.id)}（R{row.id}）】\n{self._relationship_line(session, row, user.id)}\n亲密度：{value}/100\n绑定时间：{row.created_at:%Y-%m-%d %H:%M}\n已绑定：{max(0, ((row.ended_at or now)-row.created_at).days)} 天\n状态：' + ('已解除' if row.ended_at else '生效中')
+                if row.ended_at:
+                    return '该关系已解除。'
+                if command == '/修改关系':
+                    if len(args) != 3:
+                        return '用法：/修改关系 关系编号 我的新称谓 对方新称谓'
+                    target = session.get(UserRecord, row.user_b if row.user_a == user.id else row.user_a)
+                    return self._relationship_create_application(session, user, target, args[1:], row.id, settings, now)
+                if command == '/解除关系':
+                    confirmation = session.get(RelationshipConfirmationRecord, user.id)
+                    if confirmation is None:
+                        confirmation = RelationshipConfirmationRecord(user_id=user.id, relationship_id=row.id, expires_at=now+timedelta(minutes=5))
+                        session.add(confirmation)
+                    confirmation.relationship_id, confirmation.expires_at = row.id, now + timedelta(minutes=5)
+                    return f'{self._relationship_line(session, row, user.id)}\n解除后费用不退，亲密度保留。5 分钟内发送 /确认解除关系 {personal_number}'
+                if command == '/确认解除关系':
+                    confirmation = session.get(RelationshipConfirmationRecord, user.id)
+                    if not confirmation or confirmation.relationship_id != row.id or confirmation.expires_at <= now:
+                        return '请先发送 /解除关系 关系编号，确认有效期为 5 分钟。'
+                    self._relationship_end(session, row, '用户主动解除', now)
+                    session.delete(confirmation)
+                    self._relationship_audit(session, platform_id, 'ended', {'relationship': row.id}, now)
+                    return f'关系 R{row.id} 已解除，亲密度保留，费用不退。'
+        except (ValueError, IndexError) as exc:
+            return str(exc) if isinstance(exc, ValueError) and not str(exc).startswith('invalid literal') else '参数格式错误，请检查编号、页码和称谓。'
+
+    def _relationship_create_application(self, session, user, target, titles, relationship_id, settings, now):
+        if any(not 1 <= len(t) <= 12 or any(c.isspace() or unicodedata.category(c).startswith('C') for c in t) for t in titles):
+            return '双方称谓须为 1～12 个字，不能含空格、换行或控制字符。'
+        pending = session.scalar(select(RelationshipApplicationRecord).where(
+            or_(and_(RelationshipApplicationRecord.sender_id == user.id, RelationshipApplicationRecord.target_id == target.id), and_(RelationshipApplicationRecord.sender_id == target.id, RelationshipApplicationRecord.target_id == user.id)), RelationshipApplicationRecord.status == 'pending'))
+        if pending:
+            return f'你们已有待处理申请 #{pending.id}。'
+        count = session.scalar(select(func.count()).select_from(RelationshipApplicationRecord).where(RelationshipApplicationRecord.sender_id == user.id, RelationshipApplicationRecord.status == 'pending'))
+        if count >= settings['pending_limit']:
+            return '发出的待处理申请数量已达上限。'
+        fee = 0 if relationship_id else settings['fee']
+        app = RelationshipApplicationRecord(sender_id=user.id, target_id=target.id, relationship_id=relationship_id, title_sender=titles[0], title_target=titles[1], fee=fee, threshold=settings['threshold'], status='pending', created_at=now, expires_at=now+timedelta(hours=settings['expiry_hours']))
+        session.add(app)
+        session.flush()
+        if fee:
+            # Escrow is physically removed from spendable balance; every existing
+            # consumer already reads that balance. Refund exactly once on close.
+            self._apply_balance_change(user, -fee, 'relationship_freeze', now, memo=f'关系申请 #{app.id} 冻结')
+        self._relationship_audit(session, user.platform_id, 'application', {'application': app.id, 'fee': fee}, now)
+        text = self._relationship_application_text(session, app, target.id)
+        self._relationship_notify(session, target.id, text)
+        return text
+
+    @staticmethod
+    def _relationship_application_text(session, app, viewer):
+        sender, target = session.get(UserRecord, app.sender_id), session.get(UserRecord, app.target_id)
+        return (f'【{"称谓变更" if app.relationship_id else "关系绑定"}申请 #{app.id}】'
+                f'（{"发出" if viewer == app.sender_id else "收到"}）\n'
+                f'{sender.display_name}将成为：{target.display_name}的{app.title_sender}\n'
+                f'{target.display_name}将成为：{sender.display_name}的{app.title_target}\n'
+                f'费用：{sender.display_name}支付 {app.fee} 币，已冻结；拒绝、撤回或超时退回\n'
+                f'截止：{app.expires_at:%Y-%m-%d %H:%M}\n'
+                f'/同意绑定 {app.id} 或 /拒绝绑定 {app.id}；申请人可 /撤回绑定 {app.id}')
+
+    @staticmethod
+    def _relationship_line(session, row, viewer):
+        other = session.get(UserRecord, row.user_b if row.user_a == viewer else row.user_a)
+        mine, theirs = (row.title_a, row.title_b) if row.user_a == viewer else (row.title_b, row.title_a)
+        return f'你是{other.display_name}的{mine}；{other.display_name}是你的{theirs}'
+
+    def _relationship_announce_accepted(self, session, row, group_chat_id=None):
+        """Announce an accepted relationship in a group, including private approvals."""
+        from .schema import GroupChatRecord
+
+        group = session.get(GroupChatRecord, group_chat_id) if group_chat_id else None
+        if group is None or group.deleted_at is not None or not group.listening_enabled or not group.chatroom_id:
+            group = session.scalar(select(GroupChatRecord).where(
+                GroupChatRecord.deleted_at.is_(None),
+                GroupChatRecord.listening_enabled.is_(True),
+                GroupChatRecord.chatroom_id.is_not(None),
+            ).order_by(GroupChatRecord.created_at, GroupChatRecord.id).limit(1))
+        if group is None or not group.chatroom_id:
+            return
+        first = session.get(UserRecord, row.user_a)
+        second = session.get(UserRecord, row.user_b)
+        if first is None or second is None:
+            return
+        text = (
+            f'【关系绑定成功】{first.display_name}与{second.display_name}已建立关系！\n'
+            f'{first.display_name}是{second.display_name}的{row.title_a}；'
+            f'{second.display_name}是{first.display_name}的{row.title_b}。'
+        )
+        self.enqueue_system_outbound(
+            text,
+            group_chat_id=group.id,
+            destination_chatroom_id=group.chatroom_id,
+        )
+
+    def relationship_dashboard(self):
+        with self.transaction(), self._session() as session:
+            self.expire_relationship_applications(beijing_now())
+            def dump(row):
+                return {c.name: (v.isoformat() if hasattr(v, 'isoformat') else str(v) if isinstance(v, UUID) else v) for c in row.__table__.columns for v in [getattr(row, c.name)]}
+            return {'settings': self.get_relationship_settings(),
+                'users': [{'id': str(u.id), 'name': u.display_name, 'number': u.employee_number} for u in session.scalars(select(UserRecord).order_by(UserRecord.employee_number))],
+                'relationships': [dump(r) for r in session.scalars(select(RelationshipRecord).order_by(RelationshipRecord.id.desc()))],
+                'applications': [dump(r) for r in session.scalars(select(RelationshipApplicationRecord).order_by(RelationshipApplicationRecord.id.desc()))],
+                'intimacy': [dump(r) for r in session.scalars(select(IntimacyRecord).order_by(IntimacyRecord.value.desc()))],
+                'audit': [dump(r) for r in session.scalars(select(RelationshipAuditRecord).order_by(RelationshipAuditRecord.id.desc()).limit(200))]}
+
+    def relationship_admin_action(self, request, actor):
+        reason = request.get('reason', '').strip()
+        if not reason or len(reason) > 500:
+            raise ValueError('请填写 1～500 字的操作原因。')
+        now = beijing_now()
+        with self.transaction(), self._session() as session:
+            self._relationship_control(session, lock=True)
+            action = request.get('action')
+            if action == 'intimacy':
+                ids = sorted((UUID(request['user_a']), UUID(request['user_b'])), key=str)
+                users = list(session.scalars(select(UserRecord).where(UserRecord.id.in_(ids)).order_by(UserRecord.id).with_for_update()))
+                value = request.get('value')
+                if len(users) != 2 or type(value) is not int or not 0 <= value <= 100:
+                    raise ValueError('请选择两个不同的有效员工，亲密度为 0～100 整数。')
+                row = self._relationship_intimacy(session, *ids)
+                request = {**request, 'before': row.value}
+                row.value = value
+            elif action == 'end':
+                row = session.get(RelationshipRecord, int(request['id']))
+                if not row or row.ended_at:
+                    raise ValueError('关系不存在或已解除。')
+                self._relationship_end(session, row, reason, now)
+            elif action == 'close':
+                row = session.get(RelationshipApplicationRecord, int(request['id']))
+                if not row or row.status != 'pending':
+                    raise ValueError('申请不存在或已处理。')
+                self._relationship_close(session, row, 'admin_closed', now)
+            else:
+                raise ValueError('不支持的操作。')
+            self._relationship_audit(session, actor, action, request, now)
+            return {'ok': True}
+
+
+    def _chop_bonus_remaining(self, session, user, now):
+        from .schema import ShopItemUseRecord
+        start = now.astimezone(BEIJING).replace(hour=0, minute=0, second=0, microsecond=0)
+        uses = session.scalars(select(ShopItemUseRecord).where(
+            ShopItemUseRecord.user_id == user.id, ShopItemUseRecord.state == 'completed',
+            ShopItemUseRecord.created_at >= start, ShopItemUseRecord.created_at < start + timedelta(days=1))).all()
+        total = sum(1 for use in uses if (use.item_snapshot or {}).get('effect_type') == 'chop_quota')
+        spent = session.scalars(select(RelationshipAuditRecord).where(
+            RelationshipAuditRecord.actor == user.platform_id, RelationshipAuditRecord.action == 'chop_credit_used',
+            RelationshipAuditRecord.created_at >= start, RelationshipAuditRecord.created_at < start + timedelta(days=1))).all()
+        return max(0, total - sum(row.detail['quantity'] for row in spent))
+
+    def _spend_chop_bonus(self, session, user, count, now):
+        if count:
+            self._relationship_audit(session, user.platform_id, 'chop_credit_used', {'quantity': count}, now)
+            session.flush()
+
+    def consume_chop_attempt_potion(self, platform_id, now):
+        """Spend an activated daily attempt, never consume backpack inventory here."""
+        from .schema import EstrusChopRecord
+        with self.transaction(), self._session() as session:
+            self._relationship_control(session, lock=True)
+            settings = self._estrus_settings_row(session)
+            if not settings.enabled:
+                return False
+            user = session.scalar(select(UserRecord).where(UserRecord.platform_id == platform_id).with_for_update())
+            if user is None:
+                return False
+            quota = self._estrus_chopper_daily_quota(session, user, settings)
+            if quota is None:
+                return False
+            start = now.astimezone(BEIJING).replace(hour=0, minute=0, second=0, microsecond=0)
+            free_used = session.scalar(select(func.count()).select_from(EstrusChopRecord).where(
+                EstrusChopRecord.chopper_user_id == user.id,
+                EstrusChopRecord.created_at >= start,
+                EstrusChopRecord.created_at < start + timedelta(days=1),
+                EstrusChopRecord.potion_used.is_(False))) or 0
+            if free_used < quota or self._chop_bonus_remaining(session, user, now) < 1:
+                return False
+            self._spend_chop_bonus(session, user, 1, now)
+            return True
+
+    def execute_estrus_chop(self, chopper_platform_id, *, prepaid_potion=None, **kwargs):
+        from dataclasses import replace
+        with self.transaction(), self._session() as session:
+            self._relationship_control(session, lock=True)
+            if prepaid_potion is None:
+                prepaid_potion = self.consume_chop_attempt_potion(chopper_platform_id, kwargs['now'])
+            result = self._execute_estrus_chop(chopper_platform_id, prepaid_potion=prepaid_potion, **kwargs)
+            if prepaid_potion and result.status != 'ok':
+                result = replace(result, potion_consumed=1)
+            return result
+
+
+    def latest_relationship_label(self, user_id):
+        with self._session() as session:
+            row = session.scalar(select(RelationshipRecord).where(
+                or_(RelationshipRecord.user_a == user_id, RelationshipRecord.user_b == user_id),
+                RelationshipRecord.ended_at.is_(None),
+            ).order_by(RelationshipRecord.created_at.desc(), RelationshipRecord.id.desc()).limit(1))
+            if row is None:
+                return '暂无'
+            other_id, title = (row.user_b, row.title_a) if row.user_a == user_id else (row.user_a, row.title_b)
+            other = session.get(UserRecord, other_id)
+            return f'{other.display_name}的{title}'

@@ -1,3 +1,4 @@
+from .relationships import RelationshipsMixin, RELATIONSHIP_COMMANDS
 from collections.abc import Iterator, Sequence
 from copy import deepcopy
 from contextlib import contextmanager
@@ -16,6 +17,7 @@ from urllib.parse import parse_qs, urlencode, urlsplit, urlunsplit
 from uuid import UUID, uuid4
 
 from decimal import Decimal
+from .stocks import StockExchangeMixin
 from sqlalchemy import and_, delete, exists, func, or_, select, text, union_all, update
 from sqlalchemy.dialects.postgresql import insert as postgresql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
@@ -1510,6 +1512,11 @@ class EstrusChopResult:
     daily_received_limit: int = 0
     candidate_labels: tuple[str, ...] = ()
     stopped_reason: str | None = None
+    potion_consumed: int = 0
+    potion_remaining: int = 0
+    intimacy_gain: int = 0
+    intimacy_now: int | None = None
+    intimacy_reached: bool = False
 
 
 # /凿 特殊目标：群体称呼、自称与机器人不是可凿对象，给出专属文案而不是
@@ -2699,6 +2706,7 @@ class GroupBanInProgressError(RuntimeError):
 
 
 _COMMAND_DEFINITIONS = (
+    ("/股市", "/股市 [行情 股票代码／规则／持仓／买入 股票代码 金额／卖出 持仓号／确认 订单号／战报／流水]", "查看 A 股行情并用摸鱼币投资"),
     ("/我的称号", "/我的称号", "查看当前可佩戴称号和历史获得次数"),
     ("/佩戴称号", "/佩戴称号 序号", "选择佩戴称号（/装备称号、/编辑称号 等效），序号 0 取消佩戴"),
     ("/荣誉榜", "/荣誉榜", "查看当前周期的荣誉称号获得者"),
@@ -3069,7 +3077,7 @@ class CompanyLotteryOverview:
     employees: tuple[CompanyLotteryEmployeeTotal, ...]
 
 
-class CoreRepository(ShopManagementMixin, HonorsMixin):
+class CoreRepository(RelationshipsMixin, ShopManagementMixin, HonorsMixin, StockExchangeMixin):
     def __init__(
         self,
         session_factory: sessionmaker[Session],
@@ -3968,7 +3976,7 @@ class CoreRepository(ShopManagementMixin, HonorsMixin):
     def ensure_command_definitions(self) -> None:
         with self._session() as session:
             dialect_name = session.get_bind().dialect.name
-            for command, syntax, description in _COMMAND_DEFINITIONS:
+            for command, syntax, description in (*_COMMAND_DEFINITIONS, *((c, c, "亲密度与双向称谓关系；发送指令查看用法") for c in sorted(RELATIONSHIP_COMMANDS))):
                 values = {"command": command, "syntax": syntax, "description": description}
                 if dialect_name == "postgresql":
                     statement = postgresql_insert(CommandDefinitionRecord).values(**values)
@@ -15757,7 +15765,7 @@ class CoreRepository(ShopManagementMixin, HonorsMixin):
         collapsed = re.sub(r"\s*\n+\s*", "", text)[:CLIMAX_MAX_CHARS]
         return collapsed or None
 
-    def execute_estrus_chop(
+    def _execute_estrus_chop(
         self,
         chopper_platform_id: str,
         *,
@@ -15765,12 +15773,14 @@ class CoreRepository(ShopManagementMixin, HonorsMixin):
         target_name: str | None = None,
         note: str | None = None,
         times: int = 1,
+        prepaid_potion: bool = False,
         now: datetime,
         group_chat_id: UUID,
     ) -> EstrusChopResult:
         now = now.astimezone(BEIJING)
         with self.transaction():
             with self._session() as session:
+                relationship_settings = self._relationship_control(session, lock=True).settings
                 settings = self._estrus_settings_row(session)
                 if not settings.enabled:
                     return EstrusChopResult("disabled")
@@ -15896,15 +15906,27 @@ class CoreRepository(ShopManagementMixin, HonorsMixin):
                         )
                         or 0
                     )
-                    if given_today >= quota:
+                free_used = given_today
+                if quota is not None:
+                    free_used -= int(session.scalar(select(func.count()).select_from(EstrusChopRecord).where(
+                        EstrusChopRecord.chopper_user_id == chopper.id,
+                        EstrusChopRecord.created_at >= day_start,
+                        EstrusChopRecord.created_at < day_start + timedelta(days=1),
+                        EstrusChopRecord.potion_used.is_(True),
+                    )) or 0)
+                requested_times = times
+                free_remaining = max(0, quota - free_used) if quota is not None else times
+                if quota is not None and times > free_remaining:
+                    bonus_available = self._chop_bonus_remaining(session, chopper, now)
+                    available = free_remaining + int(prepaid_potion) + bonus_available
+                    if available == 0:
                         return EstrusChopResult(
                             "chopper_limit",
                             chopper_name=chopper.display_name,
                             today_chops_given=given_today,
                             daily_chops_limit=quota,
                         )
-                    # 连凿自动截断到今日剩余配额
-                    times = min(times, quota - given_today)
+                    times = min(times, available)
                 state = self._estrus_state_row(
                     session, group_chat_id, target.id
                 )
@@ -15951,6 +15973,9 @@ class CoreRepository(ShopManagementMixin, HonorsMixin):
                 g_spot_hits = 0
                 climax_count = 0
                 executed = 0
+                total_intimacy_gain = 0
+                intimacy_now = None
+                intimacy_reached = False
                 stopped_reason = None
                 for _ in range(times):
                     if (
@@ -15999,11 +16024,17 @@ class CoreRepository(ShopManagementMixin, HonorsMixin):
                             chopper, -coins_deducted, "estrus_chop_cost", now
                         )
                     state.updated_at = now
+                    intimacy_gain, intimacy_now = self._relationship_growth(session, chopper.id, target.id)
+                    total_intimacy_gain += intimacy_gain
+                    if intimacy_now is not None and intimacy_gain and intimacy_now - intimacy_gain < relationship_settings['threshold'] <= intimacy_now:
+                        intimacy_reached = True
                     session.add(
                         EstrusChopRecord(
                             group_chat_id=group_chat_id,
                             chopper_user_id=chopper.id,
                             target_user_id=target.id,
+                            potion_used=executed >= free_remaining,
+                            intimacy_gain=intimacy_gain,
                             heat_gain=heat_gain,
                             coins=coins,
                             coins_deducted=coins_deducted,
@@ -16025,6 +16056,11 @@ class CoreRepository(ShopManagementMixin, HonorsMixin):
                         today_chops_received=received_today,
                         daily_received_limit=target_daily_limit,
                     )
+                if stopped_reason is None and executed < requested_times:
+                    stopped_reason = "chopper_limit"
+                potion_consumed = max(0, executed - free_remaining)
+                to_consume = max(0, potion_consumed - int(prepaid_potion))
+                self._spend_chop_bonus(session, chopper, to_consume, now)
                 # 连凿中无论爆表几次，高潮长文只生成一段（最后一击视角）
                 climax_text = None
                 if climax_count > 0:
@@ -16048,6 +16084,11 @@ class CoreRepository(ShopManagementMixin, HonorsMixin):
                     note=note,
                     times_requested=times,
                     times_executed=executed,
+                    potion_consumed=potion_consumed,
+                    potion_remaining=self._chop_bonus_remaining(session, chopper, now),
+                    intimacy_gain=total_intimacy_gain,
+                    intimacy_now=intimacy_now,
+                    intimacy_reached=intimacy_reached,
                     heat_gain=total_heat_gain,
                     # 单凿爆表显示满值 X/X（heat 已清零）；连凿显示当前累计
                     heat_now=(
@@ -30720,6 +30761,7 @@ class CoreRepository(ShopManagementMixin, HonorsMixin):
         self.run_shop_card_jobs(now)
         self.run_company_lottery_jobs(now)
         self.run_birthday_jobs(now)
+        self.run_stock_jobs(now)
         with self.transaction():
             with self._session() as session:
                 self._lock_gameplay_gate(session)
@@ -30735,6 +30777,7 @@ class CoreRepository(ShopManagementMixin, HonorsMixin):
                         else self.group_chat_destination(game.group_chat_id)
                     ),
                 )
+            self.expire_relationship_applications(now)
             for game in self.expire_memory_assessment_duels(now):
                 if game.status == "waiting_expired":
                     self.enqueue_system_outbound(
@@ -33363,6 +33406,14 @@ class CoreRepository(ShopManagementMixin, HonorsMixin):
         return int(session.scalar(select(func.max(ItemRecord.public_number))) or 0) + 1
 
     def _ensure_shop_catalog(self, session: Session) -> None:
+        # Activate legacy custom 春药 without replacing its price or stock.
+        for potion in session.scalars(select(ItemRecord).where(
+            ItemRecord.name == "春药", ItemRecord.effect_type.is_(None),
+            ItemRecord.deleted_at.is_(None),
+        )):
+            potion.effect_type = "chop_quota"
+            potion.effect_config = {}
+            potion.description = "每日/凿的次数+1。"
         existing_items = {
             record.system_key: record
             for record in session.scalars(
@@ -33707,6 +33758,8 @@ class CoreRepository(ShopManagementMixin, HonorsMixin):
                     reward = low + self._shop_random.randrange(high - low + 1)
                     self._apply_balance_change(user, reward, "shop_scratch", now)
                     result = {"reward": reward}
+                elif item.effect_type == "chop_quota":
+                    result = {"reward": 1}
                 elif item.effect_type in {"ai_quota", "multiplayer_quota"}:
                     usage_date = now.astimezone(BEIJING).date()
                     bonus = session.scalar(

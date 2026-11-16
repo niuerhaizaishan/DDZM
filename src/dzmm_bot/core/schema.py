@@ -62,6 +62,14 @@ class Base(DeclarativeBase):
     pass
 
 
+class StockExchangeRecord(Base):
+    __tablename__ = "stock_exchange"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    settings: Mapped[dict] = mapped_column(JSON, nullable=False)
+    state: Mapped[dict] = mapped_column(JSON, nullable=False)
+
+
 class GroupChatRecord(Base):
     __tablename__ = "group_chats"
 
@@ -3064,6 +3072,8 @@ class EstrusChopRecord(Base):
     target_user_id: Mapped[UUID] = mapped_column(
         ForeignKey("users.id"), nullable=False
     )
+    potion_used: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false(), nullable=False)
+    intimacy_gain: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
     heat_gain: Mapped[int] = mapped_column(Integer, nullable=False)
     coins: Mapped[int] = mapped_column(Integer, nullable=False)
     coins_deducted: Mapped[int] = mapped_column(
@@ -4281,3 +4291,63 @@ class DisciplineFineRecord(Base):
     created_at: Mapped[datetime] = mapped_column(BeijingDateTime, nullable=False)
     revoked_at: Mapped[datetime | None] = mapped_column(BeijingDateTime)
     revoked_by: Mapped[UUID | None] = mapped_column(Uuid, ForeignKey("users.id"))
+
+
+class RelationshipControlRecord(Base):
+    __tablename__ = "relationship_control"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    settings: Mapped[dict] = mapped_column(JSON, nullable=False)
+
+
+class IntimacyRecord(Base):
+    __tablename__ = "relationship_intimacy"
+    pair: Mapped[str] = mapped_column(String(73), primary_key=True)
+    user_a: Mapped[UUID] = mapped_column(ForeignKey("users.id"), nullable=False, index=True)
+    user_b: Mapped[UUID] = mapped_column(ForeignKey("users.id"), nullable=False, index=True)
+    value: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+
+
+class RelationshipRecord(Base):
+    __tablename__ = "relationships"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_a: Mapped[UUID] = mapped_column(ForeignKey("users.id"), nullable=False, index=True)
+    user_b: Mapped[UUID] = mapped_column(ForeignKey("users.id"), nullable=False, index=True)
+    personal_number_a: Mapped[int] = mapped_column(Integer, nullable=False)
+    personal_number_b: Mapped[int] = mapped_column(Integer, nullable=False)
+    title_a: Mapped[str] = mapped_column(String(12), nullable=False)
+    title_b: Mapped[str] = mapped_column(String(12), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(BeijingDateTime, nullable=False)
+    ended_at: Mapped[datetime | None] = mapped_column(BeijingDateTime)
+    reason: Mapped[str | None] = mapped_column(Text)
+
+
+class RelationshipApplicationRecord(Base):
+    __tablename__ = "relationship_applications"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    sender_id: Mapped[UUID] = mapped_column(ForeignKey("users.id"), nullable=False, index=True)
+    target_id: Mapped[UUID] = mapped_column(ForeignKey("users.id"), nullable=False, index=True)
+    relationship_id: Mapped[int | None] = mapped_column(ForeignKey("relationships.id"))
+    title_sender: Mapped[str] = mapped_column(String(12), nullable=False)
+    title_target: Mapped[str] = mapped_column(String(12), nullable=False)
+    fee: Mapped[int] = mapped_column(Integer, nullable=False)
+    threshold: Mapped[int] = mapped_column(Integer, nullable=False)
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="pending")
+    created_at: Mapped[datetime] = mapped_column(BeijingDateTime, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(BeijingDateTime, nullable=False)
+    processed_at: Mapped[datetime | None] = mapped_column(BeijingDateTime)
+
+
+class RelationshipAuditRecord(Base):
+    __tablename__ = "relationship_audit"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    actor: Mapped[str] = mapped_column(String(128), nullable=False)
+    action: Mapped[str] = mapped_column(String(64), nullable=False)
+    detail: Mapped[dict] = mapped_column(JSON, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(BeijingDateTime, nullable=False)
+
+
+class RelationshipConfirmationRecord(Base):
+    __tablename__ = "relationship_confirmations"
+    user_id: Mapped[UUID] = mapped_column(ForeignKey("users.id"), primary_key=True)
+    relationship_id: Mapped[int] = mapped_column(ForeignKey("relationships.id"), nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(BeijingDateTime, nullable=False)

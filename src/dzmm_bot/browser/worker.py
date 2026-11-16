@@ -53,6 +53,7 @@ _DIRECT_ENTRY_COMMANDS = {
     "/删除黑历史",
     "/下一页",
 }
+_DIRECT_ENTRY_COMMANDS.update({'/关系申请', '/关系详情', '/撤回绑定', '/确认解除关系', '/绑定关系', '/亲密度', '/我的亲密度', '/同意绑定', '/解除关系', '/我的关系', '/拒绝绑定', '/修改关系'})
 _OUTBOUND_BATCH_SIZE = 20
 _OUTBOUND_BATCH_BUDGET_SECONDS = 2.0
 _GROUP_TARGET_SYNC_INTERVAL_SECONDS = 5.0

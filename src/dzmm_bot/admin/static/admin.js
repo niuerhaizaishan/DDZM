@@ -105,6 +105,8 @@ const randomEventCommandOptions = [
   ["/设置生日", "/设置生日"], ["/我的生日", "/我的生日"], ["/本月生日", "/本月生日"],
 ];
 const pageContext = {
+  relationships: {crumb: "游戏运营 / 亲密关系", title: "亲密关系", description: "设置增长规则、管理关系与申请、调整亲密度。"},
+  stocks: {crumb: "游戏运营 / 摸鱼交易所", title: "摸鱼交易所", description: "管理股票池、交易额度、员工持仓和每日战报。"},
   honors: {crumb: "人员与系统 / 称号与荣誉", title: "称号与荣誉", description: "每周评选、限期佩戴与历史荣誉"},
   overview: {crumb: "运营概览", title: "机器人运行状态", description: "查看服务、浏览器和人工登录状态。"},
   events: {crumb: "游戏运营 / 随机事件", title: "随机事件运营", description: "安排今日场次，管理场景、角色席位与剧情事件。"},
@@ -3237,6 +3239,32 @@ async function loadGameView(view) {
   setPageContext(view);
   showView(view);
   try {
+    if (view === "relationships") {
+      const host = document.querySelector("#relationships-admin-host");
+      if (!host.shadowRoot) {
+        const response = await fetch("/relationships", {cache: "no-store"});
+        if (!response.ok) throw new Error("关系管理页面加载失败");
+        const page = new DOMParser().parseFromString(await response.text(), "text/html");
+        const root = host.attachShadow({mode: "open"});
+        root.innerHTML = `<style>${page.querySelector("style").textContent}</style>${page.querySelector("main").outerHTML}`;
+        const module = await import("/static/relationships.js");
+        await module.mountRelationships(root);
+      }
+      return;
+    }
+    if (view === "stocks") {
+      const host = document.querySelector("#stocks-admin-host");
+      if (!host.shadowRoot) {
+        const response = await fetch("/stocks", {cache: "no-store"});
+        if (!response.ok) throw new Error("交易所页面加载失败，请重试");
+        const page = new DOMParser().parseFromString(await response.text(), "text/html");
+        const root = host.attachShadow({mode: "open"});
+        root.innerHTML = `<style>${page.querySelector("style").textContent}</style>${page.querySelector("main").outerHTML}`;
+        const module = await import("/static/stocks.js");
+        await module.mountStocks(root);
+      }
+      return;
+    }
     if (view === "overview") return refresh();
     if (view === "settings") {
       await Promise.all([loadSettings(), loadProfileSettings(), loadActivitySettings(), loadNumberBombSettings(), loadNeverHaveIEverSettings(), loadNeverHaveIEverHistory(), loadKingGameSettings(), loadRedPacketSettings()]);

@@ -108,6 +108,9 @@ class AdminCorePort(Protocol):
     def set_board_membership(self, platform_id: str, member: bool) -> dict: ...
 
     def get_game_settings(self) -> dict: ...
+    def get_stock_settings(self) -> dict: ...
+    def set_stock_settings(self, settings: dict) -> dict: ...
+    def fund_stock_pool(self, request: dict) -> dict: ...
 
     def set_game_settings(self, settings: dict) -> dict: ...
 
@@ -664,6 +667,45 @@ class CoreClient:
 
     def get_game_settings(self) -> dict:
         return self._get("/internal/game/settings")
+
+    def lookup_stock(self, symbol: str) -> dict:
+        response = self._client.get("/internal/stocks/lookup", params={"symbol": symbol})
+        response.raise_for_status()
+        return response.json()
+
+    def get_stock_dashboard(self) -> dict:
+        return self._get("/internal/stocks/dashboard")
+
+    def send_stock_report(self, request: dict) -> dict:
+        response = self._client.post("/internal/stocks/reports/send", json=request)
+        response.raise_for_status()
+        return response.json()
+
+    def get_relationship_dashboard(self) -> dict:
+        return self._get("/internal/relationships/dashboard")
+
+    def set_relationship_settings(self, request: dict) -> dict:
+        response = self._client.patch("/internal/relationships/settings", json=request)
+        response.raise_for_status()
+        return response.json()
+
+    def relationship_action(self, request: dict) -> dict:
+        response = self._client.post("/internal/relationships/actions", json=request)
+        response.raise_for_status()
+        return response.json()
+
+    def get_stock_settings(self) -> dict:
+        return self._get("/internal/stocks/settings")
+
+    def set_stock_settings(self, settings: dict) -> dict:
+        response = self._client.patch("/internal/stocks/settings", json=settings)
+        response.raise_for_status()
+        return response.json()
+
+    def fund_stock_pool(self, request: dict) -> dict:
+        response = self._client.post("/internal/stocks/fund", json=request)
+        response.raise_for_status()
+        return response.json()
 
     def set_game_settings(self, settings: dict) -> dict:
         response = self._client.patch("/internal/game/settings", json=settings)

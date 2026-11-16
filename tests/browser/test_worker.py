@@ -2151,3 +2151,19 @@ def test_retract_test_command_withdraws_its_own_test_message(context):
     assert core.completions == [
         (COMMAND_ID, "worker-a", LEASE, "completed", NOW)
     ]
+
+
+@pytest.mark.parametrize('content', (
+    '/同意绑定 2', '/拒绝绑定 2', '/撤回绑定 2', '/我的关系',
+    '/关系申请', '/亲密度 对方', '/我的亲密度', '/绑定关系 对方 爱人 爱人',
+    '/关系详情 R1', '/修改关系 R1 爱人 爱人', '/解除关系 R1', '/确认解除关系 R1',
+))
+def test_worker_dispatches_relationship_commands_from_new_private_room(context, content):
+    worker, gateway, _, _, core, _ = context
+    worker.run_once()
+    gateway.message_handler(InboundMessage(
+        'relationship-private', 'new-user', content, NOW,
+        source_type='direct', chatroom_id='new-direct',
+    ))
+    assert core.submitted_event.wait(timeout=1)
+    assert core.submitted_ids == ['relationship-private']

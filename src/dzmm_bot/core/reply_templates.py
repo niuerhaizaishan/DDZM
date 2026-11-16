@@ -968,6 +968,11 @@ TEMPLATE_DEFINITIONS = (
 )
 
 
+TEMPLATE_DEFINITIONS += (
+    TemplateDefinition("/股市", "result", "股市查询与交易回复", "{股市内容}", ("{日期}", "{货币}", "{股市内容}")),
+)
+
+
 def template_definition(command: str, scenario: str) -> TemplateDefinition:
     for definition in TEMPLATE_DEFINITIONS:
         if definition.command == command and definition.scenario == scenario:

@@ -4712,3 +4712,44 @@ def test_integration_game_quota_route(core, console, websocket_connection, admin
     assert found.status_code == 200
     assert found.json()["unlimited"] is True
     assert core.integration_calls == [("quota", "plat-1")]
+
+
+def test_stock_admin_auth_and_forwarding(client, core, headers):
+    core.get_stock_dashboard = lambda: {"summary": {"trades": 2}, "groups": []}
+    assert client.get("/api/stocks/dashboard").status_code == 401
+    response = client.get("/api/stocks/dashboard", headers=headers)
+    assert response.status_code == 200
+    assert response.json()["summary"]["trades"] == 2
+    sent = []
+    core.send_stock_report = lambda request: (sent.append(request) or {"queued": True})
+    payload = {"day": "2026-11-13", "group": "one", "key": "send"}
+    result = client.post("/api/stocks/reports/send", json=payload, headers=headers)
+    assert result.status_code == 200
+    assert sent[0]["_actor"] == "超级管理员"
+    client.post("/api/stocks/reports/send", json=payload, headers=headers)
+    assert len(sent) == 1
+    page = client.get("/stocks")
+    assert page.status_code == 200
+    assert "员工持仓" in page.text
+    assert "textarea" not in page.text
+
+
+def test_relationship_admin_routes_permissions_versioning_and_replay(client, core, headers):
+    core.get_relationship_dashboard = lambda: {'settings': {'growth_amount': 1, 'relationship_limit': None}, 'relationships': []}
+    saved = []
+    core.set_relationship_settings = lambda request: saved.append(request) or request
+    core.relationship_action = lambda request: saved.append(request) or {'ok': True}
+    assert client.get('/api/relationships/dashboard').status_code == 401
+    assert client.post('/api/relationships/actions', json={}).status_code == 401
+    assert client.get('/api/relationships/dashboard', headers=headers).status_code == 200
+    response = client.patch('/api/relationships/settings', headers=headers, json={'growth_amount': 3})
+    assert response.status_code == 200
+    assert saved[-1]['growth_amount'] == 3
+    assert '_actor' in saved[-1]
+    action_headers = {**headers, 'Idempotency-Key': 'relationship-close'}
+    for _ in range(2):
+        assert client.post('/api/relationships/actions', headers=action_headers,
+            json={'action': 'close', 'id': 1, 'reason': '测试'}).status_code == 200
+    assert len(saved) == 2
+    assert client.get('/relationships').status_code == 200
+    assert 'growth_amount' in client.get('/static/relationships.js').text

@@ -1,4 +1,6 @@
+from .relationships import RELATIONSHIP_COMMANDS
 from collections import Counter
+import httpx
 import json
 import re
 from urllib.parse import urlsplit
@@ -49,6 +51,7 @@ from .repository import (
     undercover_settlement_template_values,
 )
 from .service import CommandReply
+from .stocks import TencentStockFeed
 
 
 _BEIJING = ZoneInfo("Asia/Shanghai")
@@ -64,8 +67,10 @@ _COMMANDS = {
     "/凿", "/允许被凿", "/拒绝被凿", "/我的凿", "/人气榜",
     "/设置性别", "/修改性别",
 }
+_COMMANDS.update(RELATIONSHIP_COMMANDS)
 _COMMANDS.add("/随机事件时间表")
 _COMMANDS.add("/q")
+_COMMANDS.update({"/股市", "/我的持仓"})
 _COMMANDS.update({"/黑历史", "/删除黑历史", "/下一页"})
 _COMMANDS.update({"/ban", "/是"})
 
@@ -111,6 +116,7 @@ def _valid_image_url(value: str | None) -> bool:
 class GroupCommandHandler:
     def __init__(self, repository: CoreRepository) -> None:
         self._repository = repository
+        self._stock_feed = TencentStockFeed()
 
     def handle(self, message: InboundMessage) -> str | list[str] | None:
         content = message.content.strip()
@@ -160,7 +166,7 @@ class GroupCommandHandler:
                 return CommandReply("", content_type="image", image_url=record.reply_value)
             return CommandReply(record.reply_value, content_type=record.reply_type)
         self._repository.ensure_command_definitions()
-        if not self._repository.is_command_enabled(command):
+        if not self._repository.is_command_enabled("/股市" if command == "/我的持仓" else command):
             return None
         received_at = message.received_at.astimezone(_BEIJING)
         group = (
@@ -169,6 +175,31 @@ class GroupCommandHandler:
             else None
         )
         group_chat_id = None if group is None else group.id
+        if command in RELATIONSHIP_COMMANDS:
+            if message.source_type == "group" and group_chat_id is None:
+                return None
+            return self._repository.relationship_command(
+                message.sender_platform_id, content, received_at,
+                reference=message.reference.sender_platform_id if message.reference else None,
+                group_chat_id=group_chat_id,
+            )
+        if command in {"/股市", "/我的持仓"}:
+            if message.source_type == "group" and group_chat_id is None:
+                return None
+            parts = ["持仓"] if command == "/我的持仓" else content.split()[1:]
+            symbols = self._repository.stock_quote_symbols()
+            quotes = {}
+            if not parts or parts[0] in {"看盘", "行情", "买入", "卖出", "确认", "持仓", "下一页", "上一页"} or parts[0].isascii() and parts[0].isdigit():
+                try:
+                    quotes = self._stock_feed.quotes(symbols, received_at)
+                except (httpx.HTTPError, UnicodeError):
+                    pass
+            result = self._repository.stock_request(
+                message.sender_platform_id, parts, received_at, quotes,
+                group_id=group_chat_id, direct=message.source_type == "direct",
+                message_id=message.platform_message_id,
+            )
+            return self._reply("/股市", "result", received_at, {"{股市内容}": result})
         if command in {"/ban", "/是"}:
             if group_chat_id is None:
                 return "请在群内使用此指令。"
@@ -2248,6 +2279,16 @@ class GroupCommandHandler:
     def _estrus_chop(self, message, content, received_at, group_chat_id):
         if message.source_type != "group" or group_chat_id is None:
             return "请在已启用的群聊中使用 /凿。"
+        with self._repository.transaction():
+            prepaid = self._repository.consume_chop_attempt_potion(message.sender_platform_id, received_at)
+            reply = self._estrus_chop_attempt(message, content, received_at, group_chat_id, prepaid)
+            if prepaid and "已消耗额外凿次数" not in reply:
+                reply += "\n已消耗额外凿次数 1 次（本次未成功也不退回）。"
+            return reply
+
+    def _estrus_chop_attempt(self, message, content, received_at, group_chat_id, prepaid):
+        if message.source_type != "group" or group_chat_id is None:
+            return "请在已启用的群聊中使用 /凿。"
         payload = content[len("/凿"):].strip()
         reference = message.reference
         times = 1
@@ -2285,6 +2326,7 @@ class GroupCommandHandler:
             target_name=target_name,
             note=note,
             times=times,
+            prepaid_potion=prepaid,
             now=received_at,
             group_chat_id=group_chat_id,
         )
@@ -2322,7 +2364,7 @@ class GroupCommandHandler:
         if result.status == "chopper_limit":
             return (
                 f"你今天已经凿了 {result.today_chops_given} 次，"
-                f"达到职级配额（{result.daily_chops_limit} 次），明天再来吧。"
+                f"达到职级配额（{result.daily_chops_limit} 次），可购买春药并 /使用 商品编号，增加当日一次机会。"
             )
         if result.status == "target_limit":
             return (
@@ -2371,9 +2413,26 @@ class GroupCommandHandler:
                 f"{climax_note}今日第 {result.today_climaxes} 次 / "
                 f"总第 {result.total_climaxes} 次）"
             )
+        if result.potion_consumed:
+            lines.append(f"已消耗额外凿次数 {result.potion_consumed} 次，今日剩余 {result.potion_remaining} 次。")
+        if result.stopped_reason == "chopper_limit":
+            lines.append("（连续凿提前停止：每日免费次数和已激活的额外次数均已用完）")
         if result.stopped_reason == "target_limit":
             lines.append(
                 f"（连续凿提前停止：{result.target_name} 今日被凿次数已达上限）"
+            )
+        if result.intimacy_now is not None:
+            intimacy_change = f" +{result.intimacy_gain}" if result.intimacy_gain else "未增加"
+            lines.append(
+                f"💗 {result.chopper_name}与{result.target_name}的亲密度"
+                f"{intimacy_change}（当前 {result.intimacy_now}/100）。"
+            )
+        if result.intimacy_reached:
+            settings = self._repository.get_relationship_settings()
+            reached_text = "亲密度已满" if result.intimacy_now == 100 else "亲密度已达绑定门槛"
+            lines.append(
+                f"💞 {reached_text}！可花费 {settings['fee']} 摸鱼币申请绑定关系：\n"
+                f"/绑定关系 {result.target_name} 我的称谓 对方称谓"
             )
         return "\n".join(lines)
 
@@ -2689,6 +2748,7 @@ class GroupCommandHandler:
             [
                 f"职位：{profile.rank.name}（{profile.rank.level_label}）",
                 f"部门：{profile.department.name}",
+                f"关系：{self._repository.latest_relationship_label(employee.id)}",
                 f"当前余额：{employee.balance} {currency}。",
                 f"今日活跃度：LV{activity.level}。",
                 f"今日收益：{self._repository.today_income(employee.id, received_at)} {currency}。",
@@ -3394,6 +3454,8 @@ class GroupCommandHandler:
         if result.session_number is not None:
             values["{卡片局编号}"] = result.session_number
         scenario = result.status
+        if result.status == "completed" and result.item is not None and result.item.effect_type == "chop_quota":
+            return "春药使用成功，今日 /凿 次数 +1。免费次数用完后消耗，失败也会消耗；未用的额外次数次日清零。"
         if result.status == "completed" and result.item is not None:
             if result.item.effect_type == "gift":
                 scenario = "gift_completed"
@@ -5342,6 +5404,20 @@ class GroupCommandHandler:
         }.get(topic, topic)
 
         guides = {
+            "股市": (
+                "【📈 摸鱼交易所】",
+                (
+                    ("/股市", '/股市：查看股票价格；/股市 2：查看第2页；/股市 下一页：继续翻页'),
+                    ("/股市", '/股市 买入 001 20：花 20 币买入 001 号股票'),
+                    ("/股市", '/我的持仓：查看买了什么、赚了多少'),
+                    ("/股市", '/股市 卖出 001 20：卖出价值 20 币的股票'),
+                    ("/股市", '/股市 卖出 001 全部：卖出这只股票所有可卖部分'),
+                    ("/股市", '/股市 行情 001：查看一只股票'),
+                    ("/股市", '盘中交易，任意正整数金额买卖，每日累计买入最多 200 币，在持本金最多 2000 币。'),
+                    ("/股市", '卖出总额收取 10% 手续费，扣费后到账向下取整。'),
+                    ("/股市", '交易日 9:30—11:30、13:00—15:00 可交易。'),
+                ),
+            ),
             "基础": (
                 "【基础与资产】",
                 (
@@ -5601,6 +5677,20 @@ class GroupCommandHandler:
                     ("/我的罚款", "私聊 /我的罚款：查看自己被罚款的记录"),
                 ),
             ),
+            "亲密度与关系": (
+                "【亲密度与关系】",
+                tuple((c, t) for c, t in (
+                    ("/亲密度", "/亲密度 对方：查询双方亲密度；也可引用消息"),
+                    ("/我的亲密度", "/我的亲密度 [页码]：查看亲密度列表"),
+                    ("/绑定关系", "/绑定关系 对方 我的称谓 对方称谓：达标后付费申请，双方确认；如 /绑定关系 小红 主人 小母狗"),
+                    ("/我的关系", "/我的关系 [页码]；/关系详情 个人序号：查看多段关系"),
+                    ("/关系申请", "/关系申请 [页码]：查看待处理申请"),
+                    ("/同意绑定", "/同意绑定 编号、/拒绝绑定 编号、/撤回绑定 编号：处理申请，拒绝或超时退回冻结费用"),
+                    ("/修改关系", "/修改关系 个人序号 我的新称谓 对方新称谓：免费申请变更，需对方同意"),
+                    ("/解除关系", "/解除关系 个人序号，再 /确认解除关系 个人序号：解除指定关系，费用不退"),
+                    ("/凿", "春药：购买后 /使用 商品编号，今日凿次数 +1，免费次数用完后消耗，失败也消耗"),
+                )),
+            ),
             "凿与发情值": (
                 "【凿与发情值】",
                 (
@@ -5639,6 +5729,8 @@ class GroupCommandHandler:
         if not topic:
             categories = (
                 ("基础", "/帮助 基础：入职与资产"),
+                ("亲密度与关系", "/帮助 亲密度与关系：增长、绑定、称谓变更与解除"),
+                ("股市", "/帮助 股市：行情、买卖、持仓和战报"),
                 ("商店", "/帮助 商店：购买、使用、赠送与授权"),
                 (
                     "游戏",

@@ -249,6 +249,11 @@ def create_app(
             headers={"Cache-Control": "no-store"},
         )
 
+    @app.get("/static/stocks.js")
+    def stocks_script():
+        return FileResponse(_ROOT / "static" / "stocks.js", media_type="text/javascript",
+                            headers={"Cache-Control": "no-store"})
+
     @app.get("/static/honors.js")
     def honors_script() -> FileResponse:
         return FileResponse(_ROOT / "static" / "honors.js", media_type="text/javascript",
@@ -1141,6 +1146,85 @@ def create_app(
             idempotency_key,
             lambda: (200, core.end_shop_common_state(state_id)),
             scope=f"shop-common-end:{state_id}",
+        )
+
+    @app.get("/relationships", response_class=HTMLResponse)
+    def relationships_page():
+        return FileResponse(_ROOT / "templates" / "relationships.html", media_type="text/html")
+
+    @app.get("/static/relationships.js")
+    def relationships_script():
+        return FileResponse(_ROOT / "static" / "relationships.js", media_type="text/javascript")
+
+    @app.get("/api/relationships/dashboard")
+    def relationships_dashboard(_: Annotated[None, Depends(authorize)]):
+        return {**_relay_core(core.get_relationship_dashboard), "version": repository.config_version()}
+
+    @app.patch("/api/relationships/settings")
+    def relationships_settings(
+        request: dict, identity: Annotated[AdminIdentity, Depends(authorize)],
+        idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
+        if_match: Annotated[str | None, Header(alias="If-Match")] = None,
+    ):
+        return versioned_configuration_response(identity, idempotency_key, if_match,
+            lambda: _relay_core(lambda: core.set_relationship_settings({**request, "_actor": identity.username})),
+            scope="relationship-settings")
+
+    @app.post("/api/relationships/actions")
+    def relationships_action(
+        request: dict, identity: Annotated[AdminIdentity, Depends(authorize)],
+        idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
+    ):
+        return idempotent_response(identity, idempotency_key,
+            lambda: (200, _relay_core(lambda: core.relationship_action({**request, "_actor": identity.username}))),
+            scope="relationship-action")
+
+    @app.get("/stocks", response_class=HTMLResponse)
+    def stock_page():
+        return FileResponse(_ROOT / "templates" / "stocks.html", media_type="text/html",
+                            headers={"Cache-Control": "no-store"})
+
+    @app.get("/api/stocks/lookup")
+    def stock_lookup(symbol: str, _: Annotated[None, Depends(authorize)]):
+        return _relay_core(lambda: core.lookup_stock(symbol))
+
+    @app.get("/api/stocks/dashboard")
+    def stock_dashboard(_: Annotated[None, Depends(authorize)]):
+        return {**_relay_core(core.get_stock_dashboard), "version": repository.config_version()}
+
+    @app.post("/api/stocks/reports/send")
+    def send_stock_report(
+        request: dict, identity: Annotated[AdminIdentity, Depends(authorize)],
+        idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
+    ):
+        return idempotent_response(identity, idempotency_key,
+            lambda: (200, _relay_core(lambda: core.send_stock_report({**request, "_actor": identity.username}))), scope="stock-report-send")
+
+    @app.get("/api/stocks/settings")
+    def stock_settings(_: Annotated[None, Depends(authorize)]):
+        return {**_relay_core(core.get_stock_settings), "version": repository.config_version()}
+
+    @app.patch("/api/stocks/settings")
+    def update_stock_settings(
+        request: dict, identity: Annotated[AdminIdentity, Depends(authorize)],
+        idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
+        if_match: Annotated[str | None, Header(alias="If-Match")] = None,
+    ):
+        return versioned_configuration_response(
+            identity, idempotency_key, if_match,
+            lambda: _relay_core(lambda: core.set_stock_settings({**request, "_actor": identity.username})),
+            scope="stock-settings",
+        )
+
+    @app.post("/api/stocks/fund")
+    def fund_stock_pool(
+        request: dict, identity: Annotated[AdminIdentity, Depends(authorize)],
+        idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
+    ):
+        return idempotent_response(
+            identity, idempotency_key,
+            lambda: (200, _relay_core(lambda: core.fund_stock_pool({**request, "_actor": identity.username}))),
+            scope="stock-funding",
         )
 
     @app.get("/api/game/settings")
