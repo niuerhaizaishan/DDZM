@@ -133,9 +133,9 @@ def test_coin_game_uses_configured_stake_and_locked_rake(chess_repo, monkeypatch
     game = repo.chess_action(game.id, "creator", "resign", NOW, game.version)
 
     assert sum(game.settlement["gross_payouts"].values()) == 14
-    assert sum(game.settlement["payouts"].values()) == 11
+    assert sum(game.settlement["payouts"].values()) == 13
     assert game.settlement["rake_percent"] == 25
-    assert game.settlement["rake_amount"] == 3
+    assert game.settlement["rake_amount"] == 1
 
 
 def test_coin_draw_refunds_both_players_without_rake(chess_repo, monkeypatch):

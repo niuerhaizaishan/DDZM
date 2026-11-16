@@ -288,7 +288,7 @@ def test_stroke_order_limits_clear_and_incremental_events(game):
     assert "snapshot" not in incremental
 
 
-def test_coin_room_uses_configured_stake_and_splits_net_pool(game, monkeypatch):
+def test_coin_room_uses_configured_stake_and_rakes_positive_profit(game, monkeypatch):
     repo, factory, inbound = game
     with factory.begin() as session:
         for account in session.scalars(select(UserRecord)).all():
@@ -336,6 +336,6 @@ def test_coin_room_uses_configured_stake_and_splits_net_pool(game, monkeypatch):
     room = repo.drawguess_view(UUID(room["room_id"]), "host", NOW)
 
     assert room["settlement"]["gross_payouts"] == [0, 11, 10]
-    assert room["settlement"]["payouts"] == [0, 9, 8]
+    assert room["settlement"]["payouts"] == [0, 10, 10]
     assert room["settlement"]["rake_percent"] == 20
-    assert room["settlement"]["rake_amount"] == 4
+    assert room["settlement"]["rake_amount"] == 1

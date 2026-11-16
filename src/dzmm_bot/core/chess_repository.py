@@ -5,6 +5,7 @@ from uuid import UUID
 
 from sqlalchemy import delete, select, update
 
+from .club_economy import calculate_profit_rake
 from .chess_rules import (
     ChessMove, ChessPosition, ChessViolation, IllegalChessMove, adjudicate_repetition,
     basic_outcome, checked_king, initial_position, play_move,
@@ -316,9 +317,11 @@ class ChessRepositoryMixin:
                 if account is None:
                     raise RuntimeError("象棋结算玩家不存在")
                 gross_pool = row.stake * 2
-                rake_amount = gross_pool * rake_percent // 100
                 gross_payouts[winner] = gross_pool
-                payout = gross_pool - rake_amount
+                rake_amount, deductions = calculate_profit_rake(
+                    {winner: gross_pool - row.stake}, rake_percent
+                )
+                payout = gross_pool - deductions[winner]
                 payouts[winner] = payout
                 self._apply_balance_change(
                     account, payout, "chess_settlement", now,

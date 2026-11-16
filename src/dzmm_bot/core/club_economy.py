@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Hashable, Mapping
 from dataclasses import dataclass
+from typing import TypeVar
 
 from sqlalchemy import select
 
@@ -21,6 +23,33 @@ CLUB_ECONOMY_GAMES = (
 )
 DEFAULT_CLUB_COIN_STAKES = (5, 10, 20)
 DEFAULT_CLUB_RAKE_PERCENT = 20
+
+
+RakeKey = TypeVar("RakeKey", bound=Hashable)
+
+
+def calculate_profit_rake(
+    profits: Mapping[RakeKey, int], rake_percent: int
+) -> tuple[int, dict[RakeKey, int]]:
+    """Calculate and proportionally allocate rake on positive net profit."""
+    positive = {key: max(0, int(amount)) for key, amount in profits.items()}
+    total_profit = sum(positive.values())
+    rake_amount = total_profit * rake_percent // 100
+    deductions = {
+        key: rake_amount * amount // total_profit
+        for key, amount in positive.items()
+    } if total_profit else {key: 0 for key in positive}
+    remaining = rake_amount - sum(deductions.values())
+    order = sorted(
+        enumerate(positive.items()),
+        key=lambda item: (
+            -(rake_amount * item[1][1] % total_profit),
+            item[0],
+        ),
+    ) if total_profit else []
+    for _, (key, _) in order[:remaining]:
+        deductions[key] += 1
+    return rake_amount, deductions
 
 
 @dataclass(frozen=True)

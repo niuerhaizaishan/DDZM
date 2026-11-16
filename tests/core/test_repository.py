@@ -1216,11 +1216,11 @@ def test_texas_holdem_tied_winners_split_rake_deterministically_without_touching
             )
 
     assert first.status == repeated.status == "settled"
-    assert "系统抽水：1（20%）" in first.public_message
+    assert "系统抽水：0（20%）" in first.public_message
     assert sorted(
         texas_repository.find_user(platform_id).balance
         for platform_id in ("texas-p1", "texas-p2", "texas-p3")
-    ) == [99, 100, 100]
+    ) == [100, 100, 100]
     with texas_repository._session() as session:
         game = session.get(TexasHoldemGameRecord, started.game_id)
         players = list(
@@ -1230,8 +1230,8 @@ def test_texas_holdem_tied_winners_split_rake_deterministically_without_touching
                 .order_by(TexasHoldemPlayerRecord.seat_number)
             )
         )
-        assert game.rake_amount == 1
-        assert [player.stack for player in players] == [19, 20, 20]
+        assert game.rake_amount == 0
+        assert [player.stack for player in players] == [20, 20, 20]
         assert all(player.stack >= 18 for player in players)
 
 
@@ -1269,9 +1269,9 @@ def test_texas_holdem_rake_excludes_uncalled_excess(
                 session, game, rows, now, reason="showdown"
             )
 
-    assert "系统抽水：2（20%）" in result.public_message
+    assert "系统抽水：1（20%）" in result.public_message
     assert texas_repository.find_user(overbettor_platform).balance == 95
-    assert texas_repository.find_user(short_stack_platform).balance == 103
+    assert texas_repository.find_user(short_stack_platform).balance == 104
     with texas_repository._session() as session:
         game = session.get(TexasHoldemGameRecord, started.game_id)
         players = list(
@@ -1281,8 +1281,43 @@ def test_texas_holdem_rake_excludes_uncalled_excess(
                 .order_by(TexasHoldemPlayerRecord.seat_number)
             )
         )
-        assert game.rake_amount == 2
-        assert [player.stack for player in players] == [15, 23]
+        assert game.rake_amount == 1
+        assert [player.stack for player in players] == [15, 24]
+
+
+def test_texas_holdem_rakes_winner_profit_not_total_funds(
+    texas_repository, now, monkeypatch
+):
+    from dzmm_bot.core.texas_holdem import HandRank
+
+    started = _start_two_player_texas_hand(texas_repository, now)
+    ranks = iter((HandRank(0, (2,)), HandRank(1, (14, 13, 12, 11))))
+
+    def ordered_ranks(cards):
+        return next(ranks), tuple(cards[:5])
+
+    monkeypatch.setattr(
+        "dzmm_bot.core.repository.evaluate_best_five", ordered_ranks
+    )
+    with texas_repository.transaction():
+        with texas_repository._session() as session:
+            game = session.get(TexasHoldemGameRecord, started.game_id)
+            rows = texas_repository._texas_players(session, game.id, lock=True)
+            for player, _ in rows:
+                player.stack = 0
+                player.street_contribution = 20
+                player.total_contribution = 20
+                player.state = "all_in"
+            result = texas_repository._settle_texas_holdem(
+                session, game, rows, now, reason="showdown"
+            )
+
+    assert "系统抽水：4（20%）" in result.public_message
+    assert "流水校验：玩家结算36+系统抽水4=本局资金总额40" in result.public_message
+    assert sorted(
+        texas_repository.find_user(platform_id).balance
+        for platform_id in ("texas-p1", "texas-p2")
+    ) == [80, 116]
 
 
 def test_texas_holdem_timeout_folds_when_facing_blind(texas_repository, now):

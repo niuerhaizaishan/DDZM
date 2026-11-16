@@ -225,6 +225,6 @@ def test_coin_room_uses_configured_stake_and_locked_rake(ddz, monkeypatch):
     room = act(repo, room, 'host', 'ready')
 
     assert room['settlement']['gross_payouts'] == [0, 11, 10]
-    assert room['settlement']['payouts'] == [0, 9, 8]
+    assert room['settlement']['payouts'] == [0, 10, 10]
     assert room['settlement']['rake_percent'] == 20
-    assert room['settlement']['rake_amount'] == 4
+    assert room['settlement']['rake_amount'] == 1

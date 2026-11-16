@@ -193,9 +193,9 @@ def test_texas_rake_uses_largest_remainders_and_settlement_is_idempotent(mahjong
     room = act(repo, room, "host", "start")
     player_ids = {player["uid"]: player["id"] for player in room["players"]}
     gross_payouts = {
-        player_ids["host"]: 10,
-        player_ids["alice"]: 9,
-        player_ids["bob"]: 11,
+        player_ids["host"]: 0,
+        player_ids["alice"]: 13,
+        player_ids["bob"]: 17,
     }
     chips = {
         player_ids["host"]: 5,
@@ -222,19 +222,18 @@ def test_texas_rake_uses_largest_remainders_and_settlement_is_idempotent(mahjong
         hands = session.scalars(select(ClubCardHandRecord)).all()
         assert record.state["gross_payouts"] == gross_payouts
         assert record.state["payouts"] == {
-            player_ids["host"]: 9,
-            player_ids["alice"]: 8,
-            player_ids["bob"]: 9,
+            player_ids["host"]: 0,
+            player_ids["alice"]: 12,
+            player_ids["bob"]: 16,
         }
-        assert record.state["rake_amount"] == 4
+        assert record.state["rake_amount"] == 2
         assert sum(record.state["payouts"].values()) + record.state["rake_amount"] == 30
-        assert all(record.state["payouts"][raw] >= chips[raw] for raw in chips)
         assert len(hands) == 1
         assert hands[0].rake_percent == 20
-        assert hands[0].rake_amount == 4
-    assert balance(factory, "host") == 999
-    assert balance(factory, "alice") == 998
-    assert balance(factory, "bob") == 999
+        assert hands[0].rake_amount == 2
+    assert balance(factory, "host") == 990
+    assert balance(factory, "alice") == 1002
+    assert balance(factory, "bob") == 1006
 
 
 def test_texas_split_pot_uses_same_rake_rule_as_group_game(mahjong):
@@ -259,13 +258,13 @@ def test_texas_split_pot_uses_same_rake_rule_as_group_game(mahjong):
 
     with factory() as session:
         record = session.get(ClubCardRoomRecord, UUID(room["id"]))
-        assert record.state["rake_amount"] == 4
+        assert record.state["rake_amount"] == 0
         assert record.state["payouts"] == {
-            player_ids["host"]: 8,
-            player_ids["alice"]: 8,
+            player_ids["host"]: 10,
+            player_ids["alice"]: 10,
         }
-    assert balance(factory, "host") == 998
-    assert balance(factory, "alice") == 998
+    assert balance(factory, "host") == 1000
+    assert balance(factory, "alice") == 1000
 
 
 def test_texas_rake_excludes_uncalled_excess(mahjong):
@@ -294,11 +293,11 @@ def test_texas_rake_excludes_uncalled_excess(mahjong):
         record = session.get(ClubCardRoomRecord, UUID(room["id"]))
         hand = session.scalar(select(ClubCardHandRecord))
         assert record.state["gross_payouts"] == {host: 6, alice: 14}
-        assert record.state["payouts"] == {host: 6, alice: 13}
-        assert record.state["rake_amount"] == 1
-        assert hand.rake_amount == 1
+        assert record.state["payouts"] == {host: 6, alice: 14}
+        assert record.state["rake_amount"] == 0
+        assert hand.rake_amount == 0
     assert balance(factory, "host") == 996
-    assert balance(factory, "alice") == 1003
+    assert balance(factory, "alice") == 1004
 
 
 def test_zhajinhua_rake_only_comes_from_the_winners_pot_award(mahjong):
@@ -338,9 +337,16 @@ def test_zhajinhua_rake_only_comes_from_the_winners_pot_award(mahjong):
     assert balance(factory, "alice") == 990
 
 
-def test_blackjack_rake_comes_from_the_gross_winner(mahjong):
+def test_blackjack_rake_uses_winner_profit_not_total_funds(mahjong):
     repo, factory = mahjong
-    room = started_coin_room(repo, "blackjack")
+    room = repo.create_club_card_room(
+        "blackjack", "host", NOW, room_type="coin", stake=20,
+        request_id=uuid4(),
+    )
+    room = act(repo, room, "alice", "claim")
+    room = act(repo, room, "host", "ready")
+    room = act(repo, room, "alice", "ready")
+    room = act(repo, room, "host", "start")
     player_ids = {player["uid"]: player["id"] for player in room["players"]}
     with repo.transaction(), repo._session() as session:
         record = session.get(ClubCardRoomRecord, UUID(room["id"]))
@@ -348,9 +354,9 @@ def test_blackjack_rake_comes_from_the_gross_winner(mahjong):
             **record.state,
             "phase": "hand_finished",
             "turn": None,
-            "pot": 20,
+            "pot": 40,
             "payouts": {
-                player_ids["host"]: 20,
+                player_ids["host"]: 40,
                 player_ids["alice"]: 0,
             },
             "winners": [player_ids["host"]],
@@ -364,11 +370,11 @@ def test_blackjack_rake_comes_from_the_gross_winner(mahjong):
 
     with factory() as session:
         record = session.get(ClubCardRoomRecord, UUID(room["id"]))
-        assert record.state["gross_payouts"][player_ids["host"]] == 20
-        assert record.state["payouts"][player_ids["host"]] == 16
+        assert record.state["gross_payouts"][player_ids["host"]] == 40
+        assert record.state["payouts"][player_ids["host"]] == 36
         assert record.state["rake_amount"] == 4
-    assert balance(factory, "host") == 1006
-    assert balance(factory, "alice") == 990
+    assert balance(factory, "host") == 1016
+    assert balance(factory, "alice") == 980
 
 
 def test_blackjack_all_busted_refund_never_takes_rake(mahjong):

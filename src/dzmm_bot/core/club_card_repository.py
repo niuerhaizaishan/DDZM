@@ -19,7 +19,7 @@ from .club_card_games import (
     niuniu_reserves,
     public_view,
 )
-from .texas_holdem import split_matched_pot
+from .club_economy import calculate_profit_rake
 from .schema import (
     ClubCardMessageRecord as Message,
     ClubCardHandRecord as Hand,
@@ -356,62 +356,20 @@ class ClubCardRepositoryMixin:
         )
         rake_amount = 0
         payouts = gross_payouts
-        has_winner_and_loser = (
-            any(amount > room.stake for amount in gross_payouts.values())
-            and any(amount < room.stake for amount in gross_payouts.values())
-        )
-        rakeable_result = (
-            room.game in {"texas", "zhajinhua", "niuniu"}
-            or has_winner_and_loser
-        )
-        if rake_percent > 0 and rakeable_result:
+        if rake_percent > 0:
             if room.game == "niuniu":
-                gross_winnings = {
+                positive_profits = {
                     raw: max(0, int(amount))
                     for raw, amount in gross_net.items()
                 }
-                rakeable_pot = sum(gross_winnings.values())
             else:
-                chips = (
-                    room.state.get("chips", {})
-                    if room.game != "blackjack"
-                    else {}
-                )
-                pot = int(room.state.get("pot", 0))
-                uncalled_returns = {}
-                rakeable_pot = pot
-                contributions = room.state.get("contributions", {})
-                if room.game == "texas" and sum(contributions.values()) == pot:
-                    rakeable_pot, uncalled_returns = split_matched_pot(contributions)
-                gross_winnings = {
-                    raw: max(
-                        0,
-                        amount
-                        - int(chips.get(raw, 0))
-                        - int(uncalled_returns.get(raw, 0)),
-                    )
+                positive_profits = {
+                    raw: max(0, amount - room.stake)
                     for raw, amount in gross_payouts.items()
                 }
-            total_winnings = sum(gross_winnings.values())
-            requested_rake = min(
-                rakeable_pot,
-                rakeable_pot * rake_percent // 100,
+            rake_amount, deductions = calculate_profit_rake(
+                positive_profits, rake_percent
             )
-            rake_amount = min(requested_rake, total_winnings)
-            deductions = {
-                raw: rake_amount * winnings // total_winnings
-                for raw, winnings in gross_winnings.items()
-            } if total_winnings else {}
-            remaining = rake_amount - sum(deductions.values())
-            order = sorted(
-                gross_winnings,
-                key=lambda raw: (
-                    -(rake_amount * gross_winnings[raw] % total_winnings),
-                    raw,
-                ),
-            ) if total_winnings else []
-            for raw in order[:remaining]:
-                deductions[raw] += 1
             payouts = {
                 raw: amount - deductions.get(raw, 0)
                 for raw, amount in gross_payouts.items()

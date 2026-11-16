@@ -56,7 +56,7 @@ from .ai_knowledge import (
 from .ai_mentions import normalize_ai_mention
 from .bot_accounts import BOT_PLATFORM_IDS, is_bot_platform_id
 from .chinese_input import canonicalize_command_name
-from .club_economy import ClubEconomyMixin
+from .club_economy import ClubEconomyMixin, calculate_profit_rake
 from .game_statistics import (
     other_game_users, record_game_participations, resolved_game_users, truth_trade_game_users,
 )
@@ -194,7 +194,6 @@ from .texas_holdem import (
     format_card,
     postflop_first_seat,
     preflop_first_seat,
-    split_matched_pot,
 )
 from .reply_templates import (
     TEMPLATE_DEFINITIONS,
@@ -11940,30 +11939,18 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
         ):
             raise RuntimeError("德州扑克筹码不守恒")
         rake_percent = int(game.rake_percent_snapshot or 0)
-        matched_pot, uncalled_returns = split_matched_pot(contributions)
-        rakeable_winnings = {
-            seat: max(0, amount - uncalled_returns.get(seat, 0))
-            for seat, amount in winnings.items()
+        positive_profits = {
+            (player.seat_number or 0): max(
+                0,
+                player.stack
+                + winnings[player.seat_number or 0]
+                - player.original_buy_in,
+            )
+            for player, _ in rows
         }
-        total_rakeable_winnings = sum(rakeable_winnings.values())
-        rake_amount = min(
-            total_rakeable_winnings,
-            matched_pot * rake_percent // 100,
+        rake_amount, rake_deductions = calculate_profit_rake(
+            positive_profits, rake_percent
         )
-        rake_deductions = {
-            seat: rake_amount * amount // total_rakeable_winnings
-            for seat, amount in rakeable_winnings.items()
-        } if total_rakeable_winnings else {}
-        remaining_rake = rake_amount - sum(rake_deductions.values())
-        rake_order = sorted(
-            rakeable_winnings,
-            key=lambda seat: (
-                -(rake_amount * rakeable_winnings[seat] % total_rakeable_winnings),
-                seat,
-            ),
-        ) if total_rakeable_winnings else []
-        for seat in rake_order[:remaining_rake]:
-            rake_deductions[seat] += 1
         net_winnings = {
             seat: amount - rake_deductions.get(seat, 0)
             for seat, amount in winnings.items()

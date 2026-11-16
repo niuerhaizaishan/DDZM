@@ -7,6 +7,7 @@ from uuid import UUID, uuid4
 
 from sqlalchemy import select
 
+from .club_economy import calculate_profit_rake
 from .doudizhu_state import apply_action, apply_timeout, new_round
 from .schema import (DoudizhuRoomRecord as Room, DoudizhuRoundRecord as Round,
                      DoudizhuRequestRecord as Receipt, DoudizhuMessageRecord as Message,
@@ -224,15 +225,21 @@ class DoudizhuRepositoryMixin:
                 raise RuntimeError('斗地主奖池托管不完整')
             pot = room.stake * 3
             rake_percent = int(state.get('rake_percent', 0))
-            rake_amount = pot * rake_percent // 100
-            net_pot = pot - rake_amount
             for index, seat in enumerate(winners):
+                gross_payouts[seat] = pot // len(winners) + (1 if index < pot % len(winners) else 0)
+            rake_amount, deductions = calculate_profit_rake(
+                {
+                    seat: max(0, gross_payouts[seat] - room.stake)
+                    for seat in winners
+                },
+                rake_percent,
+            )
+            for seat in winners:
                 player = session.get(ClubPlayerRecord, UUID(room.seats[seat]))
                 account = session.get(UserRecord, player.user_id, with_for_update=True) if player and player.user_id else None
                 if account is None:
                     raise RuntimeError('斗地主结算玩家不存在')
-                gross_payouts[seat] = pot // len(winners) + (1 if index < pot % len(winners) else 0)
-                payout = net_pot // len(winners) + (1 if index < net_pot % len(winners) else 0)
+                payout = gross_payouts[seat] - deductions.get(seat, 0)
                 payouts[seat] = payout
                 self._apply_balance_change(account, payout, 'doudizhu_settlement', now,
                                            memo=f'斗地主房间 {room.short_id} 胜方结算')
