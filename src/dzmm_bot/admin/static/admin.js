@@ -105,8 +105,9 @@ const randomEventCommandOptions = [
   ["/设置生日", "/设置生日"], ["/我的生日", "/我的生日"], ["/本月生日", "/本月生日"],
 ];
 const pageContext = {
-  relationships: {crumb: "游戏运营 / 亲密关系", title: "亲密关系", description: "设置增长规则、管理关系与申请、调整亲密度。"},
   stocks: {crumb: "游戏运营 / 摸鱼交易所", title: "摸鱼交易所", description: "管理股票池、交易额度、员工持仓和每日战报。"},
+  relationships: {crumb: "游戏运营 / 亲密关系", title: "亲密关系", description: "设置增长规则、管理关系与申请、调整亲密度。"},
+  workstation: {crumb: "游戏运营 / 工位管理", title: "工位管理", description: "管理玩家工位、价格收益规则与结算记录。"},
   honors: {crumb: "人员与系统 / 称号与荣誉", title: "称号与荣誉", description: "每周评选、限期佩戴与历史荣誉"},
   overview: {crumb: "运营概览", title: "机器人运行状态", description: "查看服务、浏览器和人工登录状态。"},
   events: {crumb: "游戏运营 / 随机事件", title: "随机事件运营", description: "安排今日场次，管理场景、角色席位与剧情事件。"},
@@ -123,6 +124,7 @@ const pageContext = {
   "company-lottery": {crumb: "游戏运营 / 公司双色球", title: "公司双色球", description: "配置号码池、奖级与奖池，并核对每个群的期次、流水与派奖。"},
   performances: {crumb: "游戏运营 / 公演预约", title: "公演预约", description: "审核公演预约，管理未来、进行中与历史场次。"},
   "ai-assistant": {crumb: "机器人运营 / AI 总监事", title: "AI 总监事", description: "配置群内 AI 人设、系统提示词与各职位每日调用上限。"},
+  mistrealm: {crumb: "游戏运营 / 雾境频道", title: "雾境频道", description: "管理雾境公开聊天、约战消息与玩家禁言。"},
   settings: {crumb: "玩法与资源 / 玩法配置", title: "玩法配置", description: "集中维护经济、打卡、全勤和日活跃度规则。"},
   commands: {crumb: "玩法与资源 / 指令库", title: "指令库", description: "配置群内指令的启用状态与标准回复模板。"},
   shop: {crumb: "玩法与资源 / 物品与商店", title: "物品与商店", description: "上架物品、维护库存，并查看当前兑换资源。"},
@@ -440,7 +442,14 @@ function configurationHeaders() {
 
 function idempotencyKey() {
   if (globalThis.crypto?.randomUUID) return globalThis.crypto.randomUUID();
-  return `${Date.now()}-${Math.random().toString(36).slice(2)}-${Math.random().toString(36).slice(2)}`;
+  // randomUUID is unavailable on HTTP origins; the API still requires a UUID.
+  const bytes = new Uint8Array(16);
+  if (globalThis.crypto?.getRandomValues) globalThis.crypto.getRandomValues(bytes);
+  else for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
 function ownsLoginLease() {
@@ -2618,6 +2627,17 @@ async function loadAdministrators() {
   renderAdministrators(administratorAccounts);
 }
 
+async function loadMistrealmChannel() {
+  const data = await requestGame("/api/game/mistrealm/channel", {cache: "no-store"});
+  document.querySelector("#mistrealm-channel-list").innerHTML = data.items.map((item) => {
+    const muted = item.player.muted_until && new Date(item.player.muted_until) > new Date();
+    const content = item.kind === "challenge"
+      ? `约战房间 · ${escapeHtml(item.room_status || "未知状态")}`
+      : escapeHtml(item.text || "");
+    return `<article class="data-row"><div><b>${escapeHtml(item.player.name)}</b><small>${statusBadge(item.deleted ? "已删除" : item.kind === "challenge" ? "约战" : "发言", item.deleted ? "warning" : "")}</small><small>${content}</small><small>${escapeHtml(formatHeartbeat(item.created_at))}${muted ? ` · 禁言至 ${escapeHtml(formatHeartbeat(item.player.muted_until))}` : ""}</small></div><div class="command-actions">${item.deleted ? "" : `<button class="danger-button" data-mistrealm-delete="${escapeHtml(item.id)}" type="button">删除消息</button>`}<button class="secondary" data-mistrealm-player="${escapeHtml(item.player.id)}" data-mistrealm-muted="${muted}" type="button">${muted ? "解除禁言" : "禁言 1 小时"}</button></div></article>`;
+  }).join("") || '<p class="muted">频道还没有消息。</p>';
+}
+
 function showView(view) {
   for (const element of document.querySelectorAll(".dashboard-view")) {
     element.hidden = element.id !== `${view}-view`;
@@ -2747,7 +2767,7 @@ function renderBirthdayPanel(settings, members, groups) {
     <div class="panel-heading"><div><h2>生日名单</h2><p class="muted">试跑只渲染文案，不发钱、不公告；补发会真发礼金并公告。</p></div></div>
     <div class="table-scroll" role="region" aria-label="生日名单" tabindex="0"><table class="data-table"><thead><tr><th>姓名</th><th>工号</th><th>生日</th><th>可见性</th><th>操作</th></tr></thead><tbody>${rows}</tbody></table></div>
     <pre id="birthday-preview-output" class="muted"></pre>`;
-  mountRuleEditor("birthday", "生日祝福", "总开关默认关闭；随礼窗口填 0 表示一直有效到当天 24:00。", fields, saveBirthdaySettings, "保存生日设置");
+  mountRuleEditor("birthday", "生日祝福", "新安装默认开启。升级时会开启已关闭的总开关和群开关，之后可在后台调整。随礼窗口填 0 表示一直有效到当天 24:00。", fields, saveBirthdaySettings, "保存生日设置");
   for (const button of panel.querySelectorAll("[data-birthday-dry]")) {
     button.addEventListener("click", () => previewBirthdayGreeting(button.dataset.birthdayDry, true));
   }
@@ -2857,7 +2877,7 @@ function renderDepartmentAllowancePanel(settings) {
     </div>
     <div class="panel-heading"><div><h2>触发参数与封顶</h2></div></div>
     <div class="event-input-grid">
-      ${birthdayNumberField("allowance-game-step", "游戏参与计局步长（每 N 局发一次）", settings.game_play_step, 1, 999)}
+      ${birthdayNumberField("allowance-game-step", "游戏参与有效轮次步长（每 N 轮发一次）", settings.game_play_step, 1, 999)}
       ${birthdayNumberField("allowance-chat-percent", "水群掉落概率(%)", settings.chat_drop_percent, 0, 100)}
       ${birthdayNumberField("allowance-chat-cooldown", "水群掉落冷却（秒，0=不冷却）", settings.chat_drop_cooldown_seconds, 0, 86400)}
       ${birthdayNumberField("allowance-daily-cap", "每人每日津贴封顶", settings.daily_cap, 1, 9999)}
@@ -3025,7 +3045,6 @@ function renderEstrusSettingsPanel(settings, ranks) {
     ruleStatusCard("玩法状态", settings.enabled ? "已启用" : "已停用", settings.combo_chop_enabled ? "允许连续凿" : "连续凿已关闭"),
     ruleStatusCard("冷却与被凿上限", `${settings.chop_cooldown_seconds} 秒冷却`, settings.target_daily_limit ? `每人每日被凿最多 ${settings.target_daily_limit} 次（按群）` : "每人每日被凿次数不限"),
     ruleStatusCard("发情值阈值", settings.climax_threshold, `G 点概率 ${settings.g_spot_percent}% · 发情值加成 ${settings.g_spot_heat_bonus}`),
-    ruleStatusCard("发情值三档数值", `${settings.heat_value_0} / ${settings.heat_value_1} / ${settings.heat_value_2}`, `三档概率 ${settings.heat_p0}% / ${settings.heat_p1}% / ${settings.heat_p2}%`),
     ruleStatusCard("被凿者获得摸鱼币", settings.target_fixed_coins != null ? `固定 ${settings.target_fixed_coins} 币` : "随机 0 / 1 / 2 币", settings.target_fixed_coins != null ? "每次获得固定金额，随机概率不参与计算" : `三档概率 ${settings.coin_p0}% / ${settings.coin_p1}% / ${settings.coin_p2}%`),
     ruleStatusCard("凿者扣除摸鱼币", settings.chopper_fixed_coins != null ? `固定 ${settings.chopper_fixed_coins} 币` : "随机 0 / 1 / 2 币", settings.chopper_fixed_coins != null ? "每次扣除固定金额，随机概率不参与计算" : settings.coins_linked && settings.target_fixed_coins == null ? `关联使用被凿者概率 ${settings.coin_p0}% / ${settings.coin_p1}% / ${settings.coin_p2}%` : `三档概率 ${settings.chopper_coin_p0}% / ${settings.chopper_coin_p1}% / ${settings.chopper_coin_p2}%`),
     ruleStatusCard("扣币与发币", settings.chopper_fixed_coins != null || settings.target_fixed_coins != null ? "固定金额优先" : settings.coins_linked ? "关联抽样" : "独立抽样", "任一方启用固定金额时，另一方按自己的配置结算"),
@@ -3046,14 +3065,11 @@ function renderEstrusSettingsPanel(settings, ranks) {
       ${birthdayNumberField("estrus-g-spot-percent", "凿中G点概率(%)", settings.g_spot_percent, 0, 100)}
       ${birthdayNumberField("estrus-g-spot-bonus", "G点发情值加成", settings.g_spot_heat_bonus, 0, 1000)}
     </div>
-    <div class="panel-heading"><div><h2>发情值增量（三档数值与概率）</h2></div></div>
+    <div class="panel-heading"><div><h2>发情值增量概率（0/5/10）</h2></div></div>
     <div class="event-input-grid">
-      ${birthdayNumberField("estrus-heat-v0", "发情值 0 档数值", settings.heat_value_0, 0, 1000)}
-      ${birthdayNumberField("estrus-heat-v1", "发情值 1 档数值", settings.heat_value_1, 0, 1000)}
-      ${birthdayNumberField("estrus-heat-v2", "发情值 2 档数值", settings.heat_value_2, 0, 1000)}
-      ${birthdayNumberField("estrus-heat-p0", "发情值 0 档概率(%)", settings.heat_p0, 0, 100)}
-      ${birthdayNumberField("estrus-heat-p1", "发情值 1 档概率(%)", settings.heat_p1, 0, 100)}
-      ${birthdayNumberField("estrus-heat-p2", "发情值 2 档概率(%)", settings.heat_p2, 0, 100)}
+      ${birthdayNumberField("estrus-heat-p0", "发情值 +0 概率(%)", settings.heat_p0, 0, 100)}
+      ${birthdayNumberField("estrus-heat-p1", "发情值 +5 概率(%)", settings.heat_p1, 0, 100)}
+      ${birthdayNumberField("estrus-heat-p2", "发情值 +10 概率(%)", settings.heat_p2, 0, 100)}
     </div>
     <div class="panel-heading"><div><h2>被凿者获得摸鱼币概率（0/1/2）</h2></div></div>
     <div class="event-input-grid">
@@ -3115,9 +3131,6 @@ async function saveEstrusSettings() {
     combo_chop_enabled: document.querySelector("#estrus-combo").checked,
     g_spot_percent: Number(document.querySelector("#estrus-g-spot-percent").value),
     g_spot_heat_bonus: Number(document.querySelector("#estrus-g-spot-bonus").value),
-    heat_value_0: Number(document.querySelector("#estrus-heat-v0").value),
-    heat_value_1: Number(document.querySelector("#estrus-heat-v1").value),
-    heat_value_2: Number(document.querySelector("#estrus-heat-v2").value),
     chopper_coin_p0: Number(document.querySelector("#estrus-chopper-coin-p0").value),
     chopper_coin_p1: Number(document.querySelector("#estrus-chopper-coin-p1").value),
     chopper_coin_p2: Number(document.querySelector("#estrus-chopper-coin-p2").value),
@@ -3272,6 +3285,7 @@ async function loadGameView(view) {
     }
     if (view === "events") return loadRandomEvents();
     if (view === "hide-and-seek") return loadHideAndSeek();
+    if (view === "workstation") return await loadWorkstationAdmin();
     if (view === "birthday") return loadBirthday();
     if (view === "discipline-fine") return loadDisciplineFine();
     if (view === "department-allowance") return loadDepartmentAllowances();
@@ -3290,6 +3304,7 @@ async function loadGameView(view) {
     if (view === "company-lottery") return loadCompanyLottery();
     if (view === "performances") return loadPerformances();
     if (view === "ai-assistant") return loadAiAssistant();
+    if (view === "mistrealm") return loadMistrealmChannel();
     if (view === "commands") {
       const commands = await requestGame("/api/game/commands");
       configurationVersion = commands[0]?.version ?? configurationVersion;
@@ -3533,7 +3548,7 @@ document.querySelector("#logout").addEventListener("click", async () => {
   accountLoginForm.reset();
 });
 document.querySelector("#refresh").addEventListener("click", async (event) => {
-  await runMutation(event.currentTarget, "刷新中…", refresh);
+  await runMutation(event.currentTarget, "刷新中…", () => document.querySelector("#workstation-view")?.hidden === false ? workstationAttempt(loadWorkstationAdmin) : refresh());
 });
 document.querySelector("#open-login-console").addEventListener("click", openConsole);
 document.querySelector("#cancel-login").addEventListener("click", async (event) => {
@@ -3711,6 +3726,30 @@ for (const button of document.querySelectorAll("button[data-action]")) {
 for (const button of document.querySelectorAll(".nav-item")) {
   button.addEventListener("click", () => void loadGameView(button.dataset.view));
 }
+document.querySelector("#refresh-mistrealm-channel").addEventListener("click", () => void loadMistrealmChannel());
+document.querySelector("#mistrealm-channel-list").addEventListener("click", async (event) => {
+  const remove = event.target.closest("[data-mistrealm-delete]");
+  const mute = event.target.closest("[data-mistrealm-player]");
+  if (!remove && !mute) return;
+  try {
+    if (remove) {
+      if (!window.confirm("确认删除这条公开频道消息？")) return;
+      await requestGame(`/api/game/mistrealm/channel/${remove.dataset.mistrealmDelete}`, {method: "DELETE"});
+      setResult("频道消息已删除", "success");
+    } else {
+      const unmute = mute.dataset.mistrealmMuted === "true";
+      await requestGame(`/api/game/mistrealm/channel/players/${mute.dataset.mistrealmPlayer}`, {
+        method: "PATCH",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({mute_minutes: unmute ? 0 : 60}),
+      });
+      setResult(unmute ? "玩家已解除禁言" : "玩家已禁言 1 小时", "success");
+    }
+    await loadMistrealmChannel();
+  } catch (error) {
+    setResult(`频道操作失败（${error.message}）`, "error");
+  }
+});
 document.querySelector("#create-group-chat").addEventListener("click", () => openGroupChatModal());
 document.querySelector("#group-chat-ban-operator-search").addEventListener("input", () => {
   renderGroupBanOperators();

@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content">
+  <meta name="theme-color" content="#173f37">
+  <title>摸鱼 Club</title>
+  <link rel="stylesheet" href="./style.css">
+  <style>[hidden]{display:none!important}@media(max-width:420px){.hand{justify-content:flex-start}}</style>
+</head>
+<body>
+  <main class="app-shell">
+    <header class="topbar">
+      <button id="home" class="brand" type="button" aria-label="返回 Club 首页"><span>摸</span><div><strong>摸鱼 Club</strong><small>群友的游戏会所</small></div></button>
+      <div class="top-actions"><span id="identity" class="identity">连接中</span><button id="refresh" class="icon-button" type="button" aria-label="刷新">↻</button></div>
+    </header>
+    <p id="feedback" class="feedback" role="status" aria-live="polite"></p>
+
+    <section id="club-home" class="screen club-home-screen">
+      <div class="club-home-layout">
+        <div class="hero"><span class="hero-label">TONIGHT'S CLUB</span><h1>今晚，开哪一桌？</h1><p>和群友下一盘、打一局，或者开桌麻将。</p><button id="channel-peek" class="channel-peek" type="button"><span><i></i>Club 公共频道</span><b id="channel-peek-text">正在连接群友…</b><em>展开 ›</em></button></div>
+        <div class="game-panel">
+          <div class="section-head"><div><span>CLUB GAMES</span><h2>游戏大厅</h2></div><div id="club-presence" class="club-presence" aria-label="Club 实时人数" aria-live="polite"><span><i></i><b id="club-online-count">--</b> 在线</span><span><b id="club-playing-count">--</b> 游戏中</span></div></div>
+          <div id="game-grid" class="game-grid"></div>
+        </div>
+      </div>
+    </section>
+
+    <section id="mahjong-lobby" class="screen lobby-screen" hidden>
+      <div class="page-title"><button id="club-back" class="icon-button" type="button">←</button><div><span>摸鱼 Club</span><h1>立直麻将</h1></div><button id="create-room" class="primary compact" type="button">开一桌</button></div>
+      <div class="mahjong-lobby-layout">
+        <div class="mahjong-banner"><div><span class="eyebrow">RIICHI MAHJONG</span><b>四人立直</b><p>经典日麻规则<br>东风战 / 半庄战</p></div><span>🀄</span></div>
+        <div class="room-panel">
+          <div class="section-head"><div><span>TABLES</span><h2>当前牌桌</h2></div><b id="room-count">0 桌</b></div>
+          <div id="rooms" class="room-list"></div>
+        </div>
+      </div>
+    </section>
+
+    <section id="table" class="screen table-screen" hidden>
+      <div class="table-head"><button id="lobby-back" class="hud-back" type="button" aria-label="返回麻将大厅">←</button><div><span id="round-label">候场</span><h2 id="table-title">牌桌</h2></div><div class="table-head-actions"><b id="timer">--</b><button id="table-channel" class="hud-button" type="button">公屏</button><button id="fullscreen" class="hud-button" type="button" aria-label="进入全屏">全屏</button><button id="chat-toggle" class="hud-button chat-button" type="button">房间消息<i id="chat-unread" hidden>0</i></button></div></div>
+      <div id="waiting" class="waiting-card" hidden>
+        <div class="waiting-meta"><div><span>WAITING TABLE</span><strong id="room-kind">休闲房</strong></div><b id="room-code">等待入座</b></div>
+        <div class="waiting-stage"><div class="waiting-table-mark" aria-hidden="true"><span>雀</span><small>四人到齐即可开局</small></div><div id="seats" class="waiting-seats"></div></div>
+        <div id="claim-controls" class="claim-panel" hidden><div><b>牌桌还有空位</b><span>点击即可，先到先得</span></div><button id="claim" class="primary gold">立即入座</button></div>
+        <div id="waiting-actions" class="action-row" hidden><button id="share-room-channel" class="secondary">公屏分享</button><button id="share-room" class="secondary">好友邀请</button><button id="leave" class="secondary">离开</button><button id="ready" class="secondary">准备</button><button id="start" class="primary">开始</button></div>
+      </div>
+      <div id="mahjong-table" class="mahjong-table" hidden>
+        <div id="opponent-top" class="player player-top"></div><div id="opponent-left" class="player player-left"></div><div id="opponent-right" class="player player-right"></div>
+        <div class="board-center"><div id="rivers" class="rivers"></div><div class="table-console"><div class="table-meta"><strong id="center-round">东1局</strong><span id="remaining-count">余 -- 张</span></div><div id="dora" class="dora"></div><div id="turn-status" class="turn-status"></div></div></div>
+        <div id="melds" class="melds"></div>
+        <div id="action-bar" class="action-bar"></div>
+        <div id="hand" class="hand" aria-label="我的手牌"></div>
+        <div id="self-player" class="player self-player"></div>
+        <button id="chat-preview" class="chat-preview" type="button"><span class="chat-preview-head"><b>牌桌聊天</b><i id="chat-preview-unread" hidden>0</i><em>展开 ›</em></span><span id="chat-preview-lines" class="chat-preview-lines">还没有聊天消息</span></button>
+      </div>
+      <div id="result" class="result-sheet" hidden></div>
+      <aside id="chat-drawer" class="chat-drawer" hidden><div class="chat-head"><div><span>TABLE CHAT</span><strong>牌桌聊天</strong><small>玩家与观众都可以发言</small></div><div class="chat-head-actions"><button id="chat-channel" class="hud-button" type="button">切到公屏</button><button id="chat-close" class="hud-button" type="button">收起</button></div></div><div id="messages" class="messages"></div><div class="quick-chat" aria-label="快捷发言"><button type="button" data-quick-chat="好牌！">好牌！</button><button type="button" data-quick-chat="快点出牌～">快点出牌～</button><button type="button" data-quick-chat="承让了">承让了</button><button type="button" data-quick-chat="再来一局">再来一局</button></div><div class="chat-compose"><input id="chat-input" maxlength="300" placeholder="说点什么…"><button id="chat-send" class="primary">发送</button></div></aside>
+    </section>
+
+    <section id="club-game" class="screen club-game-screen" hidden>
+      <nav class="club-module-tools" aria-label="Club 游戏工具">
+        <button id="club-module-home" type="button">大厅</button>
+        <button id="club-module-public" type="button">公屏</button>
+        <button id="club-module-share" type="button" hidden>分享房间</button>
+      </nav>
+      <div id="club-game-mount" class="club-game-mount" aria-live="polite"></div>
+    </section>
+
+    <nav class="club-bottom-nav" aria-label="Club 主导航">
+      <button id="home-nav" class="active" type="button"><b>⌂</b><span>大厅</span></button>
+      <button id="channel-toggle" type="button"><b>聊</b><span>公屏</span></button>
+      <button id="tasks-toggle" type="button"><b>✓</b><span>任务</span></button>
+      <button id="profile-toggle" type="button"><b>我</b><span>我的</span></button>
+    </nav>
+
+    <aside id="club-drawer" class="club-drawer" hidden>
+      <header class="club-drawer-head"><div><span>MOYU CLUB</span><strong id="club-drawer-title">公共频道</strong></div><button id="club-drawer-close" class="icon-button" type="button" aria-label="关闭">×</button></header>
+      <nav class="club-drawer-tabs" aria-label="Club 功能"><button type="button" data-club-tab="channel" class="active">公屏</button><button type="button" data-club-tab="friends">好友</button><button type="button" data-club-tab="tasks">任务</button><button type="button" data-club-tab="profile">我的</button></nav>
+      <section id="club-panel-channel" class="club-panel"><div id="club-channel-messages" class="club-message-list"></div><div class="club-compose"><input id="club-channel-input" maxlength="300" placeholder="和大厅里的群友聊聊…"><button id="club-channel-send" class="primary" type="button">发送</button></div></section>
+      <section id="club-panel-friends" class="club-panel" hidden><div class="friend-add"><input id="friend-player-id" placeholder="输入玩家 ID"><button id="friend-add" class="secondary" type="button">添加</button></div><div id="friend-list" class="friend-list"></div><div id="direct-chat" class="direct-chat" hidden><header><button id="direct-back" type="button">←</button><b id="direct-name">私聊</b></header><div id="direct-messages" class="club-message-list"></div><div class="club-compose"><input id="direct-input" maxlength="300" placeholder="发消息…"><button id="direct-send" class="primary" type="button">发送</button></div></div></section>
+      <section id="club-panel-tasks" class="club-panel" hidden><div class="task-summary"><span>TASK CENTER</span><b>完成任务领取摸鱼币</b><small>每日任务于北京时间 00:00 重置</small></div><div id="task-list" class="task-list"></div></section>
+      <section id="club-panel-profile" class="club-panel" hidden><div id="club-profile" class="club-profile"></div></section>
+    </aside>
+    <button id="club-drawer-backdrop" class="club-drawer-backdrop" type="button" aria-label="关闭 Club 面板" hidden></button>
+  </main>
+
+  <dialog id="create-dialog">
+    <form method="dialog" class="dialog-card create-room-card">
+      <header class="dialog-heading">
+        <div><span class="eyebrow">CREATE TABLE</span><h2>新建麻将房</h2><p>选择玩法，马上邀请群友入座</p></div>
+        <span class="dialog-mark" aria-hidden="true">雀</span>
+      </header>
+      <div class="create-fields">
+        <div class="create-field"><span id="room-type-label"><b>房间类型</b><small>决定是否结算摸鱼币</small></span><div class="custom-select" data-select-for="room-type"><select id="room-type" tabindex="-1" aria-hidden="true"><option value="coin">摸鱼币房</option><option value="casual">休闲房 · 免费</option></select><button class="custom-select-trigger" type="button" aria-haspopup="listbox" aria-expanded="false" aria-labelledby="room-type-label room-type-value"><span id="room-type-value"></span><i aria-hidden="true"></i></button><div class="custom-select-menu" role="listbox" aria-labelledby="room-type-label" hidden><button type="button" role="option" data-value="coin"><span><b>摸鱼币房</b><small>四人入场 · 胜者拿奖池</small></span><em>竞技</em></button><button type="button" role="option" data-value="casual"><span><b>休闲房</b><small>免费入场 · 只记胜负</small></span></button></div></div></div>
+        <div id="stake-field" class="create-field"><span id="stake-label"><b>每人入场</b><small>四人共同组成奖池</small></span><div class="custom-select" data-select-for="stake"><select id="stake" tabindex="-1" aria-hidden="true"><option value="5">5 摸鱼币</option><option value="10" selected>10 摸鱼币</option><option value="20">20 摸鱼币</option></select><button class="custom-select-trigger" type="button" aria-haspopup="listbox" aria-expanded="false" aria-labelledby="stake-label stake-value"><span id="stake-value"></span><i aria-hidden="true"></i></button><div class="custom-select-menu" role="listbox" aria-labelledby="stake-label" hidden><button type="button" role="option" data-value="5"><span><b>5 摸鱼币</b><small>奖池共 20 币</small></span></button><button type="button" role="option" data-value="10"><span><b>10 摸鱼币</b><small>奖池共 40 币</small></span><em>推荐</em></button><button type="button" role="option" data-value="20"><span><b>20 摸鱼币</b><small>奖池共 80 币</small></span></button></div></div></div>
+        <div class="create-field"><span id="match-mode-label"><b>对局场次</b><small>选择一场牌局的长度</small></span><div class="custom-select" data-select-for="match-mode"><select id="match-mode" tabindex="-1" aria-hidden="true"><option value="east">东风战 · 快速一局</option><option value="south">半庄战 · 完整对局</option></select><button class="custom-select-trigger" type="button" aria-haspopup="listbox" aria-expanded="false" aria-labelledby="match-mode-label match-mode-value"><span id="match-mode-value"></span><i aria-hidden="true"></i></button><div class="custom-select-menu" role="listbox" aria-labelledby="match-mode-label" hidden><button type="button" role="option" data-value="east"><span><b>东风战</b><small>约 20～35 分钟</small></span><em>快速</em></button><button type="button" role="option" data-value="south"><span><b>半庄战</b><small>约 40～70 分钟</small></span></button></div></div></div>
+      </div>
+      <section class="prize-panel" aria-label="摸鱼币房奖励">
+        <div class="prize-heading"><span>零和奖池</span><small>不会凭空增发摸鱼币</small></div>
+        <p id="prize-copy" class="prize-copy">每人 10 币，共 40 币；最终第一名获得奖池，同分则平分。</p>
+      </section>
+      <footer class="dialog-actions"><button id="cancel-create" type="button" class="secondary">暂不创建</button><button id="confirm-create" type="button" class="primary gold">创建牌桌</button></footer>
+    </form>
+  </dialog>
+  <script type="module" src="./game.js"></script>
+</body>
+</html>

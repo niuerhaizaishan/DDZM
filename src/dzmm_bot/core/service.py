@@ -1,5 +1,5 @@
 from .relationships import RELATIONSHIP_COMMANDS
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 import logging
 from typing import Protocol
@@ -10,7 +10,9 @@ import httpx
 from dzmm_bot.runtime.contracts import InboundMessage
 
 from .ai_mentions import ai_mention_content
+from .chinese_input import canonicalize_command_content
 from .repository import CoreRepository
+from .equipment import EQUIPMENT_COMMANDS
 from .schema import PRIMARY_GROUP_CHAT_ID
 from .random_event_submissions import (
     RandomEventSubmissionHandler,
@@ -20,7 +22,8 @@ from .random_event_submissions import (
 
 
 _DIRECT_COMMANDS = {
-    "/我的称号", "/佩戴称号", "/装备称号", "/编辑称号", "/荣誉榜", "/荣誉历史",
+    *EQUIPMENT_COMMANDS, "/装备商店", "/工位商店",
+    "/我的称号", "/佩戴称号", "/装备称号", "/编辑称号", "/荣誉榜", "/荣誉历史", "/赛季称号", "/修改赛季称号",
     "/报数", "/发红包", "/抢红包", "/余额", "/我的物品", "/我",
     "/帮助", "/当前游戏", "/我的档案", "/我的部门人数", "/打卡",
     "/编辑档案", "/编辑档案形象", "/商店", "/购买",
@@ -39,8 +42,11 @@ _DIRECT_COMMANDS = {
     "/设置性别", "/修改性别",
 }
 _DIRECT_COMMANDS.update(RELATIONSHIP_COMMANDS)
+
 _RANDOM_EVENT_INDEPENDENT_COMMANDS = {
-    "/我的称号", "/佩戴称号", "/装备称号", "/编辑称号", "/荣誉榜", "/荣誉历史",
+    "/象棋",
+    "/斗地主",
+    "/我的称号", "/佩戴称号", "/装备称号", "/编辑称号", "/荣誉榜", "/荣誉历史", "/赛季称号", "/修改赛季称号",
     "/发红包", "/抢红包", "/打赏", "/余额", "/当前游戏", "/随礼",
     "/随机事件时间表", "/使用", "/选择", "/下一页", "/确认优选投稿",
     "/确认广告位", "/取消使用",
@@ -71,6 +77,7 @@ class CommandReply:
     image_alt: str | None = None
     force_group_destination: bool = False
     group_chat_id: UUID | None = None
+    reference_inbound: bool = True
 
 
 @dataclass(frozen=True)
@@ -114,7 +121,8 @@ class CoreService:
                 if group is None or group.chatroom_id is None:
                     return ReceiveResult(uuid4(), False)
                 group_context = GroupMessageContext(group.id, group.chatroom_id)
-            command_parts = message.content.strip().split(maxsplit=1)
+            dispatch_content = canonicalize_command_content(message.content)
+            command_parts = dispatch_content.strip().split(maxsplit=1)
             if command_parts and command_parts[0] == "/甩锅":
                 self._repository.lock_gameplay_order()
             stored, inserted = self._repository.accept_inbound(
@@ -132,6 +140,7 @@ class CoreService:
                 except Exception:
                     _LOGGER.exception("referral attribution failed")
                 return ReceiveResult(stored.id, True)
+            message = replace(message, content=dispatch_content)
             command = command_parts[0] if command_parts else ""
             if command in {"/ban", "/是"} and message.source_type == "group":
                 management_reply = self._command_handler.handle(message)
@@ -246,7 +255,7 @@ class CoreService:
                         performance_state == "performing" and command == "/end"
                     ) or (
                         performance_state == "tipping" and command == "/打赏"
-                    ) or command in {"/我的称号", "/佩戴称号", "/装备称号", "/编辑称号", "/荣誉榜", "/荣誉历史"}
+                    ) or command in {"/我的称号", "/佩戴称号", "/装备称号", "/编辑称号", "/荣誉榜", "/荣誉历史", "/赛季称号", "/修改赛季称号"}
                     if allowed_command:
                         performance_reply = self._command_handler.handle(message)
                         self._enqueue_replies(
@@ -302,6 +311,14 @@ class CoreService:
                             destination_chatroom_id=group_context.chatroom_id,
                         )
                         return ReceiveResult(stored.id, True)
+            # Workstation rule locks precede user activity writes, matching web
+            # actions/admin/settlement lock order under PostgreSQL.
+            if group_context is not None and command_parts and command_parts[0] in {
+                "/升级", "/升级装备", "/升级工位", "/装备", "/卸下",
+                "/切换工位环境", "/切换工位", "/精修工位",
+            }:
+                with self._repository._session() as session:
+                    self._repository.lock_workstation_rules(session)
             self._repository.record_activity(
                 message.sender_platform_id, message.received_at, message.content
             )
@@ -458,6 +475,7 @@ class CoreService:
                 message.received_at,
             )
             for reply_index, reply in enumerate(replies):
+                reference_options = {} if reply.reference_inbound else {"reference_inbound": False}
                 destination_chatroom_id = reply.destination_chatroom_id
                 group_chat_id = reply.group_chat_id
                 if reply.delivery_kind == "group" and group_context is not None:
@@ -494,6 +512,7 @@ class CoreService:
                             group_chat_id=group_chat_id,
                             destination_chatroom_id=destination_chatroom_id,
                             content_type=reply.content_type,
+                            **reference_options,
                         )
                     else:
                         self._repository.enqueue_outbound(
@@ -504,6 +523,7 @@ class CoreService:
                             destination_chatroom_id=destination_chatroom_id,
                             delivery_kind=reply.delivery_kind,
                             content_type=reply.content_type,
+                            **reference_options,
                         )
                     continue
                 self._repository.enqueue_outbound(
@@ -517,6 +537,7 @@ class CoreService:
                     destination_chatroom_id=destination_chatroom_id,
                     delivery_kind=reply.delivery_kind,
                     content_type=reply.content_type,
+                    **reference_options,
                 )
             return ReceiveResult(stored.id, True)
 
@@ -699,6 +720,7 @@ class CoreService:
                 reply = item
             else:
                 reply = CommandReply(item)
+            reference_options = {} if reply.reference_inbound else {"reference_inbound": False}
             destination = reply.destination_chatroom_id
             delivery_kind = reply.delivery_kind
             group_chat_id = reply.group_chat_id
@@ -736,6 +758,7 @@ class CoreService:
                     destination_chatroom_id=destination,
                     delivery_kind=delivery_kind,
                     content_type=reply.content_type,
+                    **reference_options,
                 )
 
 

@@ -8,6 +8,7 @@ import httpx
 import logging
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Response, status
 from fastapi.responses import JSONResponse
+from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 from uvicorn import Config, Server
@@ -233,7 +234,18 @@ from .api_models import (
     WorkerCommandResponse,
 )
 from .database import create_session_factory
-from .honors import HonorConfigRequest, HonorSettleRequest, HonorCorrectionRequest, HonorConflict
+from .honors import (
+    HonorBackfillRequest,
+    HonorConfigRequest,
+    HonorConflict,
+    HonorCorrectionRequest,
+    HonorGrantRequest,
+    HonorRevokeRequest,
+    HonorSeasonIssueRequest,
+    HonorSeasonPreviewInput,
+    SeasonHonorSettingsRequest,
+    HonorSettleRequest,
+)
 from .commands import GroupCommandHandler, is_reserved_command_name
 from .company_lottery import PrizeTier
 from .repository import (
@@ -253,6 +265,14 @@ from .performance import HttpCoverImageValidator
 from .shop_management import ShopChangesConfirmRequest, ShopChangesPreviewRequest
 from .schema import WorkerCommandRecord, WorkerInstanceRecord, beijing_now
 from .service import CoreService
+from .chess_api import chess_router
+from .doudizhu_api import doudizhu_router
+from .drawguess_api import drawguess_router
+from .mistrealm_api import mistrealm_router
+from .club_api import club_router
+from .workstation import WorkstationLinks
+from .gamefy import install_gamefy_routes
+from .workstation_admin import install_workstation_admin_routes
 
 
 def create_server(repository: CoreRepository, settings: Settings) -> Server:
@@ -262,6 +282,26 @@ def create_server(repository: CoreRepository, settings: Settings) -> Server:
             repository,
             settings.core_token,
             require_group_chat_bootstrap=True,
+            chess_game_id=settings.chess_game_id,
+            chess_game_url=settings.chess_game_url,
+            chess_public_api_url=settings.chess_public_api_url,
+            chess_test_chatroom_id=settings.chess_test_chatroom_id,
+            doudizhu_game_id=settings.doudizhu_game_id,
+            doudizhu_game_url=settings.doudizhu_game_url,
+            doudizhu_public_api_url=settings.doudizhu_public_api_url,
+            doudizhu_chatroom_id=settings.doudizhu_chatroom_id,
+            mistrealm_enabled=settings.mistrealm_enabled,
+            drawguess_game_id=settings.drawguess_game_id,
+            drawguess_game_url=settings.drawguess_game_url,
+            drawguess_public_api_url=settings.drawguess_public_api_url,
+            drawguess_chatroom_id=settings.drawguess_chatroom_id,
+            club_game_id=settings.club_game_id,
+            club_game_url=settings.club_game_url,
+            club_public_api_url=settings.club_public_api_url,
+            club_chatroom_id=settings.club_chatroom_id,
+            workstation_public_url=settings.workstation_public_url,
+            workstation_game_url=settings.workstation_game_url,
+            gamefy_game_id=settings.gamefy_game_id,
         ),
         host="127.0.0.1",
         port=settings.core_api_port,
@@ -288,6 +328,28 @@ def create_app_from_environment() -> FastAPI:
         repository,
         settings.core_token,
         require_group_chat_bootstrap=True,
+        chess_game_id=settings.chess_game_id,
+        chess_token_audience=settings.chess_token_audience,
+        chess_allow_uid=settings.chess_allow_uid,
+        chess_game_url=settings.chess_game_url,
+        chess_public_api_url=settings.chess_public_api_url,
+        chess_test_chatroom_id=settings.chess_test_chatroom_id,
+        doudizhu_game_id=settings.doudizhu_game_id,
+        doudizhu_game_url=settings.doudizhu_game_url,
+        doudizhu_public_api_url=settings.doudizhu_public_api_url,
+        doudizhu_chatroom_id=settings.doudizhu_chatroom_id,
+        mistrealm_enabled=settings.mistrealm_enabled,
+        drawguess_game_id=settings.drawguess_game_id,
+        drawguess_game_url=settings.drawguess_game_url,
+        drawguess_public_api_url=settings.drawguess_public_api_url,
+        drawguess_chatroom_id=settings.drawguess_chatroom_id,
+        club_game_id=settings.club_game_id,
+        club_game_url=settings.club_game_url,
+        club_public_api_url=settings.club_public_api_url,
+        club_chatroom_id=settings.club_chatroom_id,
+        workstation_public_url=settings.workstation_public_url,
+        workstation_game_url=settings.workstation_game_url,
+        gamefy_game_id=settings.gamefy_game_id,
     )
 
 
@@ -330,19 +392,109 @@ def create_app(
     clock: Callable[[], datetime] = beijing_now,
     require_group_chat_bootstrap: bool = False,
     cover_image_validator=None,
+    chess_game_id: str | None = None,
+    chess_token_audience: str | None = None,
+    chess_allow_uid: bool = False,
+    chess_game_url: str | None = None,
+    chess_public_api_url: str | None = None,
+    chess_test_chatroom_id: str | None = None,
+    doudizhu_game_id: str | None = None,
+    doudizhu_game_url: str | None = None,
+    doudizhu_public_api_url: str | None = None,
+    doudizhu_chatroom_id: str | None = None,
+    mistrealm_enabled: bool = False,
+    drawguess_game_id: str | None = None,
+    drawguess_game_url: str | None = None,
+    drawguess_public_api_url: str | None = None,
+    drawguess_chatroom_id: str | None = None,
+    club_game_id: str | None = None,
+    club_game_url: str | None = None,
+    club_public_api_url: str | None = None,
+    club_chatroom_id: str | None = None,
+    workstation_public_url: str | None = None,
+    workstation_game_url: str | None = None,
+    gamefy_game_id: str | None = None,
 ) -> FastAPI:
     app = FastAPI()
+    workstation_links = WorkstationLinks(core_token, workstation_public_url, game_url=workstation_game_url)
+    if chess_game_id or doudizhu_game_id or drawguess_game_id or mistrealm_enabled or club_game_id:
+        app.add_middleware(
+            CORSMiddleware, allow_origins=["*"], allow_methods=["GET", "POST"],
+            allow_headers=["Authorization", "Content-Type"],
+        )
+    if chess_game_id:
+        app.include_router(chess_router(repository, chess_token_audience or chess_game_id, clock, allow_uid=chess_allow_uid))
+    if doudizhu_game_id:
+        app.include_router(doudizhu_router(repository, clock))
+
+        @app.middleware('http')
+        async def doudizhu_no_cache(request, call_next):
+            response = await call_next(request)
+            if request.url.path.startswith('/api/doudizhu/'):
+                response.headers['Cache-Control'] = 'no-store'
+            return response
+    if drawguess_game_id:
+        app.include_router(drawguess_router(repository, clock))
+
+        @app.middleware("http")
+        async def drawguess_no_cache(request, call_next):
+            response = await call_next(request)
+            if request.url.path.startswith("/api/drawguess/"):
+                response.headers["Cache-Control"] = "no-store"
+            return response
+    if mistrealm_enabled:
+        app.include_router(mistrealm_router(repository, clock))
+
+        @app.middleware("http")
+        async def mistrealm_no_cache(request, call_next):
+            response = await call_next(request)
+            if request.url.path.startswith("/api/mistrealm/"):
+                response.headers["Cache-Control"] = "no-store"
+            return response
+    if club_game_id:
+        app.include_router(club_router(repository, clock))
+
+        @app.middleware("http")
+        async def club_no_cache(request, call_next):
+            response = await call_next(request)
+            if request.url.path.startswith("/api/club/"):
+                response.headers["Cache-Control"] = "no-store"
+            return response
     if cover_image_validator is None:
         cover_image_validator = HttpCoverImageValidator(httpx.Client(timeout=5))
     service = CoreService(
         repository,
-        GroupCommandHandler(repository),
+        GroupCommandHandler(
+            repository, workstation_links=workstation_links, chess_game_id=chess_game_id,
+            chess_game_url=chess_game_url, chess_public_api_url=chess_public_api_url,
+            chess_test_chatroom_id=chess_test_chatroom_id,
+            doudizhu_game_id=doudizhu_game_id, doudizhu_game_url=doudizhu_game_url,
+            doudizhu_public_api_url=doudizhu_public_api_url, doudizhu_chatroom_id=doudizhu_chatroom_id,
+            drawguess_game_id=drawguess_game_id, drawguess_game_url=drawguess_game_url,
+            drawguess_public_api_url=drawguess_public_api_url, drawguess_chatroom_id=drawguess_chatroom_id,
+            club_game_id=club_game_id, club_game_url=club_game_url,
+            club_public_api_url=club_public_api_url, club_chatroom_id=club_chatroom_id,
+        ),
         cover_image_validator=cover_image_validator,
     )
 
     def authorize(x_core_token: Annotated[str | None, Header()] = None) -> None:
         if x_core_token is None or not compare_digest(x_core_token, core_token):
             raise HTTPException(status.HTTP_401_UNAUTHORIZED, "unauthorized")
+
+    install_gamefy_routes(app, repository, authorize, gamefy_game_id)
+    install_workstation_admin_routes(app, repository, authorize, clock)
+
+    @app.get("/internal/workstations/{token}")
+    def get_workstation(token: str, _: Annotated[None, Depends(authorize)]):
+        user_id = workstation_links.user_id_for(token)
+        workstation = None if user_id is None else repository.get_workstation(user_id)
+        if workstation is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "工位链接无效或已失效，请在群里重新发送 /工位游戏。")
+        return JSONResponse(
+            {**workstation, "currency_name": repository.get_game_settings().currency_name},
+            headers={"Cache-Control": "no-store"},
+        )
 
     @app.post("/internal/inbound", response_model=InboundResponse)
     def receive_inbound(
@@ -1635,6 +1787,10 @@ def create_app(
     def honor_settle(request: HonorSettleRequest, _: Annotated[None, Depends(authorize)]) -> dict:
         return honor_call(lambda: repository.settle_honors(request.week_start, request.actor, clock(), request.preview_digest))
 
+    @app.post("/internal/game/honors/backfill")
+    def honor_backfill(request: HonorBackfillRequest, _: Annotated[None, Depends(authorize)]) -> dict:
+        return honor_call(lambda: repository.backfill_missing_honor_periods(request.actor, clock()))
+
     @app.get("/internal/game/honors/periods")
     def honor_periods(_: Annotated[None, Depends(authorize)], page: int = Query(1, ge=1), page_size: int = Query(20, ge=1, le=100)) -> dict:
         return repository.honor_periods(page, page_size)
@@ -1642,8 +1798,37 @@ def create_app(
     @app.get("/internal/game/honors/history")
     def honor_history(_: Annotated[None, Depends(authorize)], user_id: UUID | None = None,
                       title_key: str | None = None, week_start: date | None = None,
+                      source: Literal["weekly", "season", "manual"] | None = None,
                       page: int = Query(1, ge=1), page_size: int = Query(20, ge=1, le=100)) -> dict:
-        return repository.honor_history(clock(), user_id, title_key, week_start, page, page_size)
+        return repository.honor_history(clock(), user_id, title_key, week_start, page, page_size, source)
+
+    @app.get("/internal/game/honors/employees")
+    def honor_employee_search(_: Annotated[None, Depends(authorize)], query: str = Query(min_length=1, max_length=64)) -> dict:
+        return repository.find_honor_employees(query)
+
+    @app.post("/internal/game/honors/permanent/grant")
+    def honor_grant(request: HonorGrantRequest, _: Annotated[None, Depends(authorize)]) -> dict:
+        return honor_call(lambda: repository.grant_permanent_honor(request, request.actor, clock()))
+
+    @app.post("/internal/game/honors/permanent/{award_id}/revoke")
+    def honor_revoke(award_id: UUID, request: HonorRevokeRequest, _: Annotated[None, Depends(authorize)]) -> dict:
+        return honor_call(lambda: repository.revoke_permanent_honor(award_id, request.reason, request.actor, clock()))
+
+    @app.post("/internal/game/honors/seasons/s1/preview")
+    def honor_season_preview(request: HonorSeasonPreviewInput, _: Annotated[None, Depends(authorize)]) -> dict:
+        return honor_call(lambda: repository.preview_s1_honors(request.roster, clock()))
+
+    @app.get("/internal/game/honors/seasons/s1/settings")
+    def season_honor_settings(_: Annotated[None, Depends(authorize)]) -> dict:
+        return repository.season_honor_settings(clock())
+
+    @app.patch("/internal/game/honors/seasons/s1/settings")
+    def update_season_honor_settings(request: SeasonHonorSettingsRequest, _: Annotated[None, Depends(authorize)]) -> dict:
+        return honor_call(lambda: repository.update_season_honor_settings(request, request.actor, clock()))
+
+    @app.post("/internal/game/honors/seasons/s1/issue")
+    def honor_season_issue(request: HonorSeasonIssueRequest, _: Annotated[None, Depends(authorize)]) -> dict:
+        return honor_call(lambda: repository.issue_s1_honors(request.roster, request.preview_digest, request.actor, clock()))
 
     @app.get("/internal/game/users/{platform_id}/honors")
     def employee_honors(platform_id: str, _: Annotated[None, Depends(authorize)]) -> dict:
@@ -4080,6 +4265,16 @@ def create_app(
         _: Annotated[None, Depends(authorize)],
     ) -> AcceptedResponse:
         repository.run_daily_jobs(request.now)
+        repository.advance_chess_deadlines(request.now)
+        if doudizhu_game_id or club_game_id:
+            repository.advance_doudizhu_deadlines(request.now)
+        if drawguess_game_id or club_game_id:
+            repository.advance_drawguess_deadlines(request.now)
+        if mistrealm_enabled:
+            repository.advance_mistrealm_deadlines(request.now)
+        if club_game_id:
+            repository.advance_club_card_deadlines(request.now)
+            repository.advance_mahjong_deadlines(request.now)
         return AcceptedResponse(accepted=True)
 
     @app.get(

@@ -1,3 +1,4 @@
+from .stocks import StockExchangeMixin
 from .relationships import RelationshipsMixin, RELATIONSHIP_COMMANDS
 from collections.abc import Iterator, Sequence
 from copy import deepcopy
@@ -17,7 +18,6 @@ from urllib.parse import parse_qs, urlencode, urlsplit, urlunsplit
 from uuid import UUID, uuid4
 
 from decimal import Decimal
-from .stocks import StockExchangeMixin
 from sqlalchemy import and_, delete, exists, func, or_, select, text, union_all, update
 from sqlalchemy.dialects.postgresql import insert as postgresql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
@@ -56,6 +56,8 @@ from .ai_knowledge import (
 )
 
 from .ai_mentions import normalize_ai_mention
+from .bot_accounts import BOT_PLATFORM_IDS, is_bot_platform_id
+from .chinese_input import canonicalize_command_name
 from .game_statistics import (
     other_game_users, record_game_participations, resolved_game_users, truth_trade_game_users,
 )
@@ -113,6 +115,13 @@ from .dark_market import (
     render_listing_summary,
 )
 from .group_games import GROUP_GAME_TYPES, normalized_group_game_types
+from .chess_repository import ChessRepositoryMixin
+from .doudizhu_repository import DoudizhuRepositoryMixin
+from .drawguess_repository import DrawguessRepositoryMixin
+from .mistrealm_repository import MistrealmRepositoryMixin
+from .mahjong_repository import MahjongRepositoryMixin
+from .club_repository import ClubRepositoryMixin
+from .club_card_repository import ClubCardRepositoryMixin
 from .performance import (
     PERFORMANCE_ACTIVE_STATES,
     PerformanceActionResult,
@@ -169,6 +178,7 @@ from .shop_cards import (
 )
 from .shop_effects import default_effect_config, effect_definition, effective_config, item_effect_snapshot
 from .shop_management import ShopManagementMixin
+from .equipment import EquipmentMixin, EQUIPMENT_COMMAND_DEFINITIONS
 from .honors import HonorsMixin
 from .red_packet import RandomSource, generate_red_packet_allocation
 from .texas_holdem import (
@@ -586,6 +596,7 @@ _BALANCE_SOURCE_LABELS = {
     "checkin_backfill": "每日打卡（补录）",
     "weekly_attendance": "周全勤奖励",
     "activity_reward": "活跃度奖励",
+    "workstation_income": "工位收益",
     "board_bonus": "董事会奖金",
     "shop": "商店购买",
     "promotion": "职位晋升",
@@ -619,16 +630,23 @@ _BALANCE_SOURCE_LABELS = {
     "dark_market_bid_refund": "暗网报价退款",
     "dark_market_sale_income": "暗网成交收入",
     "dark_market_sale_fee": "暗网成交手续费",
+    "dept_dark_market": "暗网成交津贴",
+    "estrus_climax_reward": "高潮奖励",
     "dark_market_force_refund": "暗网强制下架退款",
     "dark_market_complaint_refund": "暗网投诉退款",
     "dark_market_complaint_penalty": "暗网投诉卖家罚款",
     "shop_purchase": "商店购买",
+    "equipment_purchase": "装备商城购买",
+    "workstation_upgrade": "工位部件升级",
     "shop_gift": "赠送卡到账",
     "shop_scratch": "刮刮卡奖励",
     "shop_compensation": "卡片作废补偿",
     "discipline_fine": "风纪罚款",
     "discipline_fine_refund": "风纪罚款退款",
     "fine_kickback": "风纪执法抽成",
+    "mahjong_buy_in": "麻将入场托管",
+    "mahjong_refund": "麻将托管退款",
+    "mahjong_settlement": "麻将牌局结算",
 }
 # 风纪罚款执法者每日次数默认配额：按职级序（sort_order）取值；
 # rank_quotas 中显式配置的 rank_id 优先于该默认
@@ -699,6 +717,7 @@ _DEFAULT_RANDOM_EVENT_SIGNUP_NOTICE_TEMPLATE = (
     "可选身份：{可选身份}\n"
     "请使用 /加入 身份 报名，报名将在 {报名截止分钟} 分钟后截止。"
 )
+_LIAR_DICE_DEAL_TIMEOUT_SECONDS = 15
 _COMPANY_STORY_NOVEL_URL_PATTERN = re.compile(
     r"/novel/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})",
     re.IGNORECASE,
@@ -1474,9 +1493,6 @@ class EstrusSettings:
     combo_chop_enabled: bool
     g_spot_percent: int
     g_spot_heat_bonus: int
-    heat_value_0: int
-    heat_value_1: int
-    heat_value_2: int
     chopper_coin_p0: int
     chopper_coin_p1: int
     chopper_coin_p2: int
@@ -1533,7 +1549,7 @@ _CHOP_BOSS_WORDS = ("老板", "董事长", "总裁", "总经理", "人事", "hr"
 _CHOP_BOT_ACCOUNT_NAMES = frozenset({"不问天", "总监事【测试】"})
 # Bot 的平台 ID（bot 未入职，回复它的消息按 platform_id 查不到用户；
 # 该账号在 inbound_messages 里有统计播报记录）。
-_CHOP_BOT_PLATFORM_IDS = frozenset({"acb22871-3895-4e7d-83e5-14b5ca421561"})
+_CHOP_BOT_PLATFORM_IDS = BOT_PLATFORM_IDS
 
 
 def _classify_chop_target(name: str) -> str | None:
@@ -1594,6 +1610,7 @@ DEPARTMENT_ALLOWANCE_DAILY_CAP = 5
 _DEPARTMENT_ALLOWANCE_RULES = {
     "dept_checkin": "checkin",
     "dept_event": "event",
+    "dept_dark_market": "event",
     "dept_game_host": "game",
     "dept_game_play": "game",
     "dept_submission": "submission",
@@ -1604,6 +1621,7 @@ _DEPARTMENT_ALLOWANCE_RULES = {
 _DEPARTMENT_ALLOWANCE_LABELS = {
     "dept_checkin": "打卡奖励",
     "dept_event": "演出奖励",
+    "dept_dark_market": "暗网成交奖励",
     "dept_game_host": "开局奖励",
     "dept_game_play": "参与奖励",
     "dept_submission": "投稿奖励",
@@ -2706,8 +2724,11 @@ class GroupBanInProgressError(RuntimeError):
 
 
 _COMMAND_DEFINITIONS = (
+    *EQUIPMENT_COMMAND_DEFINITIONS,
     ("/股市", "/股市 [行情 股票代码／规则／持仓／买入 股票代码 金额／卖出 持仓号／确认 订单号／战报／流水]", "查看 A 股行情并用摸鱼币投资"),
     ("/我的称号", "/我的称号", "查看当前可佩戴称号和历史获得次数"),
+    ("/赛季称号", "/赛季称号", "查看S1赛季永久称号及一次修改资格，按结季职级判断"),
+    ("/修改赛季称号", "/修改赛季称号 新称号", "S1结季职级达到后台门槛可自定义一次赛季永久称号"),
     ("/佩戴称号", "/佩戴称号 序号", "选择佩戴称号（/装备称号、/编辑称号 等效），序号 0 取消佩戴"),
     ("/荣誉榜", "/荣誉榜", "查看当前周期的荣誉称号获得者"),
     ("/荣誉历史", "/荣誉历史", "查看个人历史荣誉记录"),
@@ -2741,6 +2762,11 @@ _COMMAND_DEFINITIONS = (
     ("/事件投票", "/事件投票 序号", "给全公司的下一场随机事件投一票（每人一票，可改票）"),
     ("/事件投票情况", "/事件投票情况", "查看本期随机事件投票的当前票型"),
     ("/随机事件时间表", "/随机事件时间表", "查看全公司今天全部随机事件场次与状态"),
+    ("/象棋", "/象棋", "创建 H5 象棋对局，已入职群友可凭四位码先到先得入座"),
+    ("/斗地主", "/斗地主", "创建三人 H5 斗地主，已入职群友凭四位码入座"),
+    ("/你画我猜", "/你画我猜", "创建 3～8 人 H5 轮流作画猜词房间，已入职群友凭四位码入座"),
+    ("/club", "/club；/摸鱼Club", "打开统一 H5 游戏大厅"),
+    ("/麻将", "/麻将 [休闲|摸鱼币] [东风|半庄]", "创建四人经典立直麻将房间"),
     ("/q", "回复消息 /q", "花 1 摸鱼币将一条群聊消息记入对应员工的黑历史册"),
     ("/ban", "回复消息 /ban 原因", "由本群授权员工移除未入职成员（需二次确认）"),
     ("/是", "/是", "确认本群待处理的成员移除请求"),
@@ -3077,7 +3103,7 @@ class CompanyLotteryOverview:
     employees: tuple[CompanyLotteryEmployeeTotal, ...]
 
 
-class CoreRepository(RelationshipsMixin, ShopManagementMixin, HonorsMixin, StockExchangeMixin):
+class CoreRepository(RelationshipsMixin, ClubRepositoryMixin, ClubCardRepositoryMixin, MahjongRepositoryMixin, MistrealmRepositoryMixin, DrawguessRepositoryMixin, DoudizhuRepositoryMixin, ChessRepositoryMixin, ShopManagementMixin, HonorsMixin, EquipmentMixin, StockExchangeMixin):
     def __init__(
         self,
         session_factory: sessionmaker[Session],
@@ -3885,6 +3911,8 @@ class CoreRepository(RelationshipsMixin, ShopManagementMixin, HonorsMixin, Stock
             yield
             return
         with self._session_factory.begin() as session:
+            from .mistrealm_events import observe
+            observe(session)
             token = self._active_session.set(session)
             try:
                 yield
@@ -3898,6 +3926,8 @@ class CoreRepository(RelationshipsMixin, ShopManagementMixin, HonorsMixin, Stock
             yield active
             return
         with self._session_factory.begin() as session:
+            from .mistrealm_events import observe
+            observe(session)
             yield session
 
     def accept_inbound(
@@ -4126,15 +4156,33 @@ class CoreRepository(RelationshipsMixin, ShopManagementMixin, HonorsMixin, Stock
 
     @staticmethod
     def _custom_command_name(command: str) -> str:
+        if not isinstance(command, str):
+            raise ValueError("指令名称必须以 / 开头，不能包含空白，且不超过 32 字符")
+        command = canonicalize_command_name(command)
         if (
-            not isinstance(command, str)
-            or not command.startswith("/")
+            not command.startswith("/")
             or len(command) < 2
             or len(command) > 32
             or any(character.isspace() for character in command)
         ):
             raise ValueError("指令名称必须以 / 开头，不能包含空白，且不超过 32 字符")
         return command
+
+    def _find_custom_command(
+        self, session: Session, command: str,
+    ) -> CommandDefinitionRecord | None:
+        exact = session.get(CommandDefinitionRecord, command)
+        if exact is not None and exact.is_custom:
+            return exact
+        for record in session.scalars(select(CommandDefinitionRecord).where(
+            CommandDefinitionRecord.is_custom.is_(True)
+        )):
+            try:
+                if self._custom_command_name(record.command) == command:
+                    return record
+            except ValueError:
+                continue
+        return None
 
     @staticmethod
     def _custom_reply_value(
@@ -4190,7 +4238,10 @@ class CoreRepository(RelationshipsMixin, ShopManagementMixin, HonorsMixin, Stock
         self.ensure_command_definitions()
         command = self._custom_command_name(command)
         with self._session() as session:
-            if session.get(CommandDefinitionRecord, command) is not None:
+            if (
+                session.get(CommandDefinitionRecord, command) is not None
+                or self._find_custom_command(session, command) is not None
+            ):
                 raise ValueError("指令名称已被占用")
             value = self._custom_reply_value(session, reply_type, content, upload_task_id)
             record = CommandDefinitionRecord(
@@ -4206,12 +4257,16 @@ class CoreRepository(RelationshipsMixin, ShopManagementMixin, HonorsMixin, Stock
         self, old_command: str, command: str, description: str, reply_type: str,
         content: str | None, upload_task_id: UUID | None, enabled: bool,
     ) -> CommandDefinitionRecord:
+        old_command = self._custom_command_name(old_command)
         command = self._custom_command_name(command)
         with self._session() as session:
-            record = session.get(CommandDefinitionRecord, old_command)
+            record = self._find_custom_command(session, old_command)
             if record is None or not record.is_custom:
                 raise ValueError("只能编辑自定义指令")
-            if command != old_command and session.get(CommandDefinitionRecord, command) is not None:
+            occupied = session.get(CommandDefinitionRecord, command)
+            if occupied is None:
+                occupied = self._find_custom_command(session, command)
+            if occupied is not None and occupied is not record:
                 raise ValueError("指令名称已被占用")
             value = self._custom_reply_value(
                 session, reply_type, content, upload_task_id, record
@@ -4226,8 +4281,9 @@ class CoreRepository(RelationshipsMixin, ShopManagementMixin, HonorsMixin, Stock
             return record
 
     def delete_custom_command(self, command: str) -> bool:
+        command = self._custom_command_name(command)
         with self._session() as session:
-            record = session.get(CommandDefinitionRecord, command)
+            record = self._find_custom_command(session, command)
             if record is None or not record.is_custom:
                 return False
             session.delete(record)
@@ -4235,12 +4291,13 @@ class CoreRepository(RelationshipsMixin, ShopManagementMixin, HonorsMixin, Stock
             return True
 
     def get_enabled_custom_command(self, command: str) -> CommandDefinitionRecord | None:
+        try:
+            command = self._custom_command_name(command)
+        except ValueError:
+            return None
         with self._session() as session:
-            return session.scalar(select(CommandDefinitionRecord).where(
-                CommandDefinitionRecord.command == command,
-                CommandDefinitionRecord.is_custom.is_(True),
-                CommandDefinitionRecord.enabled.is_(True),
-            ))
+            record = self._find_custom_command(session, command)
+            return record if record is not None and record.enabled else None
 
     def create_custom_command_image_upload(
         self, temp_path: str, original_filename: str, mime_type: str, now: datetime,
@@ -10428,6 +10485,14 @@ class CoreRepository(RelationshipsMixin, ShopManagementMixin, HonorsMixin, Stock
         listing.fee_amount = fee
         listing.receipt_resolved_at = now
         listing.finished_at = now
+        self._grant_department_allowance(
+            session,
+            seller,
+            "dept_dark_market",
+            now,
+            group_chat_id=listing.announcement_group_id,
+            detail=f"暗网商品 #{listing.public_number} 交易成功",
+        )
         settings = session.get(DarkMarketSettingsRecord, 1)
         if settings is None:
             raise RuntimeError("暗网设置不存在")
@@ -13840,6 +13905,12 @@ class CoreRepository(RelationshipsMixin, ShopManagementMixin, HonorsMixin, Stock
                 round_record.revealed_numbers = selected
                 round_record.state = "revealed"
                 round_record.revealed_at = now
+                self._bump_department_game_rounds(
+                    session,
+                    [UUID(user_id) for user_id in round_record.number_map],
+                    now,
+                    group_chat_id=game.group_chat_id,
+                )
                 game.state = "revealed"
                 game.king_phase_deadline = None
                 return self._king_game_result_locked(session, game, "revealed")
@@ -14098,12 +14169,9 @@ class CoreRepository(RelationshipsMixin, ShopManagementMixin, HonorsMixin, Stock
         game.finished_at = now
         game.finish_reason = reason
         if state in {"completed", "forced_ended"}:
-            self._bump_department_game_plays(
-                session,
-                resolved_game_users(session, "king_game", game.id),
-                now,
-                group_chat_id=game.group_chat_id,
-                game_type="king_game", game_id=game.id,
+            record_game_participations(
+                session, "king_game", game.id, game.group_chat_id,
+                resolved_game_users(session, "king_game", game.id), now,
             )
 
     def _king_game_statistics_locked(
@@ -14285,12 +14353,9 @@ class CoreRepository(RelationshipsMixin, ShopManagementMixin, HonorsMixin, Stock
         game.finished_at = now
         game.finish_reason = reason
         if state in {"completed", "forced_ended"}:
-            self._bump_department_game_plays(
-                session,
-                resolved_game_users(session, "liar_dice", game.id),
-                now,
-                group_chat_id=game.group_chat_id,
-                game_type="liar_dice", game_id=game.id,
+            record_game_participations(
+                session, "liar_dice", game.id, game.group_chat_id,
+                resolved_game_users(session, "liar_dice", game.id), now,
             )
 
     def _liar_dice_result_locked(
@@ -14366,6 +14431,9 @@ class CoreRepository(RelationshipsMixin, ShopManagementMixin, HonorsMixin, Stock
         game.current_seat = start_seat
         game.state = "dealing"
         game.turn_deadline = None
+        game.dealing_deadline = now + timedelta(
+            seconds=_LIAR_DICE_DEAL_TIMEOUT_SECONDS
+        )
         for player, user in players:
             player.dice = roll_dice(self._liar_dice_random)
             player.hand_delivery_state = "pending"
@@ -14409,11 +14477,20 @@ class CoreRepository(RelationshipsMixin, ShopManagementMixin, HonorsMixin, Stock
         )
         if int(pending or 0) != 0:
             return
+        self._start_liar_dice_calling_locked(session, game, now)
+
+    def _start_liar_dice_calling_locked(
+        self,
+        session: Session,
+        game: LiarDiceGameRecord,
+        now: datetime,
+    ) -> None:
         players = self._liar_dice_players(session, game.id, ("active",))
         round_record = self._liar_dice_current_round(session, game.id)
         if round_record is None:
             raise RuntimeError("大话骰子回合不存在")
         game.state = "calling"
+        game.dealing_deadline = None
         game.turn_deadline = now + timedelta(
             seconds=self._liar_dice_settings_row(
                 session, PRIMARY_GROUP_CHAT_ID
@@ -14436,6 +14513,17 @@ class CoreRepository(RelationshipsMixin, ShopManagementMixin, HonorsMixin, Stock
             f"{player.seat_number}号 {user.display_name}"
             for player, user in players
         )
+        failed_names = [
+            user.display_name
+            for player, user in players
+            if player.hand_delivery_state == "failed"
+        ]
+        if failed_names:
+            lines.append(
+                "⚠️ "
+                + "、".join(failed_names)
+                + " 的骰面私聊发送超时；牌局已继续，可在私聊发送 /看骰 补看。"
+            )
         lines.append(
             f"由 {game.current_seat}号 {first} 首叫：最少 {len(players)} 个，直接发送“N个X”；"
             "轮到自己质疑则发 /开骰，其他参与者可 /跳开 抢先质疑。超时将自动跳过。"
@@ -14814,6 +14902,12 @@ class CoreRepository(RelationshipsMixin, ShopManagementMixin, HonorsMixin, Stock
                 }
                 round_record.state = "resolved"
                 round_record.resolved_at = now
+                self._bump_department_game_rounds(
+                    session,
+                    [player.user_id for player, _ in players],
+                    now,
+                    group_chat_id=game.group_chat_id,
+                )
                 game.state = "round_end"
                 game.turn_deadline = None
                 lines = ["🎲 跳开！全场骰子：" if jump else "🎲 开牌！全场骰子："]
@@ -15319,11 +15413,11 @@ class CoreRepository(RelationshipsMixin, ShopManagementMixin, HonorsMixin, Stock
         """发情值按概率抽样，币额按后台选择使用随机或固定金额。"""
         heat_roll = self._estrus_random.random() * 100
         if heat_roll < settings.heat_p0:
-            heat_gain = int(settings.heat_value_0)
+            heat_gain = 0
         elif heat_roll < settings.heat_p0 + settings.heat_p1:
-            heat_gain = int(settings.heat_value_1)
+            heat_gain = 5
         else:
-            heat_gain = int(settings.heat_value_2)
+            heat_gain = 10
         if settings.target_fixed_coins is not None:
             coins = settings.target_fixed_coins
         else:
@@ -15351,9 +15445,6 @@ class CoreRepository(RelationshipsMixin, ShopManagementMixin, HonorsMixin, Stock
                 combo_chop_enabled=bool(row.combo_chop_enabled),
                 g_spot_percent=int(row.g_spot_percent),
                 g_spot_heat_bonus=int(row.g_spot_heat_bonus),
-                heat_value_0=int(row.heat_value_0),
-                heat_value_1=int(row.heat_value_1),
-                heat_value_2=int(row.heat_value_2),
                 chopper_coin_p0=int(row.chopper_coin_p0),
                 chopper_coin_p1=int(row.chopper_coin_p1),
                 chopper_coin_p2=int(row.chopper_coin_p2),
@@ -15379,9 +15470,6 @@ class CoreRepository(RelationshipsMixin, ShopManagementMixin, HonorsMixin, Stock
         combo_chop_enabled: bool = False,
         g_spot_percent: int = 10,
         g_spot_heat_bonus: int = 20,
-        heat_value_0: int = 0,
-        heat_value_1: int = 5,
-        heat_value_2: int = 10,
         chopper_coin_p0: int = 50,
         chopper_coin_p1: int = 30,
         chopper_coin_p2: int = 20,
@@ -15429,9 +15517,6 @@ class CoreRepository(RelationshipsMixin, ShopManagementMixin, HonorsMixin, Stock
             ("凿者冷却秒数", chop_cooldown_seconds, 0, 86400),
             ("凿中G点概率", g_spot_percent, 0, 100),
             ("G点发情值加成", g_spot_heat_bonus, 0, 1000),
-            ("发情值 0 档数值", heat_value_0, 0, 1000),
-            ("发情值 1 档数值", heat_value_1, 0, 1000),
-            ("发情值 2 档数值", heat_value_2, 0, 1000),
             ("凿者扣币 0 档概率", chopper_coin_p0, 0, 100),
             ("凿者扣币 1 档概率", chopper_coin_p1, 0, 100),
             ("凿者扣币 2 档概率", chopper_coin_p2, 0, 100),
@@ -15456,9 +15541,6 @@ class CoreRepository(RelationshipsMixin, ShopManagementMixin, HonorsMixin, Stock
                 row.combo_chop_enabled = combo_chop_enabled
                 row.g_spot_percent = g_spot_percent
                 row.g_spot_heat_bonus = g_spot_heat_bonus
-                row.heat_value_0 = heat_value_0
-                row.heat_value_1 = heat_value_1
-                row.heat_value_2 = heat_value_2
                 row.chopper_coin_p0 = chopper_coin_p0
                 row.chopper_coin_p1 = chopper_coin_p1
                 row.chopper_coin_p2 = chopper_coin_p2
@@ -15614,6 +15696,7 @@ class CoreRepository(RelationshipsMixin, ShopManagementMixin, HonorsMixin, Stock
                 .where(
                     EstrusChopRecord.created_at >= day_start,
                     EstrusChopRecord.created_at < day_start + timedelta(days=1),
+                    UserRecord.platform_id.not_in(BOT_PLATFORM_IDS),
                 )
                 .group_by(UserRecord.id, UserRecord.display_name)
                 .order_by(func.count().desc(), UserRecord.id)
@@ -16015,6 +16098,7 @@ class CoreRepository(RelationshipsMixin, ShopManagementMixin, HonorsMixin, Stock
                         state.heat = 0
                         state.total_climaxes = int(state.total_climaxes) + 1
                         state.today_climaxes = int(state.today_climaxes) + 1
+                        self._apply_balance_change(target, 10, "estrus_climax_reward", now)
                     if coins > 0:
                         self._apply_balance_change(
                             target, coins, "estrus_gain", now
@@ -16389,6 +16473,12 @@ class CoreRepository(RelationshipsMixin, ShopManagementMixin, HonorsMixin, Stock
         game.state = "round_complete"
         game.phase_deadline = None
         game.settled_rounds += 1
+        self._bump_department_game_rounds(
+            session,
+            [player.user_id for player, _ in players],
+            now,
+            group_chat_id=game.group_chat_id,
+        )
         # 顺序发言下每人每轮固定一问一答，排行无意义，不再展示
         return (
             f"【真心换真心】第 {game.round_number} 轮结束。\n"
@@ -16429,12 +16519,9 @@ class CoreRepository(RelationshipsMixin, ShopManagementMixin, HonorsMixin, Stock
         game.finished_at = now
         game.finish_reason = reason
         if state == "finished":
-            self._bump_department_game_plays(
-                session,
-                truth_trade_game_users(session, game),
-                now,
-                group_chat_id=game.group_chat_id,
-                game_type="truth_trade", game_id=game.id,
+            record_game_participations(
+                session, "truth_trade", game.id, game.group_chat_id,
+                truth_trade_game_users(session, game), now,
             )
 
     def start_truth_trade(
@@ -17192,6 +17279,52 @@ class CoreRepository(RelationshipsMixin, ShopManagementMixin, HonorsMixin, Stock
                             session, game, "cancelled", "signup_expired", now
                         )
                         messages.append("【大话骰子】报名超时，本局已自动取消。")
+                    return messages
+                if game.state == "dealing":
+                    if game.dealing_deadline is None:
+                        round_record = self._liar_dice_current_round(
+                            session, game.id
+                        )
+                        started_at = (
+                            now if round_record is None else round_record.started_at
+                        )
+                        game.dealing_deadline = started_at + timedelta(
+                            seconds=_LIAR_DICE_DEAL_TIMEOUT_SECONDS
+                        )
+                    if now < game.dealing_deadline:
+                        return messages
+                    pending_players = list(
+                        session.scalars(
+                            select(LiarDicePlayerRecord)
+                            .where(
+                                LiarDicePlayerRecord.game_id == game.id,
+                                LiarDicePlayerRecord.state == "active",
+                                LiarDicePlayerRecord.hand_delivery_state.in_(
+                                    (None, "pending")
+                                ),
+                            )
+                            .with_for_update()
+                        )
+                    )
+                    for player in pending_players:
+                        player.hand_delivery_state = "failed"
+                        if player.hand_outbound_id is None:
+                            continue
+                        outbound = session.get(
+                            OutboundRecord,
+                            player.hand_outbound_id,
+                            with_for_update=True,
+                        )
+                        if outbound is None or outbound.status not in {
+                            "pending",
+                            "leased",
+                        }:
+                            continue
+                        outbound.status = "failed"
+                        outbound.lease_worker_id = None
+                        outbound.lease_token = None
+                        outbound.lease_expires_at = None
+                    self._start_liar_dice_calling_locked(session, game, now)
                     return messages
                 if game.state != "calling" or game.turn_deadline is None:
                     return messages
@@ -18062,6 +18195,15 @@ class CoreRepository(RelationshipsMixin, ShopManagementMixin, HonorsMixin, Stock
             )
             session.add(response)
             responses[player.user_id] = response
+        eligible_user_ids = [
+            player.user_id
+            for player in players
+            if player.state == "active"
+            and (
+                player.user_id == round_record.speaker_user_id
+                or player.user_id in responses
+            )
+        ]
         for user_id, response in responses.items():
             player = by_user_id.get(user_id)
             if player is None or player.state != "active":
@@ -18075,6 +18217,12 @@ class CoreRepository(RelationshipsMixin, ShopManagementMixin, HonorsMixin, Stock
                 player.elimination_reason = "response_deduct"
         round_record.state = "settled"
         round_record.settled_at = now
+        self._bump_department_game_rounds(
+            session,
+            eligible_user_ids,
+            now,
+            group_chat_id=game.group_chat_id,
+        )
         game.response_deadline = None
         if self._never_have_i_ever_reached_threshold(session, game):
             self._enter_never_have_i_ever_free_punishment_locked(game, now)
@@ -18328,12 +18476,9 @@ class CoreRepository(RelationshipsMixin, ShopManagementMixin, HonorsMixin, Stock
         game.finished_at = now
         game.finish_reason = reason
         if state in {"completed", "forced_ended"}:
-            self._bump_department_game_plays(
-                session,
-                other_game_users(session, "never_have_i_ever", game.id),
-                now,
-                group_chat_id=game.group_chat_id,
-                game_type="never_have_i_ever", game_id=game.id,
+            record_game_participations(
+                session, "never_have_i_ever", game.id, game.group_chat_id,
+                other_game_users(session, "never_have_i_ever", game.id), now,
             )
         for player in session.scalars(
             select(NeverHaveIEverPlayerRecord).where(
@@ -19188,6 +19333,16 @@ class CoreRepository(RelationshipsMixin, ShopManagementMixin, HonorsMixin, Stock
             )
 
         round_record.state = "settled"
+        self._bump_department_game_rounds(
+            session,
+            [
+                player.user_id
+                for player, _ in rows
+                if player.submitted_number is not None
+            ],
+            now,
+            group_chat_id=game.group_chat_id,
+        )
         game.state = "waiting_continue"
         game.next_reminder_at = None
         game.skip_enabled = False
@@ -19318,6 +19473,12 @@ class CoreRepository(RelationshipsMixin, ShopManagementMixin, HonorsMixin, Stock
         round_record.player_count = len(reported)
         round_record.state = "settled"
         round_record.finished_at = now
+        self._bump_department_game_rounds(
+            session,
+            [player.user_id for player, _, _ in reported],
+            now,
+            group_chat_id=game.group_chat_id,
+        )
         game.last_activity_at = now
         game.next_reminder_at = None
         game.skip_enabled = False
@@ -19810,12 +19971,9 @@ class CoreRepository(RelationshipsMixin, ShopManagementMixin, HonorsMixin, Stock
         game.finished_at = now
         game.finish_reason = reason
         if reason != "empty_signup":
-            self._bump_department_game_plays(
-                session,
-                other_game_users(session, "number_bomb", game.id),
-                now,
-                group_chat_id=game.group_chat_id,
-                game_type="number_bomb", game_id=game.id,
+            record_game_participations(
+                session, "number_bomb", game.id, game.group_chat_id,
+                other_game_users(session, "number_bomb", game.id), now,
             )
         collecting_round = session.scalar(
             select(NumberBombRoundRecord).where(
@@ -25150,7 +25308,7 @@ class CoreRepository(RelationshipsMixin, ShopManagementMixin, HonorsMixin, Stock
             if record is None:
                 record = BirthdaySettingsRecord(
                     id=1,
-                    enabled=False,
+                    enabled=True,
                     greet_times=list(_DEFAULT_BIRTHDAY_GREET_TIMES),
                     preview_enabled=True,
                     preview_time=_DEFAULT_BIRTHDAY_PREVIEW_TIME,
@@ -27431,7 +27589,8 @@ class CoreRepository(RelationshipsMixin, ShopManagementMixin, HonorsMixin, Stock
                     return RandomEventVoteResult("vacant")
                 user_id = session.scalar(
                     select(UserRecord.id).where(
-                        UserRecord.platform_id == platform_id
+                        UserRecord.platform_id == platform_id,
+                        UserRecord.platform_id.not_in(BOT_PLATFORM_IDS),
                     )
                 )
                 if user_id is None:
@@ -28010,7 +28169,10 @@ class CoreRepository(RelationshipsMixin, ShopManagementMixin, HonorsMixin, Stock
                     UserRecord,
                     UserRecord.id == RandomEventPollVoteRecord.user_id,
                 )
-                .where(RandomEventPollVoteRecord.poll_id == poll.id)
+                .where(
+                    RandomEventPollVoteRecord.poll_id == poll.id,
+                    UserRecord.platform_id.not_in(BOT_PLATFORM_IDS),
+                )
                 .order_by(UserRecord.employee_number)
             ).all()
             by_candidate: dict[UUID, list[str]] = {}
@@ -28153,8 +28315,14 @@ class CoreRepository(RelationshipsMixin, ShopManagementMixin, HonorsMixin, Stock
                         [
                             vote.candidate_id
                             for vote in session.scalars(
-                                select(RandomEventPollVoteRecord).where(
-                                    RandomEventPollVoteRecord.poll_id == poll.id
+                                select(RandomEventPollVoteRecord)
+                                .join(
+                                    UserRecord,
+                                    UserRecord.id == RandomEventPollVoteRecord.user_id,
+                                )
+                                .where(
+                                    RandomEventPollVoteRecord.poll_id == poll.id,
+                                    UserRecord.platform_id.not_in(BOT_PLATFORM_IDS),
                                 )
                             )
                         ],
@@ -28858,8 +29026,11 @@ class CoreRepository(RelationshipsMixin, ShopManagementMixin, HonorsMixin, Stock
         )
         votes = list(
             session.scalars(
-                select(RandomEventPollVoteRecord).where(
-                    RandomEventPollVoteRecord.poll_id == poll.id
+                select(RandomEventPollVoteRecord)
+                .join(UserRecord, UserRecord.id == RandomEventPollVoteRecord.user_id)
+                .where(
+                    RandomEventPollVoteRecord.poll_id == poll.id,
+                    UserRecord.platform_id.not_in(BOT_PLATFORM_IDS),
                 )
             )
         )
@@ -29307,7 +29478,7 @@ class CoreRepository(RelationshipsMixin, ShopManagementMixin, HonorsMixin, Stock
     def record_activity(
         self, platform_id: str, received_at: datetime, content: str
     ) -> None:
-        if content.lstrip().startswith("/"):
+        if is_bot_platform_id(platform_id) or content.lstrip().startswith("/"):
             return
         character_count = len("".join(content.split()))
         if not character_count:
@@ -29348,6 +29519,8 @@ class CoreRepository(RelationshipsMixin, ShopManagementMixin, HonorsMixin, Stock
     def personal_activity(
         self, platform_id: str, now: datetime
     ) -> PersonalActivity | None:
+        if is_bot_platform_id(platform_id):
+            return PersonalActivity(level=0, reward=0)
         with self._session() as session:
             user = session.scalar(
                 select(UserRecord).where(UserRecord.platform_id == platform_id)
@@ -29883,6 +30056,7 @@ class CoreRepository(RelationshipsMixin, ShopManagementMixin, HonorsMixin, Stock
         amounts = {
             "dept_checkin": allowance_settings.checkin_amount,
             "dept_event": allowance_settings.event_amount,
+            "dept_dark_market": 5,
             "dept_game_host": allowance_settings.game_host_amount,
             "dept_game_play": allowance_settings.game_play_amount,
             "dept_submission": allowance_settings.submission_amount,
@@ -30025,6 +30199,7 @@ class CoreRepository(RelationshipsMixin, ShopManagementMixin, HonorsMixin, Stock
                 (
                     "dept_checkin",
                     "dept_event",
+                    "dept_dark_market",
                     "dept_game_host",
                     "dept_game_play",
                     "dept_submission",
@@ -30090,7 +30265,7 @@ class CoreRepository(RelationshipsMixin, ShopManagementMixin, HonorsMixin, Stock
             ("演出奖励", event_amount, 0, 999),
             ("开局奖励", game_host_amount, 0, 999),
             ("游戏参与奖励", game_play_amount, 0, 999),
-            ("游戏参与计局步长", game_play_step, 1, 999),
+            ("游戏参与有效轮次步长", game_play_step, 1, 999),
             ("投稿奖励", submission_amount, 0, 999),
             ("水群掉落概率", chat_drop_percent, 0, 100),
             ("水群掉落金额", chat_drop_amount, 0, 999),
@@ -30582,7 +30757,7 @@ class CoreRepository(RelationshipsMixin, ShopManagementMixin, HonorsMixin, Stock
         game_type: str | None = None,
         game_id: UUID | None = None,
     ) -> None:
-        """对局完成时给参与者计 1 局；每满步长局发 1 币（步长可配置）。"""
+        """单轮制游戏完成时记录整局参与，并累计一个有效轮次。"""
         if (game_type is None) != (game_id is None):
             raise ValueError("game_type and game_id must be provided together")
         if game_type is not None:
@@ -30591,13 +30766,25 @@ class CoreRepository(RelationshipsMixin, ShopManagementMixin, HonorsMixin, Stock
             user_ids = record_game_participations(
                 session, game_type, game_id, group_chat_id, user_ids, now,
             )
+        self._bump_department_game_rounds(
+            session, user_ids, now, group_chat_id=group_chat_id,
+        )
+
+    def _bump_department_game_rounds(
+        self,
+        session: Session,
+        user_ids: Sequence[UUID],
+        now: datetime,
+        group_chat_id: UUID | None = None,
+    ) -> None:
+        """已完成的有效轮次立即累计；调用方必须处在唯一的轮次结算状态迁移中。"""
         if not user_ids:
             return
         allow_date = now.astimezone(BEIJING).date()
         settings_row = self._department_allowance_settings_row(session)
         step = max(1, int(settings_row.game_play_step))
         dialect_name = session.get_bind().dialect.name
-        for user_id in user_ids:
+        for user_id in dict.fromkeys(user_ids):
             values = {
                 "id": uuid4(),
                 "user_id": user_id,
@@ -30756,12 +30943,12 @@ class CoreRepository(RelationshipsMixin, ShopManagementMixin, HonorsMixin, Stock
         should_settle_activity_rewards = (
             self._activity_rewards_settled_on != now.date()
         )
+        self.run_workstation_income_jobs(now)
         self.run_performance_jobs(now)
         self.run_dark_market_jobs(now)
         self.run_shop_card_jobs(now)
         self.run_company_lottery_jobs(now)
         self.run_birthday_jobs(now)
-        self.run_stock_jobs(now)
         with self.transaction():
             with self._session() as session:
                 self._lock_gameplay_gate(session)
@@ -30777,7 +30964,6 @@ class CoreRepository(RelationshipsMixin, ShopManagementMixin, HonorsMixin, Stock
                         else self.group_chat_destination(game.group_chat_id)
                     ),
                 )
-            self.expire_relationship_applications(now)
             for game in self.expire_memory_assessment_duels(now):
                 if game.status == "waiting_expired":
                     self.enqueue_system_outbound(
@@ -30935,7 +31121,10 @@ class CoreRepository(RelationshipsMixin, ShopManagementMixin, HonorsMixin, Stock
             users = {
                 user.platform_id: user
                 for user in session.scalars(
-                    select(UserRecord).where(UserRecord.joined_at < end)
+                    select(UserRecord).where(
+                        UserRecord.joined_at < end,
+                        UserRecord.platform_id.not_in(BOT_PLATFORM_IDS),
+                    )
                 )
             }
             activity_totals: dict[UUID, int] = {}
@@ -30986,7 +31175,10 @@ class CoreRepository(RelationshipsMixin, ShopManagementMixin, HonorsMixin, Stock
                 )
                 .join(UserRecord, UserRecord.id == DailyCheckinRecord.user_id)
                 .outerjoin(RankRecord, RankRecord.id == UserRecord.rank_id)
-                .where(DailyCheckinRecord.checkin_date == now.date())
+                .where(
+                    DailyCheckinRecord.checkin_date == now.date(),
+                    UserRecord.platform_id.not_in(BOT_PLATFORM_IDS),
+                )
             ):
                 income_recorded = session.scalar(
                     select(BalanceTransactionRecord.id).where(
@@ -31019,8 +31211,11 @@ class CoreRepository(RelationshipsMixin, ShopManagementMixin, HonorsMixin, Stock
             )
             activities = list(
                 session.scalars(
-                    select(DailyActivityRecord).where(
+                    select(DailyActivityRecord)
+                    .join(UserRecord, UserRecord.id == DailyActivityRecord.user_id)
+                    .where(
                         DailyActivityRecord.activity_date < now.date(),
+                        UserRecord.platform_id.not_in(BOT_PLATFORM_IDS),
                         ~already_settled,
                     )
                 )
@@ -31076,9 +31271,11 @@ class CoreRepository(RelationshipsMixin, ShopManagementMixin, HonorsMixin, Stock
         with self._session() as session:
             complete_user_ids = session.scalars(
                 select(DailyCheckinRecord.user_id)
+                .join(UserRecord, UserRecord.id == DailyCheckinRecord.user_id)
                 .where(
                     DailyCheckinRecord.checkin_date >= week_start,
                     DailyCheckinRecord.checkin_date < week_end,
+                    UserRecord.platform_id.not_in(BOT_PLATFORM_IDS),
                 )
                 .group_by(DailyCheckinRecord.user_id)
                 .having(func.count(DailyCheckinRecord.id) == 7)
@@ -31231,6 +31428,7 @@ class CoreRepository(RelationshipsMixin, ShopManagementMixin, HonorsMixin, Stock
                     BalanceTransactionRecord.amount > 0,
                     BalanceTransactionRecord.occurred_at >= start,
                     BalanceTransactionRecord.occurred_at < end,
+                    UserRecord.platform_id.not_in(BOT_PLATFORM_IDS),
                 )
                 .group_by(UserRecord.id, UserRecord.display_name)
                 .order_by(income.desc(), UserRecord.id)
@@ -32053,6 +32251,7 @@ class CoreRepository(RelationshipsMixin, ShopManagementMixin, HonorsMixin, Stock
             )
             .join(UserRecord, UserRecord.department_id == DepartmentRecord.id)
             .outerjoin(RankRecord, UserRecord.rank_id == RankRecord.id)
+            .where(UserRecord.platform_id.not_in(BOT_PLATFORM_IDS))
             .group_by(
                 DepartmentRecord.id,
                 DepartmentRecord.name,
@@ -32099,7 +32298,10 @@ class CoreRepository(RelationshipsMixin, ShopManagementMixin, HonorsMixin, Stock
                     UserRecord.employee_number,
                 )
                 .join(RankRecord, UserRecord.rank_id == RankRecord.id)
-                .where(UserRecord.department_id.in_(department_ids))
+                .where(
+                    UserRecord.department_id.in_(department_ids),
+                    UserRecord.platform_id.not_in(BOT_PLATFORM_IDS),
+                )
                 .order_by(
                     UserRecord.department_id,
                     RankRecord.sort_order.desc(),
@@ -32949,6 +33151,8 @@ class CoreRepository(RelationshipsMixin, ShopManagementMixin, HonorsMixin, Stock
         *,
         group_chat_id: UUID | None = None,
     ) -> bool:
+        if is_bot_platform_id(user.platform_id):
+            return False
         with self.transaction():
             with self._session() as session:
                 employee = session.get(UserRecord, user.id)
@@ -33384,6 +33588,9 @@ class CoreRepository(RelationshipsMixin, ShopManagementMixin, HonorsMixin, Stock
                     category=category,
                     daily_purchase_limit=daily_purchase_limit,
                 )
+                if name.strip() == "春药":
+                    record.effect_type = "chop_quota"
+                    record.effect_config = {}
                 session.add(record)
                 session.flush()
                 return record
@@ -33758,8 +33965,6 @@ class CoreRepository(RelationshipsMixin, ShopManagementMixin, HonorsMixin, Stock
                     reward = low + self._shop_random.randrange(high - low + 1)
                     self._apply_balance_change(user, reward, "shop_scratch", now)
                     result = {"reward": reward}
-                elif item.effect_type == "chop_quota":
-                    result = {"reward": 1}
                 elif item.effect_type in {"ai_quota", "multiplayer_quota"}:
                     usage_date = now.astimezone(BEIJING).date()
                     bonus = session.scalar(
@@ -33786,6 +33991,8 @@ class CoreRepository(RelationshipsMixin, ShopManagementMixin, HonorsMixin, Stock
                     else:
                         bonus.multiplayer_total += quota
                     result = {"reward": quota}
+                elif item.effect_type == "chop_quota":
+                    result = {"reward": 1}
                 elif item.effect_type == "event_ad_slot":
                     # 真正的消耗发生在 `/确认广告位`；这里只告诉命令层去开向导
                     return ShopUseResult("event_ad_slot_required", view)
@@ -35119,6 +35326,7 @@ class CoreRepository(RelationshipsMixin, ShopManagementMixin, HonorsMixin, Stock
         delivery_kind: str = "group",
         defer_for_performance: bool = False,
         content_type: str = "text",
+        reference_inbound: bool = True,
     ) -> OutboundRecord:
         if recall_after_seconds is not None and recall_after_seconds < 1:
             raise ValueError("撤回秒数必须为正整数")
@@ -35164,7 +35372,7 @@ class CoreRepository(RelationshipsMixin, ShopManagementMixin, HonorsMixin, Stock
             )
             reference = (
                 {}
-                if uses_bot_group_sender
+                if uses_bot_group_sender or not reference_inbound
                 else _outbound_reference_snapshot(inbound, destination_chatroom_id)
             )
             replies = [reply] if content_type != "text" or self._keeps_group_reply_intact(
@@ -35231,6 +35439,7 @@ class CoreRepository(RelationshipsMixin, ShopManagementMixin, HonorsMixin, Stock
         delivery_kind: str = "group",
         performance_defer_key: str | None = None,
         bypass_performance_gate: bool = False,
+        content_type: str = "text",
     ) -> OutboundRecord:
         if recall_after_seconds is not None and recall_after_seconds < 1:
             raise ValueError("撤回秒数必须为正整数")
@@ -35250,7 +35459,7 @@ class CoreRepository(RelationshipsMixin, ShopManagementMixin, HonorsMixin, Stock
                     session, group_chat_id
                 )
                 if performance is not None:
-                    return self._hold_performance_outbound(
+                    held = self._hold_performance_outbound(
                         session,
                         performance,
                         text,
@@ -35258,7 +35467,9 @@ class CoreRepository(RelationshipsMixin, ShopManagementMixin, HonorsMixin, Stock
                         performance_defer_key,
                         recall_after_seconds,
                     )
-            texts = [text] if self._keeps_group_reply_intact(
+                    held.content_type = content_type
+                    return held
+            texts = [text] if content_type != "text" or self._keeps_group_reply_intact(
                 text,
                 recall_after_seconds=recall_after_seconds,
                 destination_chatroom_id=destination_chatroom_id,
@@ -35272,6 +35483,7 @@ class CoreRepository(RelationshipsMixin, ShopManagementMixin, HonorsMixin, Stock
                         group_chat_id if delivery_kind == "group" else None
                     ),
                     text=part,
+                    content_type=content_type,
                     reply_index=index,
                     recall_after_seconds=recall_after_seconds,
                     destination_chatroom_id=destination_chatroom_id,

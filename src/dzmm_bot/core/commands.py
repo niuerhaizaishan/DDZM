@@ -1,5 +1,6 @@
 from .relationships import RELATIONSHIP_COMMANDS
 from collections import Counter
+from dataclasses import replace
 import httpx
 import json
 import re
@@ -8,6 +9,11 @@ from zoneinfo import ZoneInfo
 
 from dzmm_bot.runtime.contracts import InboundMessage
 
+from .chinese_input import (
+    canonicalize_command_content,
+    canonicalize_command_name,
+    canonicalize_fixed_option,
+)
 from .group_games import GROUP_GAME_COMMANDS, GROUP_GAME_LABELS
 from .birthday import parse_visibility
 from .honors import honor_award_lines
@@ -34,6 +40,9 @@ from .memory_guild_match import (
 from .performance import parse_postponement
 from .reply_templates import render_template, template_definition
 from .shop_cards import CATEGORY_DISPLAY_ORDER, CATEGORY_OTHER
+from .equipment import EQUIPMENT_COMMANDS
+from .equipment_commands import handle_equipment_command
+from .workstation_labels import RETIRED_COMMANDS
 from .schema import PRIMARY_GROUP_CHAT_ID
 from .repository import (
     BlameGameResult,
@@ -57,7 +66,7 @@ from .stocks import TencentStockFeed
 _BEIJING = ZoneInfo("Asia/Shanghai")
 _COMMANDS = {
     "/事件投票", "/事件投票情况",
-    "/我的称号", "/佩戴称号", "/荣誉榜", "/荣誉历史",
+    "/我的称号", "/佩戴称号", "/荣誉榜", "/荣誉历史", "/赛季称号", "/修改赛季称号",
     "/入职", "/我的物品", "/购买", "/使用", "/邀请参与", "/取消使用", "/同意使用", "/拒绝使用", "/打卡", "/余额", "/修改名称", "/编辑档案", "/编辑档案形象", "/我的档案", "/公司的故事集", "/发奖金", "/发红包", "/抢红包", "/打赏", "/我", "/商店", "/帮助", "/当前游戏", "/加入", "/退出", "/开始", "/摸鱼躲猫猫", "/记忆考核", "/答案", "/继续", "/收手", "/投降", "/队伍1", "/队伍2", "/队伍1人员", "/队伍2人员", "/公会赛场次", "/开始对战", "/上场", "/部门", "/部门人数", "/我的部门人数", "/加入部门", "/切换部门", "/部门申请列表", "/同意部门", "/全部同意部门", "/拒绝部门", "/全部拒绝部门", "/职位", "/晋升", "/晋升申请列表", "/同意", "/全部同意", "/拒绝", "/全部拒绝", "/谁是卧底", "/开始投票", "/投票", "/退出谁是卧底", "/结束游戏", "/甩锅游戏", "/甩锅", "/退出甩锅", "/我有你没有", "/发言", "/扣", "/不扣", "/国王游戏", "/国王游戏数据", "/蹦蹦数字炸弹", "/报数", "/跳过", "/德州扑克", "/看牌", "/过牌", "/跟注", "/加注", "/全下", "/弃牌", "/上架暗网", "/取消上架", "/确认", "/报价", "/公开", "/不公开", "/查看暗网", "/确认收货", "/投诉", "/预约公演", "/我的公演预约", "/取消公演预约", "/公演日程", "/延期", "/end", "/购买彩票", "/彩票", "/我的彩票", "/确认彩票", "/取消彩票", "/彩票验证",
     "/设置生日", "/我的生日", "/本月生日",
     "/随礼",
@@ -67,10 +76,15 @@ _COMMANDS = {
     "/凿", "/允许被凿", "/拒绝被凿", "/我的凿", "/人气榜",
     "/设置性别", "/修改性别",
 }
-_COMMANDS.update(RELATIONSHIP_COMMANDS)
 _COMMANDS.add("/随机事件时间表")
-_COMMANDS.add("/q")
+_COMMANDS.add("/象棋")
+_COMMANDS.add("/斗地主")
+_COMMANDS.add("/你画我猜")
+_COMMANDS.update({"/club", "/摸鱼Club", "/麻将"})
+_COMMANDS.update(EQUIPMENT_COMMANDS)
+_COMMANDS.update(RELATIONSHIP_COMMANDS)
 _COMMANDS.update({"/股市", "/我的持仓"})
+_COMMANDS.add("/q")
 _COMMANDS.update({"/黑历史", "/删除黑历史", "/下一页"})
 _COMMANDS.update({"/ban", "/是"})
 
@@ -98,6 +112,7 @@ _COMMAND_ALIASES = {
 
 
 def is_reserved_command_name(command: str) -> bool:
+    command = canonicalize_command_name(command)
     return (
         command in _COMMANDS
         or command in _COMMAND_ALIASES
@@ -114,15 +129,54 @@ def _valid_image_url(value: str | None) -> bool:
 
 
 class GroupCommandHandler:
-    def __init__(self, repository: CoreRepository) -> None:
+    def __init__(
+        self, repository: CoreRepository, *, chess_game_id: str | None = None,
+        chess_game_url: str | None = None, chess_public_api_url: str | None = None,
+        chess_test_chatroom_id: str | None = None,
+        doudizhu_game_id: str | None = None, doudizhu_game_url: str | None = None,
+        doudizhu_public_api_url: str | None = None, doudizhu_chatroom_id: str | None = None,
+        drawguess_game_id: str | None = None, drawguess_game_url: str | None = None,
+        drawguess_public_api_url: str | None = None, drawguess_chatroom_id: str | None = None,
+        club_game_id: str | None = None, club_game_url: str | None = None,
+        club_public_api_url: str | None = None, club_chatroom_id: str | None = None,
+        workstation_links=None,
+    ) -> None:
         self._repository = repository
+        self._workstation_links = workstation_links
         self._stock_feed = TencentStockFeed()
+        self._chess_game_id = chess_game_id
+        self._chess_game_url = chess_game_url
+        self._chess_public_api_url = chess_public_api_url
+        self._chess_test_chatroom_id = chess_test_chatroom_id
+        self._doudizhu_game_id = doudizhu_game_id
+        self._doudizhu_game_url = doudizhu_game_url
+        self._doudizhu_public_api_url = doudizhu_public_api_url
+        self._doudizhu_chatroom_id = doudizhu_chatroom_id
+        self._drawguess_game_id = drawguess_game_id
+        self._drawguess_game_url = drawguess_game_url
+        self._drawguess_public_api_url = drawguess_public_api_url
+        self._drawguess_chatroom_id = drawguess_chatroom_id
+        self._club_game_id = club_game_id
+        self._club_game_url = club_game_url
+        self._club_public_api_url = club_public_api_url
+        self._club_chatroom_id = club_chatroom_id
 
     def handle(self, message: InboundMessage) -> str | list[str] | None:
-        content = message.content.strip()
+        content = canonicalize_command_content(message.content).strip()
         if not content:
             return None
+        message = replace(message, content=content)
         command = content.split(maxsplit=1)[0]
+        if command in RETIRED_COMMANDS:
+            return None
+        if command == '/升级':
+            command = '/升级工位' if content.split()[1:] == ['环境'] else '/升级装备'
+        if command == '/切换工位环境':
+            command = '/切换工位'
+        if command == '/装备' and content.split()[1:2] == ['环境'] and len(content.split()) == 3:
+            if not self._repository.is_command_enabled('/装备'):
+                return None
+            command = '/切换工位'
         command = _DARK_MARKET_QUERY_ALIASES.get(command, command)
         if re.fullmatch(r"/第[1-9]\d*场", command):
             command = "/公会赛场次"
@@ -148,6 +202,8 @@ class GroupCommandHandler:
             command = "/人气榜"
         if command == "/我的发情值":
             command = "/我的凿"
+        if command == "/摸鱼Club":
+            command = "/club"
         if command not in _COMMANDS:
             dice_reply = self._liar_dice_call_step(message, content)
             if dice_reply is not None:
@@ -189,7 +245,8 @@ class GroupCommandHandler:
             parts = ["持仓"] if command == "/我的持仓" else content.split()[1:]
             symbols = self._repository.stock_quote_symbols()
             quotes = {}
-            if not parts or parts[0] in {"看盘", "行情", "买入", "卖出", "确认", "持仓", "下一页", "上一页"} or parts[0].isascii() and parts[0].isdigit():
+            if (not parts or parts[0] in {"看盘", "行情", "买入", "卖出", "确认", "持仓", "下一页", "上一页"}
+                    or parts[0].isascii() and parts[0].isdigit()):
                 try:
                     quotes = self._stock_feed.quotes(symbols, received_at)
                 except (httpx.HTTPError, UnicodeError):
@@ -200,6 +257,26 @@ class GroupCommandHandler:
                 message_id=message.platform_message_id,
             )
             return self._reply("/股市", "result", received_at, {"{股市内容}": result})
+        if command in {"/club", "/麻将", "/你画我猜", "/斗地主", "/象棋"}:
+            if not self._club_game_id or not all(
+                url and urlsplit(url).scheme == "https"
+                for url in (self._club_game_url, self._club_public_api_url)
+            ):
+                return "摸鱼 Club 入口尚未配置完成。"
+            labels = {
+                "/club": "四款游戏",
+                "/麻将": "摸鱼麻将",
+                "/象棋": "群聊象棋",
+                "/斗地主": "斗地主",
+                "/你画我猜": "你画我猜",
+            }
+            return [
+                CommandReply(self._club_game_id, content_type="character"),
+                CommandReply(
+                    f"🎮 摸鱼 Club 已打开 · {labels[command]}\n"
+                    "打开上方卡片后选择游戏和牌桌。休闲场可直接加入；已入职员工还可参加摸鱼币场。"
+                ),
+            ]
         if command in {"/ban", "/是"}:
             if group_chat_id is None:
                 return "请在群内使用此指令。"
@@ -225,6 +302,19 @@ class GroupCommandHandler:
                 "expired": "待确认请求已过期，请重新发送 /ban 原因。",
                 "no_pending": "当前没有待确认的移除请求。",
             }[result.status]
+        if command in EQUIPMENT_COMMANDS:
+            result = handle_equipment_command(
+                self._repository, message, command, group_chat_id,
+                workstation_links=self._workstation_links,
+            )
+            if command == "/工位游戏" and isinstance(result, list):
+                if self._workstation_links.game_card_id:
+                    return CommandReply(
+                        self._workstation_links.game_card_id,
+                        content_type="character", reference_inbound=False,
+                    )
+                return CommandReply(result[0], reference_inbound=False)
+            return result
         if command == "/q":
             if message.source_type != "group" or group_chat_id is None:
                 return "请在群内回复一条消息后发送 /q。"
@@ -298,7 +388,10 @@ class GroupCommandHandler:
                     "not_joined": "请先入职。",
                 }[result.status]
             next_page = command == "/下一页" or (
-                len(parts) == 2 and parts[1].strip() == "下一页"
+                len(parts) == 2
+                and canonicalize_fixed_option(
+                    parts[1].strip(), {"下一页"}
+                ) == "下一页"
             )
             page = self._repository.black_history_delete_page(
                 message.sender_platform_id, next_page, received_at
@@ -316,7 +409,7 @@ class GroupCommandHandler:
                 lines.append("发送 /下一页 查看更多。")
             lines.append("发送 /删除黑历史 编号 删除。")
             return "\n".join(lines)
-        if command in {"/我的称号", "/佩戴称号", "/荣誉榜", "/荣誉历史"}:
+        if command in {"/我的称号", "/佩戴称号", "/荣誉榜", "/荣誉历史", "/赛季称号", "/修改赛季称号"}:
             return self._honors(message, command, content, received_at)
         if command in _LOTTERY_COMMANDS:
             return self._company_lottery(
@@ -2364,7 +2457,7 @@ class GroupCommandHandler:
         if result.status == "chopper_limit":
             return (
                 f"你今天已经凿了 {result.today_chops_given} 次，"
-                f"达到职级配额（{result.daily_chops_limit} 次），可购买春药并 /使用 商品编号，增加当日一次机会。"
+                f"达到职级配额（{result.daily_chops_limit} 次），明天再来吧。可购买春药并 /使用 商品编号，增加当日一次机会。"
             )
         if result.status == "target_limit":
             return (
@@ -2767,6 +2860,32 @@ class GroupCommandHandler:
 
     def _honors(self, message, command, content, now):
         platform_id = message.sender_platform_id
+        if command in {"/赛季称号", "/修改赛季称号"}:
+            if command == "/赛季称号" and len(content.split()) != 1:
+                return "用法：/赛季称号"
+            if command == "/修改赛季称号":
+                name = content[len(command):].strip()
+                if not name:
+                    return "用法：/修改赛季称号 新称号；仅可修改一次，请确认后发送。"
+                try:
+                    state = self._repository.customize_season_honor(platform_id, name, now,
+                        request_key=f"{message.source_type}:{message.chatroom_id}:{message.platform_message_id}")
+                except (LookupError, ValueError) as error:
+                    return str(error)
+            else:
+                state = self._repository.season_honor(platform_id, now)
+            if state is None:
+                return "请先用 /入职 名字 加入摸鱼公司。"
+            if state["status"] == "not_issued":
+                return "S1赛季称号尚未发放，请等待管理员公布结季名单。"
+            if state["status"] == "revoked":
+                return "你的S1赛季称号已被撤回，如有疑问请联系管理员。"
+            if state["status"] != "available":
+                return f"S1结季职级需达到{state.get('minimum_rank_name', '副总监')}才可获得赛季称号。你尚未达到要求，再接再厉，期待下赛季的表现！"
+            if command == "/修改赛季称号":
+                return f"赛季称号已修改为：{state['name']}（永久）。\n唯一一次修改机会已使用，可在 /我的称号 查看并佩戴。"
+            note = "修改机会已使用，不能再次修改。" if state["customized"] else "可用 /修改赛季称号 新称号 自定义一次，请确认后发送。"
+            return f"【S1赛季称号】\n{state['name']}（永久）\n结季职级：{state['default_rank']}\n{note}"
         personal = self._repository.my_honors(platform_id, now)
         if personal is None:
             return "请先用 /入职 名字 加入摸鱼公司。"
@@ -2788,13 +2907,18 @@ class GroupCommandHandler:
             user = self._repository.get_user_profile(platform_id).user
             history = self._repository.honor_history(now, user_id=user.id)
             lines = ["【荣誉历史】（最近 20 项）"]
-            lines.extend(f"{item['week_start']}｜{item['name']}" for item in history["items"])
+            for item in history["items"]:
+                if item["expires_at"] is None:
+                    status = "已撤回" if item["revoked_at"] else "永久"
+                    lines.append(f"{item['valid_from'][:10]}｜{item['name']}｜{status}")
+                else:
+                    lines.append(f"{item['week_start']}｜{item['name']}")
             return "\n".join(lines) if history["items"] else "你还没有获得过荣誉称号。"
         lines = ["【我的称号】", f"当前佩戴：{personal['equipped'] or '未佩戴'}"]
         for item in personal["items"]:
-            expires_at = item["expires_at"][:16].replace("T", " ")
+            validity = "永久" if item["expires_at"] is None else f"有效至 {item['expires_at'][:16].replace('T', ' ')}"
             lines.append(
-                f"{item['number']}. {item['name']}｜历史获得 {item['total_wins']} 次｜有效至 {expires_at}"
+                f"{item['number']}. {item['name']}｜历史获得 {item['total_wins']} 次｜{validity}"
             )
         if not personal["items"]:
             lines.append("当前没有可佩戴称号。")
@@ -3069,7 +3193,7 @@ class GroupCommandHandler:
             "event": f"参与随机事件/公演并正常完成额外 +{settings.event_amount} 摸鱼币",
             "game": (
                 f"开局小游戏 +{settings.game_host_amount}；"
-                f"每天参与满 {settings.game_play_step} 局 +{settings.game_play_amount}"
+                f"每完成 {settings.game_play_step} 个有效轮次 +{settings.game_play_amount}"
             ),
             "submission": f"随机事件投稿过审额外 +{settings.submission_amount} 摸鱼币",
             "chat": (
@@ -3454,8 +3578,6 @@ class GroupCommandHandler:
         if result.session_number is not None:
             values["{卡片局编号}"] = result.session_number
         scenario = result.status
-        if result.status == "completed" and result.item is not None and result.item.effect_type == "chop_quota":
-            return "春药使用成功，今日 /凿 次数 +1。免费次数用完后消耗，失败也会消耗；未用的额外次数次日清零。"
         if result.status == "completed" and result.item is not None:
             if result.item.effect_type == "gift":
                 scenario = "gift_completed"
@@ -5395,27 +5517,39 @@ class GroupCommandHandler:
         custom_commands = [item for item in definitions if item.is_custom]
         settings = self._repository.get_game_settings()
         topic = content.split(maxsplit=1)[1].strip() if len(content.split(maxsplit=1)) == 2 else ""
+        topic = canonicalize_fixed_option(
+            topic,
+            {
+                "基础", "商店", "游戏", "随机事件", "彩票", "风纪", "部门",
+                "职位", "自定义", "摸鱼躲藏", "摸鱼躲猫猫", "躲猫猫",
+                "记忆考核", "谁是卧底", "卧底", "甩锅游戏", "蹦蹦数字炸弹",
+                "德州扑克", "我有你没有", "真心换真心", "暗网交易所",
+                "公演预约", "公演", "演出",
+            },
+        )
         topic = {
             "躲猫猫": "摸鱼躲藏",
             "摸鱼躲猫猫": "摸鱼躲藏",
             "卧底": "谁是卧底",
             "公演预约": "公演",
             "演出": "公演",
+            "工位": "装备商城",
         }.get(topic, topic)
 
         guides = {
-            "股市": (
-                "【📈 摸鱼交易所】",
+            "装备商城": (
+                "【工位与设备】",
                 (
-                    ("/股市", '/股市：查看股票价格；/股市 2：查看第2页；/股市 下一页：继续翻页'),
-                    ("/股市", '/股市 买入 001 20：花 20 币买入 001 号股票'),
-                    ("/股市", '/我的持仓：查看买了什么、赚了多少'),
-                    ("/股市", '/股市 卖出 001 20：卖出价值 20 币的股票'),
-                    ("/股市", '/股市 卖出 001 全部：卖出这只股票所有可卖部分'),
-                    ("/股市", '/股市 行情 001：查看一只股票'),
-                    ("/股市", '盘中交易，任意正整数金额买卖，每日累计买入最多 200 币，在持本金最多 2000 币。'),
-                    ("/股市", '卖出总额收取 10% 手续费，扣费后到账向下取整。'),
-                    ("/股市", '交易日 9:30—11:30、13:00—15:00 可交易。'),
+                    ("/我的工位", "/我的工位：查看当前环境、设备与预计日收益"),
+                    ("/工位游戏", "/工位游戏：直接打开工位小游戏"),
+                    ("/工位背包", "/工位背包：查看已拥有的环境和设备"),
+                    ("/工位收益表", "/工位收益表：查看各等级收益和升级费用"),
+                    ("/升级装备", "/升级 电脑：将指定设备升级一档"),
+                    ("/升级工位", "/升级 环境：四件设备升齐当前环境升级款后，升级下一环境；升级受职级限制"),
+                    ("/装备", "/装备 鼠标 2-1：装备已拥有的指定档位设备"),
+                    ("/切换工位", "/装备 环境 2：免费切换已拥有环境"),
+                    ("/装备", "可用名称：环境、电脑、显示器、键盘、鼠标；设备每环境两档。"),
+                    ("/装备", "设备整数等级1至10依次对应1-1、1-2至5-2。"),
                 ),
             ),
             "基础": (
@@ -5432,7 +5566,9 @@ class GroupCommandHandler:
                     ("/发红包", "/发红包 人数 总金额：发出随机运气红包"),
                     ("/抢红包", "/抢红包：领取当前红包"),
                     ("/我", "/我：查看个人资料、收益与活跃度"),
-                    ("/我的称号", "/我的称号：查看本周可佩戴称号、有效期与累计获得次数"),
+                    ("/我的称号", "/我的称号：查看可佩戴称号、永久赛季称号、有效期与累计获得次数"),
+                    ("/赛季称号", "/赛季称号：查看S1赛季永久称号；资格按结季职级判断"),
+                    ("/修改赛季称号", "/修改赛季称号 新称号：S1结季职级达到后台门槛可自定义一次"),
                     ("/佩戴称号", "/佩戴称号 序号：佩戴一个称号；/装备称号、/编辑称号 等效，序号 0 取消佩戴"),
                     ("/荣誉榜", "/荣誉榜：查看本周荣誉称号获得者"),
                     ("/荣誉历史", "/荣誉历史：查看自己的历史获奖记录"),
@@ -5569,6 +5705,25 @@ class GroupCommandHandler:
                     ("/结束游戏", "/结束游戏：任一参与者结束本局并公布统计"),
                 ),
             ),
+            "象棋": (
+                "【象棋】",
+                (("/象棋", "/象棋：分享摸鱼 Club，在大厅创建或加入象棋对局"),),
+            ),
+            "斗地主": (
+                "【斗地主】",
+                (("/斗地主", "/斗地主：分享摸鱼 Club，在大厅创建或加入三人牌局"),),
+            ),
+            "你画我猜": (
+                "【你画我猜】",
+                (("/你画我猜", "/你画我猜：分享摸鱼 Club，在大厅创建或加入 3～8 人房间"),),
+            ),
+            "摸鱼Club": (
+                "【摸鱼 Club】",
+                (
+                    ("/club", "/club：打开统一游戏大厅，可选择已接入的 H5 游戏"),
+                    ("/麻将", "/麻将：分享摸鱼 Club；在大厅选择休闲场或 5/10/20 摸鱼币场"),
+                ),
+            ),
             "大话骰子": (
                 "【大话骰子】",
                 (
@@ -5677,25 +5832,25 @@ class GroupCommandHandler:
                     ("/我的罚款", "私聊 /我的罚款：查看自己被罚款的记录"),
                 ),
             ),
-            "亲密度与关系": (
-                "【亲密度与关系】",
-                tuple((c, t) for c, t in (
-                    ("/亲密度", "/亲密度 对方：查询双方亲密度；也可引用消息"),
-                    ("/我的亲密度", "/我的亲密度 [页码]：查看亲密度列表"),
-                    ("/绑定关系", "/绑定关系 对方 我的称谓 对方称谓：达标后付费申请，双方确认；如 /绑定关系 小红 主人 小母狗"),
-                    ("/我的关系", "/我的关系 [页码]；/关系详情 个人序号：查看多段关系"),
-                    ("/关系申请", "/关系申请 [页码]：查看待处理申请"),
-                    ("/同意绑定", "/同意绑定 编号、/拒绝绑定 编号、/撤回绑定 编号：处理申请，拒绝或超时退回冻结费用"),
-                    ("/修改关系", "/修改关系 个人序号 我的新称谓 对方新称谓：免费申请变更，需对方同意"),
-                    ("/解除关系", "/解除关系 个人序号，再 /确认解除关系 个人序号：解除指定关系，费用不退"),
-                    ("/凿", "春药：购买后 /使用 商品编号，今日凿次数 +1，免费次数用完后消耗，失败也消耗"),
-                )),
+            "股市": (
+                "【📈 摸鱼交易所】",
+                (
+                    ("/股市", '/股市：查看股票价格；/股市 2：查看第2页；/股市 下一页：继续翻页'),
+                    ("/股市", '/股市 买入 001 20：花 20 币买入 001 号股票'),
+                    ("/股市", '/我的持仓：查看买了什么、赚了多少'),
+                    ("/股市", '/股市 卖出 001 20：卖出价值 20 币的股票'),
+                    ("/股市", '/股市 卖出 001 全部：卖出这只股票所有可卖部分'),
+                    ("/股市", '/股市 行情 001：查看一只股票'),
+                    ("/股市", '盘中交易，任意正整数金额买卖，每日累计买入最多 200 币，在持本金最多 2000 币。'),
+                    ("/股市", '卖出总额收取 10% 手续费，扣费后到账向下取整。'),
+                    ("/股市", '交易日 9:30—11:30、13:00—15:00 可交易。'),
+                ),
             ),
             "凿与发情值": (
                 "【凿与发情值】",
                 (
                     ("/凿", "引用对方消息发送 /凿 [附言]，或 /凿 名字 [附言]：凿一下对方"),
-                    ("/凿", "被凿者发情值随机 +0~2、获得随机摸鱼币；发情值攒满 100 触发高潮"),
+                    ("/凿", "被凿者发情值随机 +0/+5/+10，G 点 +20；发情值攒满 100 触发高潮并奖励 10 摸鱼币"),
                     ("/拒绝被凿", "/拒绝被凿：不再接受被凿，凿你的人会吃一杵子"),
                     ("/允许被凿", "/允许被凿：重新接受被凿"),
                     ("/我的凿", "/我的凿：查看自己的发情值、被凿/凿人与高潮次数（所有群合并统计）"),
@@ -5729,9 +5884,8 @@ class GroupCommandHandler:
         if not topic:
             categories = (
                 ("基础", "/帮助 基础：入职与资产"),
-                ("亲密度与关系", "/帮助 亲密度与关系：增长、绑定、称谓变更与解除"),
-                ("股市", "/帮助 股市：行情、买卖、持仓和战报"),
                 ("商店", "/帮助 商店：购买、使用、赠送与授权"),
+                ("装备商城", "/帮助 装备商城：工位商店、装卸和收益预览"),
                 (
                     "游戏",
                     "/帮助 游戏：玩法总览；/帮助 摸鱼躲藏、/帮助 记忆考核、/帮助 谁是卧底、/帮助 甩锅游戏、/帮助 蹦蹦数字炸弹、/帮助 德州扑克、/帮助 我有你没有、/帮助 真心换真心、/帮助 暗网交易所、/帮助 公演预约",
@@ -5758,6 +5912,10 @@ class GroupCommandHandler:
                     "甩锅游戏",
                     "蹦蹦数字炸弹",
                     "德州扑克",
+                    "象棋",
+                    "斗地主",
+                    "你画我猜",
+                    "摸鱼Club",
                     "我有你没有",
                     "真心换真心",
                     "暗网交易所",

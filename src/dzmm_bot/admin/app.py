@@ -3,7 +3,7 @@ from pathlib import Path
 import tempfile
 import time
 from secrets import compare_digest, token_urlsafe
-from typing import Annotated, Callable
+from typing import Annotated, Callable, Literal
 from uuid import UUID
 
 from fastapi import (
@@ -49,7 +49,13 @@ from .shop_excel import (
     error_report as shop_error_report, export_workbook as export_shop_workbook,
     parse_workbook as parse_shop_workbook,
 )
-from dzmm_bot.core.honors import HonorConfigInput, HonorSettleInput, HonorCorrectionInput
+from .workstation import install_workstation_routes
+from .workstation_management import install_workstation_management
+from dzmm_bot.core.honors import (
+    HonorConfigInput, HonorSettleInput, HonorCorrectionInput, HonorGrantInput,
+    HonorRevokeInput, HonorSeasonIssueInput, HonorSeasonPreviewInput,
+    SeasonHonorSettingsInput,
+)
 
 
 _ROOT = Path(__file__).parent
@@ -116,6 +122,7 @@ def create_app(
     if not admin_token:
         raise ValueError("admin_token must be nonempty")
     app = FastAPI()
+    install_workstation_routes(app, core)
     app.add_middleware(ShopExcelUploadLimitMiddleware)
     console = console_client or NoVNCClient()
     connect_websocket = websocket_connector or NoVNCWebSocketConnector()
@@ -241,6 +248,14 @@ def create_app(
         return idempotent_response(
             identity, idempotency_key, versioned_operation, scope=scope
         )
+
+    install_workstation_management(app, core, repository, authorize, require_super_admin,
+                                  idempotent_response, versioned_configuration_response, forward_integration)
+
+    @app.get("/static/workstation-admin.js")
+    def workstation_admin_script() -> FileResponse:
+        return FileResponse(_ROOT / "static" / "workstation-admin.js", media_type="text/javascript",
+                            headers={"Cache-Control": "no-store"})
 
     @app.get("/", response_class=HTMLResponse)
     def index() -> FileResponse:
@@ -695,6 +710,40 @@ def create_app(
             scope=f"game-template:{command}:{scenario}",
         )
 
+    @app.get("/api/game/mistrealm/channel")
+    def mistrealm_channel_overview(
+        _: Annotated[AdminIdentity, Depends(authorize)],
+    ) -> dict:
+        return repository.mistrealm_channel_overview()
+
+    @app.delete("/api/game/mistrealm/channel/{message_id}")
+    def delete_mistrealm_channel_message(
+        message_id: UUID,
+        _: Annotated[AdminIdentity, Depends(authorize)],
+    ) -> dict:
+        if not repository.delete_mistrealm_channel_message(message_id, beijing_now()):
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "message not found")
+        return {"deleted": True}
+
+    @app.patch("/api/game/mistrealm/channel/players/{player_id}")
+    def mute_mistrealm_channel_player(
+        player_id: UUID,
+        request: dict,
+        _: Annotated[AdminIdentity, Depends(authorize)],
+    ) -> dict:
+        minutes = request.get("mute_minutes")
+        if type(minutes) is not int or minutes < 0 or minutes > 10080:
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_ENTITY,
+                "mute_minutes must be between 0 and 10080",
+            )
+        player = repository.mute_mistrealm_channel_player(
+            player_id, minutes, beijing_now()
+        )
+        if player is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "player not found")
+        return player
+
     @app.get("/api/game/users")
     def game_users(
         _: Annotated[None, Depends(authorize)],
@@ -1029,6 +1078,14 @@ def create_app(
             **request.model_dump(mode="json"), "actor": identity.username,
         }))
 
+    @app.post("/api/game/honors/backfill")
+    def honor_backfill(
+        identity: Annotated[AdminIdentity, Depends(require_super_admin)],
+    ) -> dict:
+        return forward_integration(lambda: core.honor_mutate(
+            "backfill", {"actor": identity.username}
+        ))
+
     @app.get("/api/game/honors/periods")
     def honor_periods(_: Annotated[AdminIdentity, Depends(authorize)],
                       page: int = Query(1, ge=1), page_size: int = Query(20, ge=1, le=100)) -> dict:
@@ -1037,12 +1094,55 @@ def create_app(
     @app.get("/api/game/honors/history")
     def honor_history(_: Annotated[AdminIdentity, Depends(authorize)], user_id: UUID | None = None,
                       title_key: str | None = None, week_start: str | None = None,
+                      source: Literal["weekly", "season", "manual"] | None = None,
                       page: int = Query(1, ge=1), page_size: int = Query(20, ge=1, le=100)) -> dict:
         params = {"page": page, "page_size": page_size}
         params.update({key: str(value) for key, value in {
-            "user_id": user_id, "title_key": title_key, "week_start": week_start,
+            "user_id": user_id, "title_key": title_key, "week_start": week_start, "source": source,
         }.items() if value is not None})
         return forward_integration(lambda: core.honor_get("history", params))
+
+    @app.get("/api/game/honors/employees")
+    def honor_employee_search(_: Annotated[AdminIdentity, Depends(authorize)],
+                              query: str = Query(min_length=1, max_length=64)) -> dict:
+        return forward_integration(lambda: core.honor_get("employees", {"query": query}))
+
+    @app.post("/api/game/honors/permanent/grant")
+    def honor_grant(request: HonorGrantInput, identity: Annotated[AdminIdentity, Depends(authorize)],
+                    idempotency_key: str | None = Header(None)) -> JSONResponse:
+        return idempotent_response(identity, idempotency_key, lambda: (200, forward_integration(
+            lambda: core.honor_mutate("permanent/grant", {**request.model_dump(), "actor": identity.username})
+        )), scope="honor-permanent-grant")
+
+    @app.post("/api/game/honors/permanent/{award_id}/revoke")
+    def honor_revoke(award_id: UUID, request: HonorRevokeInput,
+                     identity: Annotated[AdminIdentity, Depends(require_super_admin)]) -> dict:
+        return forward_integration(lambda: core.honor_mutate(f"permanent/{award_id}/revoke", {
+            **request.model_dump(), "actor": identity.username,
+        }))
+
+    @app.post("/api/game/honors/seasons/s1/preview")
+    def honor_season_preview(request: HonorSeasonPreviewInput,
+                             _: Annotated[AdminIdentity, Depends(require_super_admin)]) -> dict:
+        return forward_integration(lambda: core.honor_mutate("seasons/s1/preview", request.model_dump()))
+
+    @app.get("/api/game/honors/seasons/s1/settings")
+    def season_honor_settings(_: Annotated[AdminIdentity, Depends(authorize)]) -> dict:
+        return forward_integration(lambda: core.honor_get("seasons/s1/settings"))
+
+    @app.patch("/api/game/honors/seasons/s1/settings")
+    def update_season_honor_settings(request: SeasonHonorSettingsInput,
+                                     identity: Annotated[AdminIdentity, Depends(require_super_admin)]) -> dict:
+        return forward_integration(lambda: core.honor_mutate("seasons/s1/settings", {
+            **request.model_dump(), "actor": identity.username,
+        }, "PATCH"))
+
+    @app.post("/api/game/honors/seasons/s1/issue")
+    def honor_season_issue(request: HonorSeasonIssueInput,
+                           identity: Annotated[AdminIdentity, Depends(require_super_admin)]) -> dict:
+        return forward_integration(lambda: core.honor_mutate("seasons/s1/issue", {
+            **request.model_dump(), "actor": identity.username,
+        }))
 
     @app.get("/api/game/users/{platform_id}/honors")
     def employee_honors(platform_id: str, _: Annotated[AdminIdentity, Depends(authorize)]) -> dict:

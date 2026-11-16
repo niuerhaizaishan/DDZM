@@ -429,6 +429,37 @@ def test_gateway_classifies_nonconfigured_socket_rooms_as_direct(gateway):
     ]
 
 
+def test_group_room_recovery_joins_only_one_room_per_maintenance_tick(gateway):
+    adapter, socket, _ = gateway
+    adapter.configure_group_rooms(
+        (
+            GroupChatTarget(
+                UUID("00000000-0000-0000-0000-000000000101"),
+                "group-a",
+                "https://www.aikda.com/chat?c=group-a",
+            ),
+            GroupChatTarget(
+                UUID("00000000-0000-0000-0000-000000000102"),
+                "group-b",
+                "https://www.aikda.com/chat?c=group-b",
+            ),
+        )
+    )
+
+    assert adapter.read_new() == []
+    assert [call for call in socket.calls if call[0] == "message:join-room"] == []
+
+    adapter.maintain_recovery()
+    joins = [call for call in socket.calls if call[0] == "message:join-room"]
+    assert len(joins) == 1
+    assert joins[0][2] == 2
+
+    adapter.maintain_recovery()
+    joins = [call for call in socket.calls if call[0] == "message:join-room"]
+    assert len(joins) == 2
+    assert {call[1]["chatroomId"] for call in joins} == {"group-a", "group-b"}
+
+
 def test_socket_preserves_direct_image_as_inbound(gateway):
     adapter, socket, _ = gateway
     assert adapter.read_new(("direct-1",)) == []
@@ -864,13 +895,17 @@ def test_send_image_uses_platform_image_content(gateway):
     }
 
 
-def test_send_novel_share_uses_structured_share_content(gateway):
+@pytest.mark.parametrize("share_type,resource_id", [
+    ("novel", "66408bb3-60a0-40e1-a434-ee40efee4d27"),
+    ("character", "3761638"),
+])
+def test_send_novel_share_uses_structured_share_content(gateway, share_type, resource_id):
     adapter, socket, _ = gateway
 
     platform_message_id = adapter.send_share_to(
         "direct-1",
-        "novel",
-        "66408bb3-60a0-40e1-a434-ee40efee4d27",
+        share_type,
+        resource_id,
         message_id="novel-outbound-1",
     )
 
@@ -879,8 +914,8 @@ def test_send_novel_share_uses_structured_share_content(gateway):
     assert send_call[1]["chatroomId"] == "direct-1"
     assert send_call[1]["message"]["content"] == {
         "type": "share",
-        "shareType": "novel",
-        "resourceId": "66408bb3-60a0-40e1-a434-ee40efee4d27",
+        "shareType": share_type,
+        "resourceId": resource_id,
     }
 
 

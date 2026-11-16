@@ -10,8 +10,9 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from dzmm_bot.core.app import create_app
+from dzmm_bot.core.bot_accounts import BOT_PLATFORM_IDS
 from dzmm_bot.core.commands import GroupCommandHandler
-from dzmm_bot.core.honors import HonorConflict, midnight, week_of
+from dzmm_bot.core.honors import HonorConflict, HonorGrantInput, midnight, week_of
 from dzmm_bot.core.repository import CoreRepository
 from dzmm_bot.core.schema import (
     AIRequestRecord, AuditEventRecord, Base, DailyCheckinRecord, DarkMarketListingRecord,
@@ -177,6 +178,26 @@ def test_chop_honor_metric_is_shared_across_groups(context):
     report = repository.preview_honors(WEEK, SETTLED)
     user_id = repository.find_user("male-1").id
     assert candidate_score(report, "charm_m", user_id) == 2
+
+
+def test_bot_account_is_not_an_honor_candidate(context):
+    repository, factory = context
+    configure(repository)
+    platform_id = next(iter(BOT_PLATFORM_IDS))
+    bot, _ = repository.create_user(
+        platform_id, "统计机器人", INITIAL - timedelta(days=90), 100
+    )
+    with factory.begin() as session:
+        session.get(UserRecord, bot.id).gender = "male"
+    chop(repository, factory, platform_id, count=20)
+
+    report = repository.preview_honors(WEEK, SETTLED)
+
+    assert all(
+        candidate["user_id"] != str(bot.id)
+        for honor in report["entries"]
+        for candidate in honor["candidates"]
+    )
 
 
 @pytest.mark.parametrize("revealed", [False, True])
@@ -565,6 +586,35 @@ def test_changed_preview_and_unfinished_week_cannot_settle(context):
     assert not repository.preview_honors(WEEK, midnight(WEEK))["can_settle"]
 
 
+def test_permanent_honor_chat_commands_outlast_weekly_awards(context):
+    repository, factory = context
+    configure(repository)
+    chop(repository, factory, "male-1")
+    repository.settle_honors(WEEK, "admin", SETTLED)
+    with factory() as session:
+        number = session.scalar(select(UserRecord.employee_number).where(UserRecord.platform_id == "male-1"))
+    award = repository.grant_permanent_honor(HonorGrantInput(
+        employee_number=number, name="年度热心同事", reason="协助新人入职",
+    ), "admin", SETTLED)
+    handler = GroupCommandHandler(repository)
+    later = SETTLED + timedelta(days=365)
+
+    def command(text, now=SETTLED):
+        return handler.handle(InboundMessage(str(uuid4()), "male-1", text, now,
+                                             source_type="direct", chatroom_id="dm"))
+
+    titles = command("/我的称号")
+    assert "1. 公司最靓的仔｜历史获得 1 次｜有效至" in titles
+    assert "2. 年度热心同事｜历史获得 1 次｜永久" in titles
+    assert "已佩戴" in command("/佩戴称号 2")
+    repository.run_honor_jobs(later)
+    assert command("/我", later).startswith("糯糯【荣誉称号：年度热心同事】")
+    assert "年度热心同事｜永久" in command("/荣誉历史", later)
+    repository.revoke_permanent_honor(UUID(award["id"]), "本人申请", "admin", later)
+    assert "年度热心同事" not in command("/我", later)
+    assert "年度热心同事｜已撤回" in command("/荣誉历史", later)
+
+
 @pytest.mark.parametrize("wear_command", ["/佩戴称号", "/装备称号", "/编辑称号"])
 def test_name_suffix_wear_cancel_expiry_and_direct_commands(context, wear_command):
     repository, factory = context
@@ -580,15 +630,15 @@ def test_name_suffix_wear_cancel_expiry_and_direct_commands(context, wear_comman
 
     assert command("/我").splitlines()[0] == "糯糯"
     honors_text = command("/我的称号")
-    assert "最有魅力帅哥" in honors_text
+    assert "公司最靓的仔" in honors_text
     assert "有效至 2026-10-19 00:00" in honors_text
     assert "历史累计获得荣誉 1 次。" in honors_text
     assert "发送 /装备称号 序号 切换" in honors_text
     assert "已佩戴" in command("/佩戴称号 1")
-    assert command("/我").splitlines()[0] == "糯糯【荣誉称号：最有魅力帅哥】"
-    assert command("/me").splitlines()[0] == "糯糯【荣誉称号：最有魅力帅哥】"
+    assert command("/我").splitlines()[0] == "糯糯【荣誉称号：公司最靓的仔】"
+    assert command("/me").splitlines()[0] == "糯糯【荣誉称号：公司最靓的仔】"
     repository.edit_own_profile("male-1", "我的个人档案")
-    assert command("/我的档案").startswith("糯糯【荣誉称号：最有魅力帅哥】\n")
+    assert command("/我的档案").startswith("糯糯【荣誉称号：公司最靓的仔】\n")
     assert "序号无效" in command("/佩戴称号 9")
     assert "用法" in command("/佩戴称号 -1")
     service = CoreService(repository, handler)
@@ -676,6 +726,23 @@ def test_late_backfill_keeps_original_expiry_and_resumes_cursor(context):
     with factory() as session:
         assert session.get(HonorStateRecord, 1).next_week == week_of(late)
         assert session.scalar(select(func.count()).select_from(OutboundRecord)) == 1
+
+
+def test_bulk_backfill_settles_only_missing_ended_periods_and_is_idempotent(context):
+    repository, factory = context
+    configure(repository, announce=False)
+    repository.settle_honors(WEEK, "manual", SETTLED)
+    now = midnight(date(2026, 10, 26))
+
+    result = repository.backfill_missing_honor_periods("admin", now)
+
+    assert result["settled_weeks"] == ["2026-09-28", "2026-10-12", "2026-10-19"]
+    assert result["count"] == 3
+    assert result["next_week"] == "2026-10-26"
+    assert repository.honor_periods()["total"] == 4
+    assert repository.backfill_missing_honor_periods("admin", now)["count"] == 0
+    with factory() as session:
+        assert session.get(HonorStateRecord, 1).next_week == date(2026, 10, 26)
 
 
 def test_seven_day_activity_streak_gender_and_scope(context):
@@ -798,7 +865,7 @@ def test_core_api_auth_validation_conflicts_and_employee_display(context):
     repository.wear_honor("male-1", 1, SETTLED)
     users = client.get("/internal/game/users", headers=headers).json()["items"]
     user = next(item for item in users if item["platform_id"] == "male-1")
-    assert user["honor_title"] == "最有魅力帅哥"
+    assert user["honor_title"] == "公司最靓的仔"
     assert client.get("/internal/game/users/missing/honors", headers=headers).status_code == 404
 
 
@@ -888,7 +955,7 @@ def test_scheduled_announcement_uses_settled_result_once_after_restart(context, 
         assert len(announcements) == 2
         assert "周一定时公告" not in announcements[0].text
         assert "周一定时公告" in announcements[1].text
-        assert "最有魅力帅哥：糯糯" in announcements[1].text
+        assert "公司最靓的仔：糯糯" in announcements[1].text
         assert session.scalar(select(func.count()).select_from(HonorAwardRecord).where(
             HonorAwardRecord.period_id == UUID(period["id"]))) == 29
 
@@ -1020,7 +1087,7 @@ def test_later_configuration_does_not_change_unsettled_previous_week(context):
     configure(repository, now=SETTLED, rules=rules)
     assert repository.preview_honors(WEEK, SETTLED)["preview_digest"] == before["preview_digest"]
     result = repository.settle_honors(WEEK, "admin", SETTLED)
-    assert award(result, "charm_m")["name"] == "最有魅力帅哥"
+    assert award(result, "charm_m")["name"] == "公司最靓的仔"
     assert award(result, "charm_m")["winner_name"] == "糯糯"
     later = repository.preview_honors(date(2026, 10, 19), SETTLED + timedelta(days=7))
     assert entry(later, "charm_m")["name"] == "新称号名称"

@@ -5,6 +5,7 @@ from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import (
+    BigInteger,
     Boolean,
     CheckConstraint,
     Date,
@@ -60,14 +61,6 @@ class BeijingDateTime(TypeDecorator[datetime]):
 
 class Base(DeclarativeBase):
     pass
-
-
-class StockExchangeRecord(Base):
-    __tablename__ = "stock_exchange"
-
-    id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    settings: Mapped[dict] = mapped_column(JSON, nullable=False)
-    state: Mapped[dict] = mapped_column(JSON, nullable=False)
 
 
 class GroupChatRecord(Base):
@@ -1130,6 +1123,7 @@ class LiarDiceGameRecord(Base):
     turn_deadline: Mapped[datetime | None] = mapped_column(BeijingDateTime)
     timeout_streak: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     signup_deadline: Mapped[datetime | None] = mapped_column(BeijingDateTime)
+    dealing_deadline: Mapped[datetime | None] = mapped_column(BeijingDateTime)
     created_at: Mapped[datetime] = mapped_column(
         BeijingDateTime, default=beijing_now, nullable=False
     )
@@ -2618,21 +2612,46 @@ class HonorPeriodRecord(Base):
     revision: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
 
 
+class HonorSeasonRecord(Base):
+    __tablename__ = "honor_seasons"
+
+    code: Mapped[str] = mapped_column(String(8), primary_key=True)
+    issued_at: Mapped[datetime] = mapped_column(BeijingDateTime, nullable=False)
+    issued_by: Mapped[str] = mapped_column(String(128), nullable=False)
+    preview_digest: Mapped[str] = mapped_column(String(64), nullable=False)
+    issued_count: Mapped[int] = mapped_column(Integer, nullable=False)
+
+
 class HonorAwardRecord(Base):
     __tablename__ = "honor_awards"
-    __table_args__ = (UniqueConstraint("period_id", "title_key", "user_id", name="uq_honor_awards_period_title_user"),)
+    __table_args__ = (
+        UniqueConstraint("period_id", "title_key", "user_id", name="uq_honor_awards_period_title_user"),
+        UniqueConstraint("season_code", "user_id", name="uq_honor_awards_season_user"),
+        CheckConstraint(
+            "(source = 'weekly' AND period_id IS NOT NULL AND expires_at IS NOT NULL "
+            "AND season_code IS NULL AND revoked_at IS NULL) OR "
+            "(source IN ('season', 'manual') AND period_id IS NULL AND expires_at IS NULL "
+            "AND user_id IS NOT NULL AND ((source = 'season' AND season_code IS NOT NULL) "
+            "OR (source = 'manual' AND season_code IS NULL)))",
+            name="ck_honor_award_source",
+        ),
+    )
 
     id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
-    period_id: Mapped[UUID] = mapped_column(ForeignKey("honor_periods.id"), nullable=False)
+    period_id: Mapped[UUID | None] = mapped_column(ForeignKey("honor_periods.id"))
     title_key: Mapped[str] = mapped_column(String(64), nullable=False)
     title_name: Mapped[str] = mapped_column(String(64), nullable=False)
     user_id: Mapped[UUID | None] = mapped_column(ForeignKey("users.id"), index=True)
     winner_name: Mapped[str | None] = mapped_column(String(64))
     score: Mapped[int | None] = mapped_column(Integer)
     valid_from: Mapped[datetime] = mapped_column(BeijingDateTime, nullable=False)
-    expires_at: Mapped[datetime] = mapped_column(BeijingDateTime, nullable=False, index=True)
+    expires_at: Mapped[datetime | None] = mapped_column(BeijingDateTime, index=True)
     sort_order: Mapped[int] = mapped_column(Integer, nullable=False)
     public_score: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    source: Mapped[str] = mapped_column(String(12), default="weekly", server_default="weekly", nullable=False)
+    season_code: Mapped[str | None] = mapped_column(ForeignKey("honor_seasons.code", name="fk_honor_awards_season"))
+    source_details: Mapped[dict | None] = mapped_column(JSON)
+    revoked_at: Mapped[datetime | None] = mapped_column(BeijingDateTime)
 
 
 class HonorWearRecord(Base):
@@ -2673,6 +2692,395 @@ class UserRecord(Base):
     rank_id: Mapped[UUID | None] = mapped_column(ForeignKey("ranks.id"))
     department_id: Mapped[UUID | None] = mapped_column(ForeignKey("departments.id"))
     joined_at: Mapped[datetime] = mapped_column(BeijingDateTime, nullable=False)
+
+
+class ClubPlayerRecord(Base):
+    __tablename__ = "club_players"
+
+    id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
+    platform_id: Mapped[str] = mapped_column(String(255), unique=True, nullable=False)
+    display_name: Mapped[str] = mapped_column(String(64), nullable=False)
+    avatar_url: Mapped[str | None] = mapped_column(Text)
+    user_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("users.id"), unique=True
+    )
+    created_at: Mapped[datetime] = mapped_column(BeijingDateTime, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(BeijingDateTime, nullable=False)
+    last_seen_at: Mapped[datetime] = mapped_column(
+        BeijingDateTime, nullable=False, index=True
+    )
+
+
+class ClubPublicMessageRecord(Base):
+    __tablename__ = "club_public_messages"
+
+    id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
+    player_id: Mapped[UUID] = mapped_column(
+        ForeignKey("club_players.id"), nullable=False, index=True
+    )
+    content: Mapped[str] = mapped_column(String(300), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        BeijingDateTime, nullable=False, index=True
+    )
+
+
+class ClubFriendshipRecord(Base):
+    __tablename__ = "club_friendships"
+    __table_args__ = (
+        UniqueConstraint("requester_id", "recipient_id"),
+        CheckConstraint("requester_id <> recipient_id", name="ck_club_friend_distinct"),
+    )
+
+    id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
+    requester_id: Mapped[UUID] = mapped_column(
+        ForeignKey("club_players.id"), nullable=False, index=True
+    )
+    recipient_id: Mapped[UUID] = mapped_column(
+        ForeignKey("club_players.id"), nullable=False, index=True
+    )
+    status: Mapped[str] = mapped_column(String(16), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(BeijingDateTime, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(BeijingDateTime, nullable=False)
+
+
+class ClubDirectMessageRecord(Base):
+    __tablename__ = "club_direct_messages"
+
+    id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
+    sender_id: Mapped[UUID] = mapped_column(
+        ForeignKey("club_players.id"), nullable=False, index=True
+    )
+    recipient_id: Mapped[UUID] = mapped_column(
+        ForeignKey("club_players.id"), nullable=False, index=True
+    )
+    content: Mapped[str] = mapped_column(String(300), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        BeijingDateTime, nullable=False, index=True
+    )
+
+
+class ClubTaskClaimRecord(Base):
+    __tablename__ = "club_task_claims"
+    __table_args__ = (
+        CheckConstraint(
+            "(task_key = 'employment' AND claim_date IS NULL) OR "
+            "(task_key <> 'employment' AND claim_date IS NOT NULL)",
+            name="ck_club_task_claim_cycle",
+        ),
+        Index(
+            "ux_club_task_claim_once",
+            "user_id", "task_key",
+            unique=True,
+            sqlite_where=text("task_key = 'employment'"),
+            postgresql_where=text("task_key = 'employment'"),
+        ),
+        Index(
+            "ux_club_task_claim_daily",
+            "user_id", "task_key", "claim_date",
+            unique=True,
+            sqlite_where=text("task_key <> 'employment'"),
+            postgresql_where=text("task_key <> 'employment'"),
+        ),
+    )
+
+    id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
+    user_id: Mapped[UUID] = mapped_column(
+        ForeignKey("users.id"), nullable=False, index=True
+    )
+    task_key: Mapped[str] = mapped_column(String(32), nullable=False)
+    claim_date: Mapped[date | None] = mapped_column(Date)
+    reward: Mapped[int] = mapped_column(Integer, nullable=False)
+    claimed_at: Mapped[datetime] = mapped_column(BeijingDateTime, nullable=False)
+
+
+class ClubCardRoomRecord(Base):
+    """Shared room envelope for the three Club card-table modules."""
+
+    __tablename__ = "club_card_rooms"
+    __table_args__ = (
+        UniqueConstraint("creator_id", "create_request_id", name="uq_club_card_room_create"),
+    )
+
+    id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
+    game: Mapped[str] = mapped_column(String(16), nullable=False, index=True)
+    creator_id: Mapped[UUID] = mapped_column(ForeignKey("club_players.id"), nullable=False)
+    create_request_id: Mapped[UUID] = mapped_column(Uuid, nullable=False)
+    seats: Mapped[list] = mapped_column(JSON, nullable=False)
+    ready: Mapped[list] = mapped_column(JSON, default=list, server_default="[]", nullable=False)
+    room_type: Mapped[str] = mapped_column(String(16), nullable=False)
+    stake: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
+    state: Mapped[dict] = mapped_column(JSON, default=dict, server_default="{}", nullable=False)
+    escrowed: Mapped[list] = mapped_column(JSON, default=list, server_default="[]", nullable=False)
+    hand_settled: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false(), nullable=False)
+    phase: Mapped[str] = mapped_column(String(20), nullable=False, index=True)
+    hand_number: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
+    version: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(BeijingDateTime, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(BeijingDateTime, nullable=False, index=True)
+
+
+class ClubCardRequestRecord(Base):
+    __tablename__ = "club_card_requests"
+    __table_args__ = (UniqueConstraint("room_id", "user_id", "request_id"),)
+
+    id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
+    room_id: Mapped[UUID] = mapped_column(ForeignKey("club_card_rooms.id"), nullable=False)
+    user_id: Mapped[UUID] = mapped_column(ForeignKey("club_players.id"), nullable=False)
+    request_id: Mapped[UUID] = mapped_column(Uuid, nullable=False)
+    digest: Mapped[str] = mapped_column(String(64), nullable=False)
+
+
+class ClubCardMessageRecord(Base):
+    __tablename__ = "club_card_messages"
+    __table_args__ = (UniqueConstraint("room_id", "user_id", "request_id"),)
+
+    id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
+    room_id: Mapped[UUID] = mapped_column(ForeignKey("club_card_rooms.id"), nullable=False)
+    user_id: Mapped[UUID] = mapped_column(ForeignKey("club_players.id"), nullable=False)
+    request_id: Mapped[UUID] = mapped_column(Uuid, nullable=False)
+    content: Mapped[str] = mapped_column(String(300), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(BeijingDateTime, nullable=False)
+
+
+class ClubCardHandRecord(Base):
+    __tablename__ = "club_card_hands"
+    __table_args__ = (UniqueConstraint("room_id", "hand_number"),)
+
+    id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
+    room_id: Mapped[UUID] = mapped_column(ForeignKey("club_card_rooms.id"), nullable=False)
+    game: Mapped[str] = mapped_column(String(16), nullable=False, index=True)
+    hand_number: Mapped[int] = mapped_column(Integer, nullable=False)
+    players: Mapped[list] = mapped_column(JSON, nullable=False)
+    outcomes: Mapped[dict] = mapped_column(JSON, nullable=False)
+    payouts: Mapped[dict] = mapped_column(JSON, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(BeijingDateTime, nullable=False)
+
+
+class DoudizhuRoomRecord(Base):
+    __tablename__ = "doudizhu_rooms"
+    id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
+    group_chat_id: Mapped[UUID | None] = mapped_column(ForeignKey("group_chats.id"))
+    inbound_id: Mapped[UUID | None] = mapped_column(ForeignKey("inbound_messages.id"), unique=True)
+    creator_id: Mapped[UUID] = mapped_column(ForeignKey("club_players.id"), nullable=False)
+    short_id: Mapped[str] = mapped_column(String(12), unique=True, nullable=False)
+    code: Mapped[str] = mapped_column(String(4), nullable=False)
+    seats: Mapped[list] = mapped_column(JSON, nullable=False)
+    ready: Mapped[list] = mapped_column(JSON, nullable=False)
+    room_type: Mapped[str] = mapped_column(
+        String(16), default="casual", server_default="casual", nullable=False
+    )
+    stake: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
+    escrowed: Mapped[list] = mapped_column(JSON, default=list, server_default="[]", nullable=False)
+    settled: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false(), nullable=False)
+    settlement: Mapped[dict | None] = mapped_column(JSON)
+    presence: Mapped[dict] = mapped_column(JSON, default=dict, nullable=False)
+    phase: Mapped[str] = mapped_column(String(16), nullable=False, index=True)
+    round_id: Mapped[UUID | None] = mapped_column(Uuid)
+    round_number: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    redeals: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    version: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(BeijingDateTime, nullable=False)
+    deadline: Mapped[datetime | None] = mapped_column(BeijingDateTime, index=True)
+
+
+class DoudizhuRoundRecord(Base):
+    __tablename__ = "doudizhu_rounds"
+    __table_args__ = (UniqueConstraint("room_id", "number"),)
+    id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
+    room_id: Mapped[UUID] = mapped_column(ForeignKey("doudizhu_rooms.id"), nullable=False)
+    number: Mapped[int] = mapped_column(Integer, nullable=False)
+    state: Mapped[dict] = mapped_column(JSON, nullable=False)
+    notice_sent: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+
+
+class DoudizhuRequestRecord(Base):
+    __tablename__ = "doudizhu_requests"
+    __table_args__ = (UniqueConstraint("room_id", "user_id", "request_id"),)
+    id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
+    room_id: Mapped[UUID] = mapped_column(ForeignKey("doudizhu_rooms.id"), nullable=False)
+    user_id: Mapped[UUID] = mapped_column(ForeignKey("club_players.id"), nullable=False)
+    request_id: Mapped[UUID] = mapped_column(Uuid, nullable=False)
+    digest: Mapped[str] = mapped_column(String(64), nullable=False)
+
+
+class DoudizhuMessageRecord(Base):
+    __tablename__ = "doudizhu_messages"
+    __table_args__ = (UniqueConstraint("room_id", "user_id", "request_id"),)
+    id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
+    room_id: Mapped[UUID] = mapped_column(ForeignKey("doudizhu_rooms.id"), nullable=False)
+    round_id: Mapped[UUID | None] = mapped_column(Uuid)
+    user_id: Mapped[UUID] = mapped_column(ForeignKey("club_players.id"), nullable=False)
+    request_id: Mapped[UUID] = mapped_column(Uuid, nullable=False)
+    content: Mapped[str] = mapped_column(String(300), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(BeijingDateTime, nullable=False)
+
+
+class DrawguessRoomRecord(Base):
+    __tablename__ = "drawguess_rooms"
+    id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
+    group_chat_id: Mapped[UUID | None] = mapped_column(ForeignKey("group_chats.id"))
+    inbound_id: Mapped[UUID | None] = mapped_column(ForeignKey("inbound_messages.id"), unique=True)
+    creator_id: Mapped[UUID] = mapped_column(ForeignKey("club_players.id"), nullable=False)
+    short_id: Mapped[str] = mapped_column(String(12), unique=True, nullable=False)
+    active_code: Mapped[str | None] = mapped_column(String(4), unique=True)
+    room_type: Mapped[str] = mapped_column(
+        String(16), default="casual", server_default="casual", nullable=False
+    )
+    stake: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
+    escrowed: Mapped[list] = mapped_column(JSON, default=list, server_default="[]", nullable=False)
+    settled: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false(), nullable=False)
+    settlement: Mapped[dict | None] = mapped_column(JSON)
+    state: Mapped[dict] = mapped_column(JSON, nullable=False)
+    cursor: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    phase: Mapped[str] = mapped_column(String(16), nullable=False, index=True)
+    created_at: Mapped[datetime] = mapped_column(BeijingDateTime, nullable=False)
+    deadline: Mapped[datetime | None] = mapped_column(BeijingDateTime, index=True)
+
+
+class DrawguessEventRecord(Base):
+    __tablename__ = "drawguess_events"
+    __table_args__ = (UniqueConstraint("room_id", "seq"),)
+    id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
+    room_id: Mapped[UUID] = mapped_column(ForeignKey("drawguess_rooms.id"), nullable=False)
+    seq: Mapped[int] = mapped_column(Integer, nullable=False)
+    turn_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    operation: Mapped[dict] = mapped_column(JSON, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(BeijingDateTime, nullable=False)
+
+
+class DrawguessRequestRecord(Base):
+    __tablename__ = "drawguess_requests"
+    __table_args__ = (UniqueConstraint("room_id", "user_id", "request_id"),)
+    id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
+    room_id: Mapped[UUID] = mapped_column(ForeignKey("drawguess_rooms.id"), nullable=False)
+    user_id: Mapped[UUID] = mapped_column(ForeignKey("club_players.id"), nullable=False)
+    request_id: Mapped[UUID] = mapped_column(Uuid, nullable=False)
+    digest: Mapped[str] = mapped_column(String(64), nullable=False)
+    turn_id: Mapped[int | None] = mapped_column(Integer)
+    created_at: Mapped[datetime] = mapped_column(BeijingDateTime, nullable=False)
+
+
+class DrawguessMessageRecord(Base):
+    __tablename__ = "drawguess_messages"
+    __table_args__ = (UniqueConstraint("room_id", "user_id", "request_id"),)
+    id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
+    room_id: Mapped[UUID] = mapped_column(ForeignKey("drawguess_rooms.id"), nullable=False)
+    turn_id: Mapped[int | None] = mapped_column(Integer)
+    user_id: Mapped[UUID] = mapped_column(ForeignKey("club_players.id"), nullable=False)
+    request_id: Mapped[UUID] = mapped_column(Uuid, nullable=False)
+    content: Mapped[str] = mapped_column(String(100), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(BeijingDateTime, nullable=False)
+
+
+class MahjongRoomRecord(Base):
+    __tablename__ = "mahjong_rooms"
+    __table_args__ = (
+        UniqueConstraint("creator_id", "create_request_id", name="uq_mahjong_room_create_request"),
+    )
+
+    id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
+    group_chat_id: Mapped[UUID | None] = mapped_column(ForeignKey("group_chats.id"))
+    inbound_id: Mapped[UUID | None] = mapped_column(ForeignKey("inbound_messages.id"), unique=True)
+    creator_id: Mapped[UUID] = mapped_column(ForeignKey("club_players.id"), nullable=False)
+    create_request_id: Mapped[UUID] = mapped_column(Uuid, nullable=False)
+    short_id: Mapped[str] = mapped_column(String(12), unique=True, nullable=False)
+    code: Mapped[str] = mapped_column(String(4), nullable=False, index=True)
+    room_type: Mapped[str] = mapped_column(String(16), nullable=False)
+    stake: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
+    match_mode: Mapped[str] = mapped_column(String(16), nullable=False)
+    seats: Mapped[list] = mapped_column(JSON, nullable=False)
+    ready: Mapped[list] = mapped_column(JSON, nullable=False)
+    escrowed: Mapped[list] = mapped_column(JSON, nullable=False)
+    presence: Mapped[dict] = mapped_column(JSON, default=dict, nullable=False)
+    state: Mapped[dict | None] = mapped_column(JSON)
+    phase: Mapped[str] = mapped_column(String(24), nullable=False, index=True)
+    version: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    settled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    settlement: Mapped[dict | None] = mapped_column(JSON)
+    created_at: Mapped[datetime] = mapped_column(BeijingDateTime, nullable=False)
+    deadline: Mapped[datetime | None] = mapped_column(BeijingDateTime, index=True)
+
+
+class MahjongRequestRecord(Base):
+    __tablename__ = "mahjong_requests"
+    __table_args__ = (UniqueConstraint("room_id", "user_id", "request_id"),)
+
+    id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
+    room_id: Mapped[UUID] = mapped_column(ForeignKey("mahjong_rooms.id"), nullable=False)
+    user_id: Mapped[UUID] = mapped_column(ForeignKey("club_players.id"), nullable=False)
+    request_id: Mapped[UUID] = mapped_column(Uuid, nullable=False)
+    digest: Mapped[str] = mapped_column(String(64), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(BeijingDateTime, nullable=False)
+
+
+class MahjongMessageRecord(Base):
+    __tablename__ = "mahjong_messages"
+    __table_args__ = (UniqueConstraint("room_id", "user_id", "request_id"),)
+
+    id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
+    room_id: Mapped[UUID] = mapped_column(ForeignKey("mahjong_rooms.id"), nullable=False)
+    user_id: Mapped[UUID] = mapped_column(ForeignKey("club_players.id"), nullable=False)
+    request_id: Mapped[UUID] = mapped_column(Uuid, nullable=False)
+    content: Mapped[str] = mapped_column(String(300), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(BeijingDateTime, nullable=False)
+
+
+class ChessGameRecord(Base):
+    __tablename__ = "chess_games"
+
+    id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
+    group_chat_id: Mapped[UUID | None] = mapped_column(ForeignKey("group_chats.id"))
+    inbound_message_id: Mapped[UUID | None] = mapped_column(ForeignKey("inbound_messages.id"))
+    creator_user_id: Mapped[UUID] = mapped_column(ForeignKey("club_players.id"), nullable=False)
+    opponent_user_id: Mapped[UUID | None] = mapped_column(ForeignKey("club_players.id"))
+    red_user_id: Mapped[UUID | None] = mapped_column(ForeignKey("club_players.id"))
+    black_user_id: Mapped[UUID | None] = mapped_column(ForeignKey("club_players.id"))
+    code: Mapped[str] = mapped_column(String(4), nullable=False)
+    room_type: Mapped[str] = mapped_column(
+        String(16), default="casual", server_default="casual", nullable=False
+    )
+    stake: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
+    escrowed: Mapped[list] = mapped_column(JSON, default=list, server_default="[]", nullable=False)
+    settled: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false(), nullable=False)
+    settlement: Mapped[dict | None] = mapped_column(JSON)
+    status: Mapped[str] = mapped_column(String(16), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(BeijingDateTime, nullable=False)
+    claim_deadline: Mapped[datetime] = mapped_column(BeijingDateTime, nullable=False)
+    position: Mapped[dict | None] = mapped_column(JSON)
+    red_remaining_ms: Mapped[int] = mapped_column(Integer, nullable=False, default=900000)
+    black_remaining_ms: Mapped[int] = mapped_column(Integer, nullable=False, default=900000)
+    turn_started_at: Mapped[datetime | None] = mapped_column(BeijingDateTime)
+    version: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    result: Mapped[str | None] = mapped_column(String(64))
+    pending_offer: Mapped[str | None] = mapped_column(String(16))
+    offer_user_id: Mapped[UUID | None] = mapped_column(ForeignKey("club_players.id"))
+    finished_at: Mapped[datetime | None] = mapped_column(BeijingDateTime)
+    events: Mapped[list] = mapped_column(JSON, default=list, server_default="[]", nullable=False)
+
+
+class ChessMoveRecord(Base):
+    __tablename__ = "chess_moves"
+    __table_args__ = (UniqueConstraint("game_id", "ply"),)
+
+    id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
+    game_id: Mapped[UUID] = mapped_column(ForeignKey("chess_games.id"), nullable=False)
+    ply: Mapped[int] = mapped_column(Integer, nullable=False)
+    from_x: Mapped[int] = mapped_column(Integer, nullable=False)
+    from_y: Mapped[int] = mapped_column(Integer, nullable=False)
+    to_x: Mapped[int] = mapped_column(Integer, nullable=False)
+    to_y: Mapped[int] = mapped_column(Integer, nullable=False)
+    position_before: Mapped[dict] = mapped_column(JSON, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(BeijingDateTime, nullable=False)
+
+
+class ChessMessageRecord(Base):
+    __tablename__ = "chess_messages"
+
+    id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
+    game_id: Mapped[UUID] = mapped_column(ForeignKey("chess_games.id"), nullable=False)
+    user_id: Mapped[UUID] = mapped_column(ForeignKey("club_players.id"), nullable=False)
+    content: Mapped[str] = mapped_column(String(300), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(BeijingDateTime, nullable=False)
 
 
 class BlackHistoryEntryRecord(Base):
@@ -3072,13 +3480,13 @@ class EstrusChopRecord(Base):
     target_user_id: Mapped[UUID] = mapped_column(
         ForeignKey("users.id"), nullable=False
     )
-    potion_used: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false(), nullable=False)
-    intimacy_gain: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
     heat_gain: Mapped[int] = mapped_column(Integer, nullable=False)
     coins: Mapped[int] = mapped_column(Integer, nullable=False)
     coins_deducted: Mapped[int] = mapped_column(
         Integer, default=0, server_default="0", nullable=False
     )
+    potion_used: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false(), nullable=False)
+    intimacy_gain: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
     climax_triggered: Mapped[bool] = mapped_column(Boolean, nullable=False)
     note: Mapped[str | None] = mapped_column(String(200))
     created_at: Mapped[datetime] = mapped_column(
@@ -3136,15 +3544,9 @@ class EstrusSettingsRecord(Base):
     g_spot_heat_bonus: Mapped[int] = mapped_column(
         Integer, default=20, server_default="20", nullable=False
     )
-    heat_value_0: Mapped[int] = mapped_column(
-        Integer, default=0, server_default="0", nullable=False
-    )
-    heat_value_1: Mapped[int] = mapped_column(
-        Integer, default=5, server_default="5", nullable=False
-    )
-    heat_value_2: Mapped[int] = mapped_column(
-        Integer, default=10, server_default="10", nullable=False
-    )
+    heat_value_0: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
+    heat_value_1: Mapped[int] = mapped_column(Integer, default=5, server_default="5", nullable=False)
+    heat_value_2: Mapped[int] = mapped_column(Integer, default=10, server_default="10", nullable=False)
     chopper_rank_quotas: Mapped[dict | None] = mapped_column(JSON)
     target_daily_limit: Mapped[int] = mapped_column(
         Integer, default=0, server_default="0", nullable=False
@@ -3158,7 +3560,7 @@ class DepartmentAllowanceRecord(Base):
     __table_args__ = (
         Index("ix_department_allowances_user_date", "user_id", "allow_date"),
         CheckConstraint(
-            "kind IN ('dept_checkin', 'dept_event', 'dept_game_host', "
+            "kind IN ('dept_checkin', 'dept_event', 'dept_dark_market', 'dept_game_host', "
             "'dept_game_play', 'dept_submission', 'dept_chat', 'dept_referral', "
             "'dept_fine')",
             name="ck_department_allowance_kind",
@@ -3350,6 +3752,51 @@ class ActivityRewardSettlementRecord(Base):
     settled_at: Mapped[datetime] = mapped_column(BeijingDateTime, nullable=False)
 
 
+class WorkstationRulesRecord(Base):
+    __tablename__ = 'workstation_rules'
+    __table_args__ = (CheckConstraint('id = 1', name='ck_workstation_rules_singleton'),)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    version: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    data: Mapped[dict] = mapped_column(JSON, nullable=False)
+
+
+class WorkstationAdminOperationRecord(Base):
+    __tablename__ = 'workstation_admin_operations'
+    __table_args__ = (UniqueConstraint('actor', 'request_id', name='uq_workstation_admin_request'),)
+    id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
+    actor: Mapped[str] = mapped_column(String(200), nullable=False)
+    request_id: Mapped[UUID] = mapped_column(Uuid, nullable=False)
+    fingerprint: Mapped[str] = mapped_column(String(64), nullable=False)
+    kind: Mapped[str] = mapped_column(String(32), nullable=False)
+    user_id: Mapped[UUID | None] = mapped_column(ForeignKey('users.id'))
+    reason: Mapped[str] = mapped_column(String(500), nullable=False)
+    before: Mapped[dict] = mapped_column(JSON, nullable=False)
+    after: Mapped[dict] = mapped_column(JSON, nullable=False)
+    result: Mapped[dict] = mapped_column(JSON, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(BeijingDateTime, nullable=False)
+
+
+class WorkstationIncomeSettingsRecord(Base):
+    __tablename__ = "workstation_income_settings"
+    __table_args__ = (CheckConstraint("id = 1", name="ck_workstation_income_settings_singleton"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, default=1)
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    first_settlement_date: Mapped[date] = mapped_column(Date, nullable=False)
+    last_settled_on: Mapped[date | None] = mapped_column(Date)
+
+
+class WorkstationIncomeRecord(Base):
+    __tablename__ = "workstation_income_settlements"
+    __table_args__ = (CheckConstraint("amount >= 0", name="ck_workstation_income_amount"),)
+
+    user_id: Mapped[UUID] = mapped_column(ForeignKey("users.id"), primary_key=True)
+    settlement_date: Mapped[date] = mapped_column(Date, primary_key=True)
+    amount: Mapped[int] = mapped_column(Integer, nullable=False)
+    components: Mapped[list] = mapped_column(JSON, nullable=False)
+    settled_at: Mapped[datetime] = mapped_column(BeijingDateTime, nullable=False)
+
+
 class BalanceTransactionRecord(Base):
     __tablename__ = "balance_transactions"
     __table_args__ = (
@@ -3386,6 +3833,115 @@ class IntegrationIdempotencyRecord(Base):
     created_at: Mapped[datetime] = mapped_column(
         BeijingDateTime, default=beijing_now, nullable=False
     )
+
+
+class EquipmentItemRecord(Base):
+    __tablename__ = "equipment_items"
+    __table_args__ = (
+        CheckConstraint("price >= 0", name="ck_equipment_price"),
+        CheckConstraint("daily_income >= 0", name="ck_equipment_income"),
+    )
+
+    id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
+    public_number: Mapped[int] = mapped_column(Integer, unique=True, nullable=False)
+    asset_key: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
+    name: Mapped[str] = mapped_column(String(64), nullable=False)
+    price: Mapped[int] = mapped_column(Integer, nullable=False)
+    daily_income: Mapped[int] = mapped_column(Integer, nullable=False)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+
+
+class EquipmentOwnershipRecord(Base):
+    __tablename__ = "equipment_ownerships"
+    __table_args__ = (UniqueConstraint("user_id", "item_id", name="uq_equipment_owner"),)
+
+    id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
+    user_id: Mapped[UUID] = mapped_column(ForeignKey("users.id"), nullable=False)
+    item_id: Mapped[UUID] = mapped_column(ForeignKey("equipment_items.id"), nullable=False)
+    equipped: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    purchased_at: Mapped[datetime] = mapped_column(BeijingDateTime, nullable=False)
+
+
+class EquipmentPurchaseRecord(Base):
+    __tablename__ = "equipment_purchases"
+    __table_args__ = (CheckConstraint("price >= 0", name="ck_equipment_purchase_price"),)
+
+    id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
+    inbound_message_id: Mapped[UUID] = mapped_column(ForeignKey("inbound_messages.id"), unique=True, nullable=False)
+    user_id: Mapped[UUID] = mapped_column(ForeignKey("users.id"), nullable=False)
+    item_id: Mapped[UUID] = mapped_column(ForeignKey("equipment_items.id"), nullable=False)
+    group_chat_id: Mapped[UUID] = mapped_column(ForeignKey("group_chats.id"), nullable=False)
+    price: Mapped[int] = mapped_column(Integer, nullable=False)
+    result: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(BeijingDateTime, nullable=False)
+
+
+class WorkstationComponentRecord(Base):
+    __tablename__ = "workstation_components"
+    __table_args__ = (
+        CheckConstraint("category_number BETWEEN 1 AND 9", name="ck_workstation_category"),
+        CheckConstraint("highest_level BETWEEN 1 AND 10", name="ck_workstation_level"),
+        CheckConstraint("active_level BETWEEN 1 AND highest_level", name="ck_workstation_active"),
+    )
+
+    user_id: Mapped[UUID] = mapped_column(ForeignKey("users.id"), primary_key=True)
+    category_number: Mapped[int] = mapped_column(Integer, primary_key=True)
+    highest_level: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    active_level: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    equipped: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+
+
+class WorkstationUpgradeRecord(Base):
+    __tablename__ = "workstation_upgrades"
+    __table_args__ = (
+        CheckConstraint("category_number BETWEEN 1 AND 9", name="ck_workstation_upgrade_category"),
+        CheckConstraint("from_level BETWEEN 1 AND 9 AND to_level = from_level + 1", name="ck_workstation_upgrade_step"),
+        CheckConstraint("price >= 0 AND credit_used >= 0 AND cash_paid >= 0 AND price = credit_used + cash_paid", name="ck_workstation_upgrade_payment"),
+    )
+
+    id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
+    inbound_message_id: Mapped[UUID] = mapped_column(ForeignKey("inbound_messages.id"), unique=True, nullable=False)
+    user_id: Mapped[UUID] = mapped_column(ForeignKey("users.id"), nullable=False, index=True)
+    group_chat_id: Mapped[UUID] = mapped_column(ForeignKey("group_chats.id"), nullable=False)
+    category_number: Mapped[int] = mapped_column(Integer, nullable=False)
+    from_level: Mapped[int] = mapped_column(Integer, nullable=False)
+    to_level: Mapped[int] = mapped_column(Integer, nullable=False)
+    price: Mapped[int] = mapped_column(Integer, nullable=False)
+    credit_used: Mapped[int] = mapped_column(Integer, nullable=False)
+    cash_paid: Mapped[int] = mapped_column(Integer, nullable=False)
+    result: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(BeijingDateTime, nullable=False)
+
+
+class WorkstationAccessoryRecord(Base):
+    __tablename__ = "workstation_accessories"
+    user_id: Mapped[UUID] = mapped_column(ForeignKey("users.id"), primary_key=True)
+    accessory_number: Mapped[int] = mapped_column(Integer, primary_key=True)
+    equipped: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+
+
+class WorkstationAccessoryPurchaseRecord(Base):
+    __tablename__ = "workstation_accessory_purchases"
+    __table_args__ = (CheckConstraint("price >= 0", name="ck_workstation_accessory_price"),)
+    id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
+    inbound_message_id: Mapped[UUID] = mapped_column(ForeignKey("inbound_messages.id"), nullable=False, unique=True)
+    user_id: Mapped[UUID] = mapped_column(ForeignKey("users.id"), nullable=False, index=True)
+    group_chat_id: Mapped[UUID] = mapped_column(ForeignKey("group_chats.id"), nullable=False)
+    accessory_number: Mapped[int] = mapped_column(Integer, nullable=False)
+    price: Mapped[int] = mapped_column(Integer, nullable=False)
+    result: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(BeijingDateTime, nullable=False)
+
+
+class WorkstationActionRecord(Base):
+    """Account-scoped receipts for game actions and grouped chat actions."""
+    __tablename__ = "workstation_actions"
+    user_id: Mapped[UUID] = mapped_column(ForeignKey("users.id"), primary_key=True)
+    request_id: Mapped[UUID] = mapped_column(Uuid, primary_key=True)
+    inbound_message_id: Mapped[UUID | None] = mapped_column(ForeignKey("inbound_messages.id"), unique=True)
+    fingerprint: Mapped[str] = mapped_column(String(64), nullable=False)
+    result: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(BeijingDateTime, nullable=False)
 
 
 class ItemRecord(Base):
@@ -4186,7 +4742,7 @@ class BirthdaySettingsRecord(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, default=1)
     enabled: Mapped[bool] = mapped_column(
-        Boolean, default=False, server_default=false(), nullable=False
+        Boolean, default=True, server_default=true(), nullable=False
     )
     greet_times: Mapped[list[str]] = mapped_column(
         JSON,
@@ -4291,6 +4847,213 @@ class DisciplineFineRecord(Base):
     created_at: Mapped[datetime] = mapped_column(BeijingDateTime, nullable=False)
     revoked_at: Mapped[datetime | None] = mapped_column(BeijingDateTime)
     revoked_by: Mapped[UUID | None] = mapped_column(Uuid, ForeignKey("users.id"))
+
+
+class MistrealmPlayerRecord(Base):
+    __tablename__ = "mistrealm_players"
+    id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
+    platform_uid: Mapped[str] = mapped_column(String(255), unique=True, nullable=False)
+    name: Mapped[str] = mapped_column(String(40), nullable=False)
+    avatar: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(BeijingDateTime, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(BeijingDateTime, nullable=False)
+    rate_limits: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
+    queue_ticket: Mapped[UUID | None] = mapped_column(Uuid)
+    queued_at: Mapped[datetime | None] = mapped_column(BeijingDateTime)
+    queue_expires_at: Mapped[datetime | None] = mapped_column(BeijingDateTime, index=True)
+    queue_rules_version: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default="1")
+    queue_snapshot: Mapped[dict | None] = mapped_column(JSON)
+    channel_muted_until: Mapped[datetime | None] = mapped_column(BeijingDateTime, index=True)
+    online_seen_at: Mapped[datetime | None] = mapped_column(BeijingDateTime, index=True)
+    queue_mode: Mapped[str] = mapped_column(String(12), nullable=False, default="casual", server_default="casual")
+    ranked_reward_season: Mapped[int | None] = mapped_column(Integer)
+    selected_v3_deck_id: Mapped[UUID | None] = mapped_column(Uuid)
+    preferences: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict, server_default="{}")
+
+
+class MistrealmDeckRecord(Base):
+    __tablename__ = "mistrealm_decks"
+    id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
+    player_id: Mapped[UUID] = mapped_column(ForeignKey("mistrealm_players.id"), nullable=False, index=True)
+    name: Mapped[str] = mapped_column(String(40), nullable=False)
+    faction: Mapped[str] = mapped_column(String(20), nullable=False)
+    leader: Mapped[str] = mapped_column(String(4), nullable=False)
+    rules_version: Mapped[int] = mapped_column(Integer, nullable=False, default=2, server_default="2")
+    counts: Mapped[dict] = mapped_column(JSON, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(BeijingDateTime, nullable=False)
+
+
+
+
+class MistrealmRoomRecord(Base):
+    __tablename__ = "mistrealm_rooms"
+    id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
+    host_id: Mapped[UUID] = mapped_column(ForeignKey("mistrealm_players.id"), nullable=False)
+    active_code: Mapped[str | None] = mapped_column(String(6), unique=True)
+    phase: Mapped[str] = mapped_column(String(20), nullable=False, index=True)
+    match_id: Mapped[UUID | None] = mapped_column(Uuid)
+    state: Mapped[dict] = mapped_column(JSON, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(BeijingDateTime, nullable=False)
+    deadline: Mapped[datetime | None] = mapped_column(BeijingDateTime, index=True)
+
+
+class MistrealmSeatRecord(Base):
+    __tablename__ = "mistrealm_seats"
+    room_id: Mapped[UUID] = mapped_column(ForeignKey("mistrealm_rooms.id"), primary_key=True)
+    seat_index: Mapped[int] = mapped_column(Integer, primary_key=True)
+    player_id: Mapped[UUID] = mapped_column(ForeignKey("mistrealm_players.id"), unique=True, nullable=False)
+
+
+class MistrealmSeasonRecord(Base):
+    __tablename__ = "mistrealm_seasons"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
+    starts_at: Mapped[datetime] = mapped_column(BeijingDateTime, nullable=False)
+    ends_at: Mapped[datetime] = mapped_column(BeijingDateTime, nullable=False, index=True)
+    finalized_at: Mapped[datetime | None] = mapped_column(BeijingDateTime)
+
+
+class MistrealmRatingRecord(Base):
+    __tablename__ = "mistrealm_ratings"
+    season_id: Mapped[int] = mapped_column(ForeignKey("mistrealm_seasons.id"), primary_key=True)
+    player_id: Mapped[UUID] = mapped_column(ForeignKey("mistrealm_players.id"), primary_key=True)
+    rating: Mapped[int] = mapped_column(Integer, nullable=False)
+    peak: Mapped[int] = mapped_column(Integer, nullable=False)
+    wins: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    losses: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    draws: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    played_at: Mapped[datetime | None] = mapped_column(BeijingDateTime)
+    reward_tier: Mapped[str | None] = mapped_column(String(16))
+    __table_args__ = (Index("ix_mistrealm_ratings_standing", "season_id", "rating", "wins"),)
+
+
+class MistrealmRankedMatchRecord(Base):
+    __tablename__ = "mistrealm_ranked_matches"
+    match_id: Mapped[UUID] = mapped_column(Uuid, primary_key=True)
+    room_id: Mapped[UUID] = mapped_column(ForeignKey("mistrealm_rooms.id"), unique=True, nullable=False)
+    season_id: Mapped[int] = mapped_column(ForeignKey("mistrealm_seasons.id"), nullable=False, index=True)
+    player_a: Mapped[UUID] = mapped_column(ForeignKey("mistrealm_players.id"), nullable=False)
+    player_b: Mapped[UUID | None] = mapped_column(ForeignKey("mistrealm_players.id"))
+    rating_a: Mapped[int] = mapped_column(Integer, nullable=False)
+    rating_b: Mapped[int] = mapped_column(Integer, nullable=False)
+    started_at: Mapped[datetime] = mapped_column(BeijingDateTime, nullable=False)
+    finished_at: Mapped[datetime | None] = mapped_column(BeijingDateTime, index=True)
+    result: Mapped[dict | None] = mapped_column(JSON)
+
+
+class MistrealmRequestRecord(Base):
+    __tablename__ = "mistrealm_requests"
+    player_id: Mapped[UUID] = mapped_column(ForeignKey("mistrealm_players.id"), primary_key=True)
+    request_id: Mapped[UUID] = mapped_column(Uuid, primary_key=True)
+    room_id: Mapped[UUID] = mapped_column(ForeignKey("mistrealm_rooms.id"), nullable=False)
+    digest: Mapped[str] = mapped_column(String(64), nullable=False)
+    result: Mapped[dict] = mapped_column(JSON, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(BeijingDateTime, nullable=False)
+
+
+class MistrealmExpeditionRecord(Base):
+    __tablename__ = "mistrealm_expeditions"
+    player_id: Mapped[UUID] = mapped_column(ForeignKey("mistrealm_players.id"), primary_key=True)
+    state: Mapped[dict] = mapped_column(JSON, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(BeijingDateTime, nullable=False)
+
+
+class MistrealmStoryProgressRecord(Base):
+    __tablename__ = "mistrealm_story_progress"
+    player_id: Mapped[UUID] = mapped_column(
+        ForeignKey("mistrealm_players.id"), primary_key=True
+    )
+    completed_chapters: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
+    updated_at: Mapped[datetime] = mapped_column(BeijingDateTime, nullable=False)
+
+
+class MistrealmChannelMessageRecord(Base):
+    __tablename__ = "mistrealm_channel_messages"
+    id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
+    player_id: Mapped[UUID] = mapped_column(
+        ForeignKey("mistrealm_players.id"), nullable=False, index=True
+    )
+    kind: Mapped[str] = mapped_column(String(20), nullable=False)
+    text: Mapped[str | None] = mapped_column(String(200))
+    room_id: Mapped[UUID | None] = mapped_column(ForeignKey("mistrealm_rooms.id"))
+    created_at: Mapped[datetime] = mapped_column(BeijingDateTime, nullable=False, index=True)
+    deleted_at: Mapped[datetime | None] = mapped_column(BeijingDateTime)
+
+
+class MistrealmFriendRecord(Base):
+    __tablename__ = "mistrealm_friends"
+    low_id: Mapped[UUID] = mapped_column(ForeignKey("mistrealm_players.id"), primary_key=True)
+    high_id: Mapped[UUID] = mapped_column(ForeignKey("mistrealm_players.id"), primary_key=True)
+    requester_id: Mapped[UUID] = mapped_column(ForeignKey("mistrealm_players.id"), nullable=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(BeijingDateTime, nullable=False)
+
+
+class MistrealmInviteRecord(Base):
+    __tablename__ = "mistrealm_invites"
+    id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
+    sender_id: Mapped[UUID] = mapped_column(ForeignKey("mistrealm_players.id"), nullable=False, index=True)
+    receiver_id: Mapped[UUID] = mapped_column(ForeignKey("mistrealm_players.id"), nullable=False, index=True)
+    status: Mapped[str] = mapped_column(String(16), nullable=False)
+    deck_snapshot: Mapped[dict] = mapped_column(JSON, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(BeijingDateTime, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(BeijingDateTime, nullable=False)
+    room_id: Mapped[UUID | None] = mapped_column(ForeignKey("mistrealm_rooms.id"))
+
+
+class MistrealmDirectMessageRecord(Base):
+    __tablename__ = "mistrealm_direct_messages"
+    __table_args__ = (
+        UniqueConstraint('sender_id','request_id',name='uq_mistrealm_dm_request'),
+        Index('ix_mistrealm_dm_pair','sender_id','receiver_id','id'),
+        Index('ix_mistrealm_dm_unread','receiver_id','read_at','id'),
+    )
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    sender_id: Mapped[UUID] = mapped_column(ForeignKey("mistrealm_players.id"), nullable=False)
+    receiver_id: Mapped[UUID] = mapped_column(ForeignKey("mistrealm_players.id"), nullable=False)
+    request_id: Mapped[UUID] = mapped_column(Uuid, nullable=False)
+    text: Mapped[str] = mapped_column(String(200), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(BeijingDateTime, nullable=False)
+    read_at: Mapped[datetime | None] = mapped_column(BeijingDateTime)
+
+
+class MistrealmSocialRevisionRecord(Base):
+    __tablename__ = 'mistrealm_social_revisions'
+    scope: Mapped[str] = mapped_column(String(64), primary_key=True)
+    version: Mapped[int] = mapped_column(BigInteger, nullable=False)
+
+
+class MistrealmBalanceMatchRecord(Base):
+    __tablename__ = 'mistrealm_balance_matches'
+    match_id: Mapped[UUID] = mapped_column(Uuid, primary_key=True)
+    room_id: Mapped[UUID] = mapped_column(Uuid, nullable=False)
+    finished_at: Mapped[datetime] = mapped_column(BeijingDateTime, nullable=False, index=True)
+    rules_revision: Mapped[str] = mapped_column(String(40), nullable=False)
+    mode: Mapped[str] = mapped_column(String(16), nullable=False)
+    population: Mapped[str] = mapped_column(String(16), nullable=False)
+    first_seat: Mapped[int | None] = mapped_column(Integer)
+    winner: Mapped[int | None] = mapped_column(Integer)
+    end_reason: Mapped[str] = mapped_column(String(16), nullable=False)
+    rounds: Mapped[int] = mapped_column(Integer, nullable=False)
+    participants: Mapped[list] = mapped_column(JSON, nullable=False)
+
+
+class MistrealmHistoryRecord(Base):
+    __tablename__ = 'mistrealm_history'
+    match_id: Mapped[UUID] = mapped_column(Uuid, primary_key=True)
+    player_id: Mapped[UUID] = mapped_column(ForeignKey('mistrealm_players.id'), primary_key=True)
+    finished_at: Mapped[datetime] = mapped_column(BeijingDateTime, nullable=False)
+    seat: Mapped[int] = mapped_column(Integer, nullable=False)
+    summary: Mapped[dict] = mapped_column(JSON, nullable=False)
+    actions: Mapped[list] = mapped_column(JSON, nullable=False)
+    __table_args__ = (Index('ix_mistrealm_history_player_time','player_id','finished_at'),)
+
+
+class StockExchangeRecord(Base):
+    __tablename__ = "stock_exchange"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    settings: Mapped[dict] = mapped_column(JSON, nullable=False)
+    state: Mapped[dict] = mapped_column(JSON, nullable=False)
 
 
 class RelationshipControlRecord(Base):

@@ -288,7 +288,7 @@ class OutboundClaimResponse(ApiModel):
     inbound_message_id: UUID | None
     group_chat_id: UUID | None
     text: str
-    content_type: Literal["text", "image", "novel", "group_invite", "history_card", "history_image"]
+    content_type: Literal["text", "image", "novel", "group_invite", "character", "history_card", "history_image", "workstation"]
     image_url: str | None
     image_alt: str | None
     lease_token: UUID
@@ -2005,9 +2005,6 @@ class EstrusSettingsResponse(ApiModel):
     combo_chop_enabled: bool = False
     g_spot_percent: int = Field(default=10, ge=0, le=100)
     g_spot_heat_bonus: int = Field(default=20, ge=0, le=1000)
-    heat_value_0: int = Field(default=0, ge=0, le=1000)
-    heat_value_1: int = Field(default=5, ge=0, le=1000)
-    heat_value_2: int = Field(default=10, ge=0, le=1000)
     chopper_coin_p0: int = Field(default=50, ge=0, le=100)
     chopper_coin_p1: int = Field(default=30, ge=0, le=100)
     chopper_coin_p2: int = Field(default=20, ge=0, le=100)

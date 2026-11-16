@@ -65,6 +65,7 @@
                   <p class="nav-group-label">游戏运营</p>
                   <button id="nav-events" class="nav-item" data-view="events" type="button">随机事件</button>
                   <button id="nav-hide-and-seek" class="nav-item" data-view="hide-and-seek" type="button">躲猫猫</button>
+<button id="nav-workstation" class="nav-item" data-view="workstation" type="button">工位管理</button>
 <button id="nav-birthday" class="nav-item" data-view="birthday" type="button">生日祝福</button>
                   <button id="nav-memory-assessment" class="nav-item" data-view="memory-assessment" type="button">记忆考核</button>
                   <button id="nav-undercover" class="nav-item" data-view="undercover" type="button">谁是卧底</button>
@@ -77,8 +78,7 @@
                   <button id="nav-company-lottery" class="nav-item" data-view="company-lottery" type="button">公司双色球</button>
                   <button id="nav-performances" class="nav-item" data-view="performances" type="button">公演预约</button>
                   <button id="nav-ai-assistant" class="nav-item" data-view="ai-assistant" type="button">AI 总监事</button>
-                  <button class="nav-item" data-view="relationships" type="button">亲密关系</button>
-                  <button id="nav-stocks" class="nav-item" data-view="stocks" type="button">摸鱼交易所</button>
+                  <button id="nav-mistrealm" class="nav-item" data-view="mistrealm" type="button">雾境频道</button>
                 </div>
                 <div class="nav-group">
                   <p class="nav-group-label">部门津贴</p>
@@ -103,8 +103,6 @@
               <div class="sidebar-footer"><b>北京时间</b><span>配置保存后实时生效</span></div>
             </aside>
             <div class="dashboard-views">
-              <section id="relationships-view" class="dashboard-view" hidden><div id="relationships-admin-host"></div></section>
-              <section id="stocks-view" class="dashboard-view" hidden><div id="stocks-admin-host"></div></section>
               <section id="overview-view" class="dashboard-view">
           <section class="status-grid" aria-label="系统状态">
             <article class="status-card">
@@ -185,6 +183,7 @@
           </section>
               </section>
 
+              <section id="mistrealm-view" class="dashboard-view panel" hidden><div class="panel-heading"><div><h2>雾境公共频道</h2><p class="muted">查看公开发言与约战；可删除消息或禁言玩家。</p></div><button id="refresh-mistrealm-channel" class="secondary" type="button">刷新频道</button></div><div id="mistrealm-channel-list" class="data-list" aria-live="polite"></div></section>
               <section id="texas-holdem-view" class="dashboard-view panel" hidden>
                 <p class="eyebrow">多人现金桌</p>
                 <div class="panel-heading"><div><h2>德州扑克</h2><p class="muted">系统只负责发牌与裁判，不参赌、不抽成；底牌不会出现在管理端。</p></div><button id="edit-texas-holdem-settings" class="primary" type="button">编辑德州规则</button></div>
@@ -259,6 +258,7 @@
                 <section class="management-pane" data-management-pane="rules" hidden><div class="panel-heading"><div><h2>随机事件规则</h2><p class="muted">每日按固定时刻生成计划，场景与事件模板仍会随机选择；同一时间仅会进行一场事件。</p></div><button id="edit-random-event-settings" class="primary" type="button">编辑规则</button></div><div id="random-event-settings-card" class="settings-card" aria-live="polite"></div></section>
               </section>
 
+<section id="workstation-view" class="dashboard-view panel" hidden><div id="workstation-admin-panel"></div></section>
 <section id="birthday-view" class="dashboard-view panel" hidden><div id="birthday-panel"></div></section>
               <section id="department-allowance-view" class="dashboard-view panel" hidden><div id="department-allowance-panel"></div></section>
               <section id="liar-dice-view" class="dashboard-view panel" hidden><div id="liar-dice-panel"></div><div class="panel-heading"><div><h3>当前对局</h3><p class="muted">按群展示公开状态、参与者、回合和叫骰信息。</p></div></div><div id="liar-dice-session-card" class="game-session-list" aria-live="polite"></div></section>
@@ -357,7 +357,9 @@
 
           <p id="result" class="result" role="status" aria-live="polite"></p>
         </section>
-      </main>
+      <section id="relationships-view" class="dashboard-view" hidden><div id="relationships-admin-host"></div></section>
+<section id="stocks-view" class="dashboard-view" hidden><div id="stocks-admin-host"></div></section>
+</main>
     </div>
     <div id="notification-region" class="notification-region" aria-live="polite" aria-atomic="true"></div>
     <div id="shop-item-modal" class="template-modal" role="dialog" aria-modal="true" aria-labelledby="shop-item-modal-title" hidden>
@@ -823,5 +825,6 @@
     <script src="/static/admin_urls.js"></script>
     <script src="/static/admin.js"></script>
     <script src="/static/honors.js"></script>
+    <script src="/static/workstation-admin.js"></script>
   </body>
 </html>

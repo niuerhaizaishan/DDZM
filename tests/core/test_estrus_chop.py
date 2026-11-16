@@ -109,7 +109,7 @@ def _joined_text(factory, snippet):
 
 def test_chop_by_name_with_probabilistic_gains():
     service, repository, factory = _service(
-        estrus_random=_SeqRandom([0.60, 0.60])  # 热值 5（1 档），币 1
+        estrus_random=_SeqRandom([0.60, 0.60])  # 热值 5，币 1
     )
     _join(service, "j0", "user-0", "甲", NOW)
     _join(service, "j1", "user-1", "乙", NOW)
@@ -323,7 +323,6 @@ def test_default_chop_settings_link_coins_and_leave_target_unlimited():
     assert settings.combo_chop_enabled is False
     assert settings.g_spot_percent == 10
     assert settings.g_spot_heat_bonus == 20
-    assert (settings.heat_value_0, settings.heat_value_1, settings.heat_value_2) == (0, 5, 10)
     assert settings.chopper_rank_quotas is None
     assert (settings.chopper_coin_p0, settings.chopper_coin_p1, settings.chopper_coin_p2) == (
         settings.coin_p0, settings.coin_p1, settings.coin_p2
@@ -604,7 +603,7 @@ def test_chop_with_zero_gains_reads_as_nothing():
 
 def test_chop_reply_reference_form_wins():
     service, repository, factory = _service(
-        estrus_random=_SeqRandom([0.90, 0.90])  # 热值 10（2 档），币 2
+        estrus_random=_SeqRandom([0.90, 0.90])  # 热值 10，币 2
     )
     _join(service, "j0", "user-0", "甲", NOW)
     _join(service, "j1", "user-1", "乙", NOW)
@@ -624,15 +623,15 @@ def test_chop_reply_reference_form_wins():
 
 
 def test_chop_climax_triggers_resets_and_counts():
-    # 阈值 50：热值恒为 10（2 档），连凿 5 次第 5 次触发
+    # 阈值校验下限 10：热值恒为 10，单次即触发
     service, repository, factory = _service(
-        estrus_random=_SeqRandom([0.90, 0.0] * 5)
+        estrus_random=_SeqRandom([0.90, 0.0])
     )
     _join(service, "j0", "user-0", "甲", NOW)
     _join(service, "j1", "user-1", "乙", NOW)
     _configure_estrus_settings(
         repository,
-        climax_threshold=50,
+        climax_threshold=10,
         heat_p0=50,
         heat_p1=30,
         heat_p2=20,
@@ -641,12 +640,8 @@ def test_chop_climax_triggers_resets_and_counts():
         coin_p2=20,
         chop_cooldown_seconds=0,
     )
-    for index in range(4):
-        _receive(
-            service, f"c{index}", "user-0", "/凿 乙",
-            NOW + timedelta(minutes=index),
-        )
-    final_index = 4
+    target_before = _balance(factory, "user-1")
+    final_index = 0
     _receive(
         service, f"c{final_index}", "user-0", "/凿 乙",
         NOW + timedelta(minutes=final_index),
@@ -658,6 +653,15 @@ def test_chop_climax_triggers_resets_and_counts():
     assert any("发情值爆表" in text for text in texts)
     # AI 未配置 → unknown 兜底文案库第一条
     assert any("被凿得浑身一激灵" in text for text in texts)
+    assert _balance(factory, "user-1") == target_before + 10
+    with factory() as session:
+        reward = session.scalar(
+            select(BalanceTransactionRecord).where(
+                BalanceTransactionRecord.source == "estrus_climax_reward"
+            )
+        )
+        assert reward is not None
+        assert reward.amount == 10
 
     info = repository.get_my_estrus(
         "user-1", PRIMARY_GROUP_CHAT_ID, NOW
@@ -784,7 +788,7 @@ def test_popularity_board_counts_today_only_and_keeps_heat():
     _join(service, "j1", "user-1", "乙", NOW)
     _join(service, "j2", "user-2", "丙", NOW)
 
-    # 昨天：乙被凿 2 次（发情值 4）
+    # 昨天：乙被凿 2 次（发情值 20）
     _receive(service, "c1", "user-0", "/凿 乙", NOW)
     _receive(service, "c2", "user-0", "/凿 乙", NOW + timedelta(minutes=1))
     # 今天：乙被凿 1 次、丙被凿 1 次
@@ -884,7 +888,7 @@ def test_chopper_rank_quota_blocks_and_counts():
     _receive(service, "c2", "user-0", "/凿 丙", NOW + timedelta(minutes=1))
 
     texts = _replies(factory)
-    assert any("你今天已经凿了 1 次，达到职级配额（1 次），可购买春药并 /使用 商品编号，增加当日一次机会。" in text for text in texts)
+    assert any("你今天已经凿了 1 次，达到职级配额（1 次），明天再来吧。" in text for text in texts)
     # 第 2 凿被拒：乙只被凿 1 次（被拒的不计入）
     info = repository.get_my_estrus("user-1", PRIMARY_GROUP_CHAT_ID, NOW)
     assert info["chopped_count"] == 1
@@ -1009,46 +1013,18 @@ def test_g_spot_hit_grants_bonus_heat():
     service, repository, factory = _service(estrus_random=random)
     _join(service, "j0", "user-0", "甲", NOW)
     _join(service, "j1", "user-1", "乙", NOW)
-    _configure_estrus_settings(repository, g_spot_percent=100, g_spot_heat_bonus=10)
+    _configure_estrus_settings(repository, g_spot_percent=100)
 
     _receive(service, "c1", "user-0", "/凿 乙", NOW)
 
     texts = _replies(factory)
     assert any("🎯 凿中G点 1 次！" in text for text in texts)
-    assert any("乙 发情值 +10（当前 10/100），获得 1 摸鱼币。" in text for text in texts)
+    assert any("乙 发情值 +20（当前 20/100），获得 1 摸鱼币。" in text for text in texts)
     assert _balance(factory, "user-1") == 1
     assert _balance(factory, "user-0") == -1
     with factory() as session:
         chop = session.scalar(select(EstrusChopRecord))
-        assert chop.heat_gain == 10
-
-
-def test_estrus_heat_values_are_configurable():
-    # 每击消耗 2 个 roll：heat_roll + 币 roll；G 点关闭保证走普通档位抽样
-    random = _SeqRandom([0.0, 0.0, 0.60, 0.0, 0.90, 0.0])
-    service, repository, factory = _service(estrus_random=random)
-    _join(service, "j0", "user-0", "甲", NOW)
-    _join(service, "j1", "user-1", "乙", NOW)
-    _configure_estrus_settings(
-        repository,
-        g_spot_percent=0,
-        heat_value_0=0,
-        heat_value_1=7,
-        heat_value_2=30,
-        coins_linked=False,
-        chopper_fixed_coins=0,
-    )
-
-    _receive(service, "c1", "user-0", "/凿 乙", NOW)
-    _receive(service, "c2", "user-0", "/凿 乙", NOW)
-    _receive(service, "c3", "user-0", "/凿 乙", NOW)
-
-    with factory() as session:
-        gains = [
-            record.heat_gain
-            for record in session.scalars(select(EstrusChopRecord)).all()
-        ]
-    assert gains == [0, 7, 30]
+        assert chop.heat_gain == 20
 
 
 def test_chop_special_targets_get_dedicated_replies():
@@ -1199,7 +1175,7 @@ def test_chopper_quota_counts_across_groups():
         service, "c3", "user-0", "/凿 乙", NOW + timedelta(minutes=1), chatroom_id="group-second"
     )
     assert _joined_text(
-        factory, "你今天已经凿了 2 次，达到职级配额（2 次），可购买春药并 /使用 商品编号，增加当日一次机会。"
+        factory, "你今天已经凿了 2 次，达到职级配额（2 次），明天再来吧。"
     )
     # /我的凿 的凿人统计也是跨群合并：今日 2 次 / 累计 2 次
     _receive(service, "q1", "user-0", "/我的凿", NOW)

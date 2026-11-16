@@ -14,6 +14,7 @@ from sqlalchemy import create_engine, event, exists, func, inspect, select, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import sessionmaker
 
+from dzmm_bot.core.bot_accounts import BOT_PLATFORM_IDS
 from dzmm_bot.core.schema import (
     AIActivityEventRecord,
     BEIJING,
@@ -140,6 +141,53 @@ def test_custom_command_repository_keeps_builtin_rows_and_supports_lifecycle(rep
     assert repository.is_command_enabled("/打卡")
     assert repository.delete_custom_command("/新公告")
     assert repository.get_enabled_custom_command("/新公告") is None
+
+
+def test_custom_command_repository_uses_one_simplified_command_identity(repository):
+    created = repository.create_custom_command(
+        "/导航", "入口", "text", "固定内容", None, True
+    )
+
+    assert created.command == "/导航"
+    assert repository.get_enabled_custom_command("/導航").reply_value == "固定内容"
+    with pytest.raises(ValueError, match="指令名称已被占用"):
+        repository.create_custom_command(
+            "/導航", "重复入口", "text", "另一条内容", None, True
+        )
+    repository.create_custom_command(
+        "/入口", "另一个入口", "text", "内容", None, True
+    )
+    with pytest.raises(ValueError, match="指令名称已被占用"):
+        repository.update_custom_command(
+            "/入口", "/導航", "重复入口", "text", "另一条内容", None, True
+        )
+    with pytest.raises(ValueError, match="指令名称已被占用"):
+        repository.create_custom_command(
+            "/幫助", "覆盖内置指令", "text", "内容", None, True
+        )
+
+
+def test_custom_command_repository_keeps_legacy_traditional_rows_accessible(repository):
+    from dzmm_bot.core.schema import CommandDefinitionRecord
+
+    with repository._session() as session:
+        session.add(CommandDefinitionRecord(
+            command="/導航", syntax="/導航", description="旧入口", enabled=True,
+            is_custom=True, reply_type="text", reply_value="旧内容",
+        ))
+        session.flush()
+
+    assert repository.get_enabled_custom_command("/导航").reply_value == "旧内容"
+    with pytest.raises(ValueError, match="指令名称已被占用"):
+        repository.create_custom_command(
+            "/导航", "重复入口", "text", "另一条内容", None, True
+        )
+    updated = repository.update_custom_command(
+        "/导航", "/新导航", "新入口", "text", "新内容", None, True
+    )
+    assert updated.command == "/新导航"
+    assert repository.get_enabled_custom_command("/新導航").reply_value == "新内容"
+    assert repository.delete_custom_command("/新導航")
 
 
 @pytest.mark.parametrize(
@@ -2089,10 +2137,11 @@ def test_postgres_inbound_conflict_predicate_is_literal(
     from types import SimpleNamespace
 
     from sqlalchemy.dialects import postgresql
+    from sqlalchemy.orm import Session
 
     from dzmm_bot.core.repository import CoreRepository
 
-    class CompilingSession:
+    class CompilingSession(Session):
         compiled_statement = ""
 
         def get_bind(self):
@@ -3011,7 +3060,10 @@ def test_number_bomb_points_tournament_settlement_persists_round_and_total_point
     assert result.status == "settled"
     assert "本轮积分" in result.public_message
     assert repository.number_bomb_game_summary().state == "waiting_continue"
+    from dzmm_bot.core.schema import DepartmentGamePlayRecord
+
     with repository._session() as session:
+        counts = sorted(session.scalars(select(DepartmentGamePlayRecord.count)))
         rows = list(
             session.execute(
                 select(
@@ -3032,6 +3084,7 @@ def test_number_bomb_points_tournament_settlement_persists_round_and_total_point
                 .order_by(NumberBombMemberRecord.roster_order)
             )
         )
+    assert counts == [1] * 8
     assert rows == [
         (platform_ids[0], -3, 7, -3, "reported"),
         (platform_ids[1], 0, 6, 0, "reported"),
@@ -3547,7 +3600,10 @@ def test_number_bomb_valid_settlement_persists_exact_results_and_activity_facts(
         ), 8),
     )
     assert repository.number_bomb_game_summary().state == "waiting_continue"
+    from dzmm_bot.core.schema import DepartmentGamePlayRecord
+
     with repository._session() as session:
+        counts = sorted(session.scalars(select(DepartmentGamePlayRecord.count)))
         round_record = session.scalar(select(NumberBombRoundRecord))
         rows = list(session.execute(
             select(NumberBombRoundPlayerRecord, UserRecord)
@@ -3559,6 +3615,7 @@ def test_number_bomb_valid_settlement_persists_exact_results_and_activity_facts(
                 AIActivityEventRecord.activity_type == "number_bomb"
             ).order_by(AIActivityEventRecord.event_key)
         ))
+    assert counts == [1, 1, 1]
     assert (
         round_record.total,
         round_record.multiplier_tenths,
@@ -7873,6 +7930,10 @@ def test_never_have_i_ever_statement_responses_and_settlement(repository):
         (3, 5),
     ]
     assert settled.current_speaker_number == 2
+    from dzmm_bot.core.schema import DepartmentGamePlayRecord
+
+    with repository._session() as session:
+        assert sorted(session.scalars(select(DepartmentGamePlayRecord.count))) == [1, 1, 1]
 
 
 def test_never_have_i_ever_rejects_invalid_or_duplicate_responses(repository):
@@ -10754,6 +10815,70 @@ def test_activity_counts_joined_non_command_text_without_whitespace(repository, 
     repository.record_activity("u1", now, "甲乙丙丁戊己庚")
 
     assert repository.personal_activity("u1", now).level == 1
+
+
+def test_bot_account_does_not_accrue_daily_activity_or_checkin_rewards(
+    repository, session_factory, now
+):
+    from dzmm_bot.core.schema import DailyActivityRecord, DailyCheckinRecord
+
+    platform_id = next(iter(BOT_PLATFORM_IDS))
+    user, _ = repository.create_user(platform_id, "统计机器人", now, 0)
+
+    repository.record_activity(platform_id, now, "一二三四五六七八九十")
+
+    assert repository.personal_activity(platform_id, now).level == 0
+    assert repository.check_in(user, now, 10) is False
+    assert repository.find_user(platform_id).balance == 0
+    with session_factory() as session:
+        assert session.scalar(
+            select(func.count()).select_from(DailyActivityRecord)
+        ) == 0
+        assert session.scalar(
+            select(func.count()).select_from(DailyCheckinRecord)
+        ) == 0
+
+    tasks = repository.club_tasks(platform_id, now)
+    assert not any(task["eligible"] for task in tasks)
+    with pytest.raises(ValueError, match="需要先入职"):
+        repository.claim_club_task(platform_id, "employment", now)
+
+
+def test_bot_account_is_excluded_from_daily_rankings_and_headcounts(
+    repository, session_factory, now
+):
+    from dzmm_bot.core.schema import EstrusChopRecord
+
+    platform_id = next(iter(BOT_PLATFORM_IDS))
+    bot, _ = repository.create_user(platform_id, "统计机器人", now, 0)
+    human, _ = repository.create_user("human", "真人员工", now, 0)
+    repository.record_balance_change(bot.id, 20, "test", now)
+    repository.record_balance_change(human.id, 10, "test", now)
+    with session_factory.begin() as session:
+        session.add_all(
+            EstrusChopRecord(
+                group_chat_id=PRIMARY_GROUP_CHAT_ID,
+                chopper_user_id=user.id,
+                target_user_id=user.id,
+                heat_gain=5,
+                coins=0,
+                climax_triggered=False,
+                created_at=now,
+            )
+            for user in (bot, human)
+        )
+    with session_factory() as session:
+        income = repository._income_rankings(session, now)
+
+    assert income == [("真人员工", 10)]
+    assert repository.estrus_popularity_rankings(PRIMARY_GROUP_CHAT_ID, now) == [
+        {
+            "display_name": "真人员工",
+            "today_chopped": 1,
+            "total_chopped": 1,
+        }
+    ]
+    assert repository.get_user_department_headcount("human").total_count == 1
 
 
 def test_user_page_returns_newest_records_and_total(repository, now):
