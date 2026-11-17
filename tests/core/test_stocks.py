@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta
+from decimal import Decimal
 from uuid import uuid4
 
 import pytest
@@ -22,6 +23,8 @@ def pilot():
         session.add(UserRecord(id=uid, platform_id="player", display_name="小明", employee_number=1, balance=500, joined_at=now))
     repo = CoreRepository(factory)
     config = StockSettings(enabled=True, symbols=["sh600519"], group_ids=[gid], employee_ids=[uid]).model_dump(mode="json")
+    with factory.begin() as session:
+        session.add(StockExchangeRecord(id=1, settings=config, state={"pool": 0, "orders": {}, "positions": {}, "reports": {}}))
     repo.set_stock_settings(config)
     repo.fund_stock_pool(2000, "initial", now)
     return repo, factory, now, uid, gid
@@ -43,12 +46,12 @@ def test_wallet_t1_sale_and_replay(pilot):
     assert "下个交易日" in repo.stock_request("player", ["卖出", position], now, quote(now), direct=True)
     tomorrow = now + timedelta(days=1)
     result = repo.stock_request("player", ["卖出", position], tomorrow, quote(tomorrow,"22"), direct=True, message_id="sale-1")
-    assert "到账 39" in result
+    assert "到账 42" in result
     assert repo.stock_request("player", ["卖出", position], tomorrow, {}, direct=True, message_id="sale-1") == result
     with factory() as session:
-        assert session.get(UserRecord,uid).balance == 499
+        assert session.get(UserRecord,uid).balance == 502
         assert len(list(session.scalars(select(BalanceTransactionRecord)))) == 2
-    assert repo.get_stock_settings()["pool_balance"] == 2001
+    assert repo.get_stock_settings()["pool_balance"] == 1998
 
 
 def test_buy_replay_and_removed_commands(pilot):
@@ -99,15 +102,18 @@ def test_group_buy_confirm_and_sell(pilot):
     reply = repo.stock_request("player", ["买入", "600519", "40"], now, quote(now), group_id=gid, message_id="group-buy")
     assert "花费 40" in reply
     position = next(iter(repo_state(factory)["positions"]))
-    assert position in repo.stock_request("player", ["持仓"], now, quote(now), group_id=gid)
+    holdings = repo.stock_request("player", ["持仓"], now, quote(now), group_id=gid)
+    assert position not in holdings
+    assert "持仓编号" not in holdings
     tomorrow = now + timedelta(days=1)
-    assert "到账 39" in repo.stock_request("player", ["卖出", "H" + position], tomorrow, quote(tomorrow, "22"), group_id=gid)
+    assert "到账 42" in repo.stock_request("player", ["卖出", "H" + position], tomorrow, quote(tomorrow, "22"), group_id=gid)
 
 
 def test_sale_fee_rounding():
     from dzmm_bot.core.stocks import sale_settlement
-    assert sale_settlement({"amount":50,"price":"20"},"22") == (55,6,49)
-    assert sale_settlement({"amount":50,"price":"20"},"20") == (50,5,45)
+    assert sale_settlement({"amount":50,"price":"20"},"22") == (55,2,53)
+    assert sale_settlement({"amount":50,"price":"20"},"20") == (50,2,48)
+    assert sale_settlement({"amount":50,"price":"20"},"22",sell_fee_percent=10) == (55,6,49)
 
 
 def test_stock_help(pilot):
@@ -123,7 +129,7 @@ def test_stock_help(pilot):
     assert "【📈 摸鱼交易所】\n" in result
     assert "/股市 流水" not in result
     assert "/股市 确认" not in result
-    assert "10% 手续费" in result
+    assert "3% 手续费" in result
 
 
 def test_quote_list_format_and_mask():
@@ -192,13 +198,13 @@ def test_partial_sale_and_holding_cap(pilot):
     buy(repo,now)
     tomorrow=now+timedelta(days=1)
     result=repo.stock_request("player",["卖出","001","20"],tomorrow,quote(tomorrow),direct=True,message_id="partial")
-    assert "到账 18" in result
+    assert "到账 19" in result
     assert result == repo.stock_request("player",["卖出","001","20"],tomorrow,{},direct=True,message_id="partial")
     holdings=repo.stock_request("player",["持仓"],tomorrow,quote(tomorrow),direct=True)
     assert "本金 20" in holdings
     assert "持股 1.0000" in holdings
     assert "花费 181" in repo.stock_request("player",["买入","001","181"],tomorrow,quote(tomorrow),direct=True)
-    assert "到账 18" in repo.stock_request("player",["卖出","001","全部"],tomorrow,quote(tomorrow),direct=True)
+    assert "到账 19" in repo.stock_request("player",["卖出","001","全部"],tomorrow,quote(tomorrow),direct=True)
 
 
 def test_holdings_preserve_fractional_profit(pilot):
@@ -216,7 +222,7 @@ def test_holdings_preserve_fractional_profit(pilot):
 def test_compact_market_display(pilot):
     repo, factory, now, uid, gid = pilot
     result = repo.stock_request("player", [], now, quote(now), direct=True)
-    assert result == "📈 摸鱼交易所（2026-11-11T10:00:00）\n⚪测*票（001） · ¥20 · +0.00% ➖\n第1/1页 · 本页1支 · 共1支 · 首页：/股市 1"
+    assert result == "📈 第1/1页 · 查询11-11 10:00:00 · 摸鱼交易所\n行情更新：2026-11-11T10:00:00\n大盘 · 沪深300：行情待补齐\n--板块：未分类--\n⚪测*票（001） · ¥20 · +0.00% ➖\n第1/1页 · 本页1支 · 共1支 · 首页：/股市 1"
 
 
 def test_scheduled_report_without_trades_and_no_duplicates(pilot, monkeypatch):
@@ -271,7 +277,7 @@ def test_group_members_trade_without_employee_whitelist(pilot):
     result = repo.stock_request("player", ["买入", "001", "20"], now, quote(now), group_id=gid)
     assert "花费 20" in result
     tomorrow = now + timedelta(days=1)
-    assert "到账 18" in repo.stock_request("player", ["卖出", "001", "全部"], tomorrow, quote(tomorrow), group_id=gid)
+    assert "到账 19" in repo.stock_request("player", ["卖出", "001", "全部"], tomorrow, quote(tomorrow), group_id=gid)
     assert "尚未开放" in repo.stock_request("player", ["买入", "001", "20"], now, quote(now), group_id=uuid4())
 
 
@@ -302,23 +308,74 @@ def test_rules_removed_and_holdings_wording(pilot):
     assert "估值" not in result
 
 
-def test_four_pages_and_personal_cursor(pilot):
+def test_ten_stock_pages_are_complete_two_messages_and_personal(pilot):
+    import re
     from dzmm_bot.core.stocks import DEFAULT_SYMBOLS
+    from dzmm_bot.core.schema import OutboundRecord
+    from dzmm_bot.runtime.outbound import group_message_chunks
     repo, factory, now, uid, gid = pilot
     settings = repo.get_stock_settings(); settings.pop("pool_balance")
     settings["symbols"] = DEFAULT_SYMBOLS
     repo.set_stock_settings(settings)
     quotes = {symbol: dict(quote(now)["sh600519"]) for symbol in DEFAULT_SYMBOLS}
     first = repo.stock_request("player", [], now, quotes, direct=True)
-    assert first.count("\n") == 10
-    assert "第1/4页 · 本页9支 · 共36支" in first
+    assert "大盘 · 沪深300：行情待补齐" in first
+    assert "第1/4页 · 本页10支 · 共40支" in first
+    assert first.splitlines()[3] == '--板块：医药生物--'
+    assert first.startswith('📈 第1/4页 · 查询11-11 10:00:00 · 摸鱼交易所\n行情更新：')
+    refreshed = repo.stock_request("player", [], now + timedelta(seconds=1), quotes, direct=True)
+    assert refreshed.startswith('📈 第1/4页 · 查询11-11 10:00:01')
+    assert refreshed.splitlines()[1:] == first.splitlines()[1:]
+    assert first.count('--板块：医药生物--') == 1
+    assert '--板块：金融（银行 / 证券）--' in first
+    assert " · 板块：" not in first
+    pages = int(re.search(r'第1/(\d+)页', first).group(1))
     second = repo.stock_request("player", ["下一页"], now, quotes, direct=True)
-    assert "第2/4页" in second and "（010）" in second
-    assert "第1/4页" in repo.stock_request("someone", [], now, quotes, direct=True)
-    assert "第1/4页" in repo.stock_request("player", ["上一页"], now, quotes, direct=True)
-    assert "第4/4页" in repo.stock_request("player", ["4"], now, quotes, direct=True)
+    assert f"第2/{pages}页" in second
+    assert "本页10支" in second
+    assert f"第1/{pages}页" in repo.stock_request("someone", [], now, quotes, direct=True)
+    assert f"第1/{pages}页" in repo.stock_request("player", [], now, quotes, group_id=gid)
+    assert f"第1/{pages}页" in repo.stock_request("player", ["上一页"], now, quotes, direct=True)
+    found, messages = [], []
+    production_repo = CoreRepository(factory)
+    for page in range(1, pages + 1):
+        message = repo.stock_request("player", [str(page)], now, quotes, direct=True)
+        assert "本页10支" in message
+        production_repo.enqueue_system_outbound(message, group_chat_id=gid, destination_chatroom_id="group-1")
+        chunks = group_message_chunks(message)
+        assert len(chunks) == 2
+        assert '\n'.join(chunks) == message
+        assert all(group_message_chunks(chunk) == [chunk] for chunk in chunks)
+        messages.extend(chunks)
+        assert message.splitlines()[3].startswith('--板块：')
+        found.extend(re.findall(r'（(\d{3})）', message))
+    codes = repo_state(factory)['stock_codes']
+    assert found == [codes[s] for s in DEFAULT_SYMBOLS]
+    with factory() as session:
+        assert [row.text for row in session.scalars(select(OutboundRecord).order_by(OutboundRecord.created_at))] == messages
     assert "最后一页" in repo.stock_request("player", ["下一页"], now, quotes, direct=True)
-    assert "共 4 页" in repo.stock_request("player", ["0"], now, quotes, direct=True)
+    assert f"共 {pages} 页" in repo.stock_request("player", ["0"], now, quotes, direct=True)
+
+
+@pytest.mark.parametrize('missing', [False, True])
+@pytest.mark.parametrize('total', [1, 10, 11, 40])
+def test_stock_pagination_keeps_ten_stocks_with_long_or_missing_quotes(missing, total):
+    import re
+    from dzmm_bot.core.stocks import DEFAULT_SYMBOLS, stock_quote_pages
+    now = datetime(2026, 11, 17, 10, 0, tzinfo=BEIJING)
+    symbols = DEFAULT_SYMBOLS[:total]
+    codes = {s: f'{i:03d}' for i, s in enumerate(symbols, 1)}
+    quotes = {} if missing else {s:dict(quote(now, '9' * 150)['sh600519']) for s in symbols}
+    messages = stock_quote_pages(symbols, codes, quotes, 2, ['行情', '大盘'], '11-17 10:00:00')
+    assert len(messages) == (total + 9) // 10
+    for page, message in enumerate(messages):
+        count = min(10, total - page * 10)
+        assert len(re.findall(r'（(\d{3})）', message)) == count
+        assert f'本页{count}支 · 共{total}支' in message
+    found = [code for message in messages for code in re.findall(r'（(\d{3})）', message)]
+    assert found == list(codes.values())
+    if missing:
+        assert sum(message.count('行情待补齐') for message in messages) == total
 
 
 def test_admin_snapshot_and_paused_stock(pilot, monkeypatch):
@@ -348,3 +405,312 @@ def test_admin_report_send_deduplicates(pilot, monkeypatch):
     assert first == repo.stock_admin_send_report(payload, close)
     with pytest.raises(ValueError, match="队列"):
         repo.stock_admin_send_report({**payload, "key": "again"}, close)
+
+
+def set_multiplier(repo, multiplier):
+    config = repo.get_stock_settings()
+    config.pop("pool_balance")
+    config["volatility_multiplier"] = multiplier
+    return repo.set_stock_settings(config)
+
+
+@pytest.mark.parametrize("invalid", [True, "2", -0.1, 10.01, float("inf"), float("nan"), None])
+def test_volatility_multiplier_validation(invalid):
+    with pytest.raises(ValueError):
+        StockSettings(volatility_multiplier=invalid)
+
+
+def test_old_settings_default_to_original_volatility(pilot):
+    repo, factory, now, uid, gid = pilot
+    with factory.begin() as session:
+        row = session.get(StockExchangeRecord, 1)
+        row.settings = {key: value for key, value in row.settings.items() if key != "volatility_multiplier"}
+    assert repo.get_stock_settings()["volatility_multiplier"] == 1
+    assert set_multiplier(repo, 0)["volatility_multiplier"] == 0
+    assert set_multiplier(repo, 10)["volatility_multiplier"] == 10
+
+
+@pytest.mark.parametrize("price,multiplier,value", [
+    ("22", 1, "44"), ("22", 2, "48"), ("18", 2, "32"),
+    ("22", 0, "40"), ("18", 0.5, "38"), ("17", 10, "0"),
+])
+def test_multiplier_applies_only_to_profit(price, multiplier, value):
+    from dzmm_bot.core.stocks import position_value, sale_settlement
+    position = {"purchase_mode": "amount", "amount": 40, "price": "20", "shares": "2"}
+    assert position_value(position, price, multiplier) == Decimal(value)
+    gross, fee, paid = sale_settlement(position, price, multiplier)
+    assert gross == int(value)
+    assert paid == gross * 97 // 100
+    assert fee + paid == gross
+
+
+def test_multiplier_display_uses_raw_prices_and_adjusted_returns(pilot, monkeypatch):
+    repo, factory, now, uid, gid = pilot
+    buy(repo, now)
+    set_multiplier(repo, 2)
+    quotes = quote(now, "21")
+    quotes["sh600519"]["change"] = "5"
+    quotes["sh000300"] = {**quotes["sh600519"], "name": "沪深300", "price": "4123.456", "change": "-1.25"}
+    overview = repo.stock_request("player", [], now, quotes, direct=True)
+    assert "大盘 · 沪深300：4123.46 点 · -1.25%" in overview
+    market = repo.stock_request("player", ["行情", "001"], now, quotes, direct=True)
+    assert "¥21 · +10.00%" in market
+    holdings = repo.stock_request("player", ["持仓"], now, quotes, direct=True)
+    assert "总持仓: 44.00" in holdings
+    assert "持仓盈亏: +4.00摸鱼币（+10.00%）" in holdings
+    monkeypatch.setattr("dzmm_bot.core.stocks.TencentStockFeed.quotes", lambda self, symbols, timestamp: quotes)
+    dashboard = repo.stock_admin_snapshot(now)
+    assert Decimal(dashboard["summary"]["value"]) == 44
+    assert Decimal(dashboard["holdings"][0]["profit"]) == 4
+    assert dashboard["stocks"][0]["price"] == "21"
+    assert Decimal(dashboard["stocks"][0]["change"]) == 10
+    assert dashboard["stocks"][0]["raw_change"] == "5"
+
+
+@pytest.mark.parametrize("price,gross,paid", [("22", 48, 46), ("18", 32, 31)])
+def test_multiplier_sell_wallet_pool_and_replay(pilot, price, gross, paid):
+    repo, factory, now, uid, gid = pilot
+    buy(repo, now)
+    set_multiplier(repo, 2)
+    position = next(iter(repo_state(factory)["positions"]))
+    tomorrow = now + timedelta(days=1)
+    result = repo.stock_request("player", ["卖出", position], tomorrow, quote(tomorrow, price), direct=True, message_id="amplified")
+    assert f"卖出 {gross} 币" in result
+    assert f"到账 {paid} 币" in result
+    set_multiplier(repo, 0)
+    assert repo.stock_request("player", ["卖出", position], tomorrow, {}, direct=True, message_id="amplified") == result
+    state = repo_state(factory)
+    assert state["orders"]["sell:player:amplified"]["volatility_multiplier"] == 2
+    assert state["pool"] == 2040 - paid
+    with factory() as session:
+        assert session.get(UserRecord, uid).balance == 460 + paid
+        assert len(list(session.scalars(select(BalanceTransactionRecord)))) == 2
+
+
+@pytest.mark.parametrize("multiplier,price", [(2, "22"), (2, "18"), (3, "21"), (0.5, "21.5"), (0, "22")])
+def test_partial_sale_does_not_amplify_rounded_principal(pilot, multiplier, price):
+    from dzmm_bot.core.stocks import position_value
+    repo, factory, now, uid, gid = pilot
+    buy(repo, now)
+    set_multiplier(repo, multiplier)
+    tomorrow = now + timedelta(days=1)
+    position = next(iter(repo_state(factory)["positions"].values()))
+    initial_value = position_value(position, price, multiplier)
+    result = repo.stock_request("player", ["卖出", "001", "7"], tomorrow, quote(tomorrow, price), direct=True, message_id="partial-multiplier")
+    assert "卖出 7 币" in result
+    assert repo.stock_request("player", ["卖出", "001", "7"], tomorrow, {}, direct=True, message_id="partial-multiplier") == result
+    remainder = next(iter(repo_state(factory)["positions"].values()))
+    assert abs(position_value(remainder, price, multiplier) - (initial_value - 7)) < Decimal("1e-20")
+    result = repo.stock_request("player", ["卖出", "001", "全部"], tomorrow, quote(tomorrow, price), direct=True, message_id="remainder")
+    assert f"卖出 {int(initial_value - 7)} 币" in result
+    state = repo_state(factory)
+    assert all(p.get("sold") for p in state["positions"].values())
+    sales = [o for o in state["orders"].values() if o["action"] == "卖出"]
+    assert sum(o["amount"] for o in sales) == 40
+
+
+def test_total_loss_can_be_closed_without_negative_settlement(pilot):
+    repo, factory, now, uid, gid = pilot
+    buy(repo, now)
+    set_multiplier(repo, 10)
+    tomorrow = now + timedelta(days=1)
+    result = repo.stock_request("player", ["卖出", "001", "全部"], tomorrow, quote(tomorrow, "17"), direct=True, message_id="total-loss")
+    assert "卖出 0 币" in result
+    assert "手续费 0 币，到账 0 币" in result
+    assert all(p.get("sold") for p in repo_state(factory)["positions"].values())
+    with factory() as session:
+        assert session.get(UserRecord, uid).balance == 460
+    assert repo.get_stock_settings()["pool_balance"] == 2040
+
+
+def test_multiplier_report_uses_snapshot_and_keeps_benchmark_raw(pilot, monkeypatch):
+    repo, factory, now, uid, gid = pilot
+    buy(repo, now)
+    set_multiplier(repo, 2)
+    close = now.replace(hour=15, minute=15)
+    quotes = quote(close, "22")
+    quotes["sh600519"]["change"] = "10"
+    quotes["sh000300"] = {**quotes["sh600519"], "change": "1.5"}
+    monkeypatch.setattr("dzmm_bot.core.stocks.TencentStockFeed.quotes", lambda self, symbols, timestamp: quotes)
+    repo.run_stock_jobs(close)
+    personal = repo.stock_request("player", ["战报"], close, {}, direct=True)
+    public = repo.stock_request("player", ["战报"], close, {}, group_id=gid)
+    assert "今日盈亏 +8" in personal
+    assert "沪深300（大盘参考）· 1.5%" in public
+    report = repo_state(factory)["reports"][now.date().isoformat()]
+    assert report["volatility_multiplier"] == 2
+    set_multiplier(repo, 0)
+    repo.run_stock_jobs(close)
+    assert repo.stock_request("player", ["战报"], close, {}, direct=True) == personal
+    assert repo.stock_request("player", ["战报"], close, {}, group_id=gid) == public
+
+
+def test_partial_sale_revalues_exact_remainder_after_price_and_multiplier_change(pilot):
+    from dzmm_bot.core.stocks import position_value_fraction
+    from fractions import Fraction
+    repo, factory, now, uid, gid = pilot
+    buy(repo, now)
+    set_multiplier(repo, 2)
+    tomorrow = now + timedelta(days=1)
+    repo.stock_request("player", ["卖出", "001", "7"], tomorrow, quote(tomorrow, "22"), direct=True)
+    remainder = next(iter(repo_state(factory)["positions"].values()))
+    # 7/48 of the amplified holding was sold; 41/48 remains.
+    assert position_value_fraction(remainder, "24", 3) == Fraction(64 * 41, 48)
+    set_multiplier(repo, 3)
+    result = repo.stock_request("player", ["卖出", "001", "全部"], tomorrow, quote(tomorrow, "24"), direct=True)
+    assert "卖出 54 币" in result
+
+
+def test_amount_sale_across_positions_uses_each_purchase_price(pilot):
+    repo, factory, now, uid, gid = pilot
+    buy(repo, now)
+    repo.stock_request("player", ["买入", "001", "40"], now, quote(now, "25"), direct=True, message_id="second-buy")
+    set_multiplier(repo, 2)
+    tomorrow = now + timedelta(days=1)
+    # At 22, first lot is worth 48 and the second lot is worth 30.4.
+    result = repo.stock_request("player", ["卖出", "001", "全部"], tomorrow, quote(tomorrow, "22"), direct=True)
+    assert "卖出 78 币" in result
+    assert "到账 75 币" in result
+    state = repo_state(factory)
+    assert all(p.get("sold") for p in state["positions"].values())
+    assert state["pool"] == 2005
+
+
+def test_amplified_sale_keeps_holdings_if_pool_is_insufficient(pilot):
+    repo, factory, now, uid, gid = pilot
+    buy(repo, now)
+    set_multiplier(repo, 2)
+    with factory.begin() as session:
+        row = session.get(StockExchangeRecord, 1)
+        row.state = {**row.state, "pool": 40}
+    before = repo_state(factory)
+    tomorrow = now + timedelta(days=1)
+    result = repo.stock_request("player", ["卖出", "001", "全部"], tomorrow, quote(tomorrow, "22"), direct=True)
+    assert "结算资金暂不足" in result
+    assert repo_state(factory) == before
+    with factory() as session:
+        assert session.get(UserRecord, uid).balance == 460
+
+
+def test_legacy_partial_holding_recovers_unrounded_cost_basis():
+    from dzmm_bot.core.stocks import position_value_fraction
+    from fractions import Fraction
+    old_partial = {"amount": 34, "price": "20", "remaining_shares": "1.65", "yuan_per_coin": 1}
+    # The original 33-coin cost was rounded to 34 in legacy accounting.
+    assert position_value_fraction(old_partial, "22", 2) == Fraction("39.6")
+
+
+def test_zero_multiplier_displays_zero_profit_after_partial_sale(pilot, monkeypatch):
+    repo, factory, now, uid, gid = pilot
+    buy(repo, now)
+    set_multiplier(repo, 2)
+    tomorrow = now + timedelta(days=1)
+    repo.stock_request("player", ["卖出", "001", "7"], tomorrow, quote(tomorrow, "22"), direct=True)
+    set_multiplier(repo, 0)
+    result = repo.stock_request("player", ["持仓"], tomorrow, quote(tomorrow, "22"), direct=True)
+    assert "持仓盈亏: +0.00摸鱼币（+0.00%）" in result
+    assert "本金 34.17 · 现值 34.17（+0.00%）" in result
+    monkeypatch.setattr("dzmm_bot.core.stocks.TencentStockFeed.quotes", lambda self, symbols, timestamp: quote(tomorrow, "22"))
+    holding = repo.stock_admin_snapshot(tomorrow)["holdings"][0]
+    assert Decimal(holding["profit"]) == 0
+    assert holding["cost_basis"] == holding["value"]
+
+
+def set_sell_fee(repo, rate):
+    config = repo.get_stock_settings()
+    config.pop("pool_balance")
+    config["sell_fee_percent"] = rate
+    return repo.set_stock_settings(config)
+
+
+@pytest.mark.parametrize("invalid", [True, "3", -0.01, 100.01, float("inf"), float("nan"), None])
+def test_sell_fee_validation(invalid):
+    with pytest.raises(ValueError):
+        StockSettings(sell_fee_percent=invalid)
+
+
+def test_missing_sell_fee_defaults_to_three_percent(pilot):
+    repo, factory, now, uid, gid = pilot
+    with factory.begin() as session:
+        row = session.get(StockExchangeRecord, 1)
+        row.settings = {k: v for k, v in row.settings.items() if k != "sell_fee_percent"}
+    assert repo.get_stock_settings()["sell_fee_percent"] == 3
+    for rate in (0, 0.5, 100):
+        assert set_sell_fee(repo, rate)["sell_fee_percent"] == rate
+
+
+@pytest.mark.parametrize("gross,rate,fee,paid", [
+    (55, 3, 2, 53), (55, 7.5, 5, 50), (250, 1.2, 3, 247),
+    (1000, 0.1, 1, 999), (55, 0, 0, 55), (55, 100, 55, 0), (0, 3, 0, 0),
+])
+def test_configured_fee_rounds_net_once(gross, rate, fee, paid):
+    from dzmm_bot.core.stocks import settle_gross
+    assert settle_gross(gross, rate) == (gross, fee, paid)
+
+
+@pytest.mark.parametrize("use_position_id", [False, True])
+def test_new_fee_applies_to_existing_holding_and_replay_preserves_trade(pilot, use_position_id):
+    repo, factory, now, uid, gid = pilot
+    buy(repo, now)
+    set_multiplier(repo, 2)
+    set_sell_fee(repo, 7.5)
+    position = next(iter(repo_state(factory)["positions"]))
+    args = ["卖出", "H" + position] if use_position_id else ["卖出", "001", "全部"]
+    tomorrow = now + timedelta(days=1)
+    result = repo.stock_request("player", args, tomorrow, quote(tomorrow, "21"), direct=True, message_id="fee-sale")
+    assert "卖出 44 币" in result
+    assert "手续费 4 币，到账 40 币（费率 7.5%" in result
+    order = repo_state(factory)["orders"]["sell:player:fee-sale"]
+    assert order["sell_fee_percent"] == 7.5
+    assert repo.get_stock_settings()["pool_balance"] == 2000
+    set_sell_fee(repo, 0)
+    assert repo.stock_request("player", args, tomorrow, {}, direct=True, message_id="fee-sale") == result
+    with factory() as session:
+        assert session.get(UserRecord, uid).balance == 500
+        assert len(list(session.scalars(select(BalanceTransactionRecord)))) == 2
+
+
+def test_fee_change_between_partial_sales_does_not_charge_remaining_twice(pilot):
+    repo, factory, now, uid, gid = pilot
+    buy(repo, now)
+    tomorrow = now + timedelta(days=1)
+    set_sell_fee(repo, 25)
+    partial = repo.stock_request("player", ["卖出", "001", "20"], tomorrow, quote(tomorrow), direct=True, message_id="fee-partial")
+    assert "手续费 5 币，到账 15 币" in partial
+    set_sell_fee(repo, 0)
+    rest = repo.stock_request("player", ["卖出", "001", "全部"], tomorrow, quote(tomorrow), direct=True, message_id="fee-rest")
+    assert "手续费 0 币，到账 20 币（费率 0%" in rest
+    state = repo_state(factory)
+    assert state["orders"]["sell:player:fee-partial"]["sell_fee_percent"] == 25
+    assert state["orders"]["sell:player:fee-rest"]["sell_fee_percent"] == 0
+    assert state["pool"] == 2005
+    with factory() as session:
+        assert session.get(UserRecord, uid).balance == 495
+
+
+def test_help_and_holdings_use_current_sell_fee(pilot):
+    from dzmm_bot.core.commands import GroupCommandHandler
+    from dzmm_bot.runtime.contracts import InboundMessage
+    repo, factory, now, uid, gid = pilot
+    buy(repo, now)
+    set_sell_fee(repo, 12.5)
+    handler = GroupCommandHandler(repo)
+    message = InboundMessage("fee-help", "player", "/帮助 股市", now, source_type="direct")
+    assert "卖出总额收取 12.5% 手续费" in handler.handle(message)
+    assert "卖出收取 12.5% 手续费" in repo.stock_request("player", ["持仓"], now, quote(now), direct=True)
+
+
+def test_fee_change_preserves_archived_report(pilot, monkeypatch):
+    repo, factory, now, uid, gid = pilot
+    buy(repo, now)
+    tomorrow = now + timedelta(days=1)
+    repo.stock_request("player", ["卖出", "001", "全部"], tomorrow, quote(tomorrow, "22"), direct=True)
+    close = tomorrow.replace(hour=15, minute=15)
+    monkeypatch.setattr("dzmm_bot.core.stocks.TencentStockFeed.quotes", lambda self, symbols, timestamp: quote(close, "22"))
+    repo.run_stock_jobs(close)
+    report = repo.stock_request("player", ["战报"], close, {}, group_id=gid)
+    assert "卖出手续费共2币" in report
+    assert repo_state(factory)["reports"][close.date().isoformat()]["sell_fee_percent"] == 3
+    set_sell_fee(repo, 30)
+    repo.run_stock_jobs(close)
+    assert repo.stock_request("player", ["战报"], close, {}, group_id=gid) == report

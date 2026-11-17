@@ -4,7 +4,8 @@ from .shop_cards import SYSTEM_SHOP_ITEMS, SystemShopItem, item_by_key
 
 
 EFFECT_LABELS = {
-    "chop_quota": "春药（使用后每日凿次数+1）",
+    "chop_critical": "春药（下一次凿必定暴击）",
+    "chop_quota": "伟哥（使用后每日凿次数+1）",
     "none": "无效果",
     "gift": "赠送币",
     "scratch": "随机奖励",
@@ -16,6 +17,7 @@ EFFECT_LABELS = {
     "adult_common": "临时状态",
 }
 EFFECT_FIELDS = {
+    "chop_critical": (),
     "chop_quota": (),
     "none": (),
     "gift": ("reward",),

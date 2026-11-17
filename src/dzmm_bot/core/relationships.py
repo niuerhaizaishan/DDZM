@@ -11,7 +11,8 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
 from .schema import (BEIJING, beijing_now, UserRecord, IntimacyRecord,
     RelationshipControlRecord, RelationshipRecord, RelationshipApplicationRecord,
-    RelationshipAuditRecord, RelationshipConfirmationRecord)
+    RelationshipAuditRecord, RelationshipConfirmationRecord,
+    RelationshipIntimacyEventRecord, ItemRecord)
 
 RELATIONSHIP_COMMANDS = {
     '/亲密度', '/我的亲密度', '/绑定关系', '/同意绑定', '/拒绝绑定', '/撤回绑定',
@@ -23,8 +24,21 @@ class RelationshipSettings(BaseModel):
     model_config = ConfigDict(extra='forbid')
     growth_enabled: StrictBool = True
     applications_enabled: StrictBool = True
-    growth_percent: int = Field(default=30, ge=0, le=100, strict=True)
-    growth_amount: int = Field(default=1, ge=1, le=100, strict=True)
+    # growth_percent/growth_amount are retained for old admin clients.
+    growth_percent: int = Field(default=100, ge=0, le=100, strict=True)
+    growth_amount: int = Field(default=1, ge=0, le=100, strict=True)
+    chop_intimacy_gain: int = Field(default=1, ge=0, le=100, strict=True)
+    critical_intimacy_gain: int = Field(default=2, ge=0, le=100, strict=True)
+    climax_intimacy_gain: int = Field(default=5, ge=0, le=100, strict=True)
+    game_intimacy_gain: int = Field(default=1, ge=0, le=100, strict=True)
+    random_event_intimacy_gain: int = Field(default=20, ge=0, le=100, strict=True)
+    daily_decay: int = Field(default=10, ge=0, le=100, strict=True)
+    break_decay_step: int = Field(default=5, ge=0, le=100, strict=True)
+    auto_end_threshold: int = Field(default=60, ge=0, le=100, strict=True)
+    spring_price: int = Field(default=10, ge=0, le=999999, strict=True)
+    viagra_price: int = Field(default=10, ge=0, le=999999, strict=True)
+    daily_restock_quantity: int = Field(default=20, ge=0, le=999999, strict=True)
+    restock_time: str = Field(default='08:00', pattern=r'^([01]\d|2[0-3]):[0-5]\d$')
     threshold: int = Field(default=100, ge=1, le=100, strict=True)
     fee: int = Field(default=500, ge=0, le=999999, strict=True)
     expiry_hours: int = Field(default=24, ge=1, le=720, strict=True)
@@ -72,6 +86,10 @@ class RelationshipsMixin:
         session.execute(insert(RelationshipControlRecord).values(
             id=1, settings=RelationshipSettings().model_dump()
         ).on_conflict_do_nothing(index_elements=['id']))
+        existing = session.get(RelationshipControlRecord, 1)
+        normalized = RelationshipSettings(**(existing.settings or {})).model_dump()
+        if existing.settings != normalized:
+            existing.settings = normalized
         query = select(RelationshipControlRecord).where(RelationshipControlRecord.id == 1)
         if lock:
             query = query.with_for_update().execution_options(populate_existing=True)
@@ -102,17 +120,50 @@ class RelationshipsMixin:
             session.flush()
         return row
 
-    def _relationship_growth(self, session, a, b):
-        # Call after locking the two users, like every intimacy writer.
+    def _relationship_growth(self, session, a, b, *, amount=None, source='chop', source_key=None, now=None):
+        """Apply one idempotent intimacy event and return (applied, current)."""
         settings = self._relationship_control(session).settings
         row = self._relationship_intimacy(session, a, b)
-        if not settings['growth_enabled'] or not settings['growth_percent']:
+        if not settings.get('growth_enabled', True):
             return 0, row.value
-        gain = 0
-        if row.value < 100 and random.random() * 100 < settings['growth_percent']:
-            gain = min(settings['growth_amount'], 100 - row.value)
+        # Preserve the legacy probability knob for administrators who still
+        # use it; the new default is 100%, making the configured per-source
+        # growth deterministic.
+        probability = int(settings.get('growth_percent', 100))
+        if probability < 100 and random.random() * 100 >= probability:
+            return 0, row.value
+        now = now or beijing_now()
+        key = source_key or f'{now.isoformat()}:{a}:{b}'
+        pair = row.pair
+        existing = session.scalar(select(RelationshipIntimacyEventRecord).where(
+            RelationshipIntimacyEventRecord.source == source,
+            RelationshipIntimacyEventRecord.source_key == key,
+            RelationshipIntimacyEventRecord.pair == pair,
+        ))
+        if existing is not None:
+            return 0, row.value
+        gain = int(settings.get('growth_amount', 1) if amount is None else amount)
+        gain = max(0, min(gain, 100 - int(row.value)))
+        session.add(RelationshipIntimacyEventRecord(pair=pair, source=source, source_key=key, gain=gain, created_at=now))
+        if gain:
             row.value += gain
+            row.last_growth_at = now
         return gain, row.value
+
+    def apply_relationship_intimacy(self, session, user_ids, amount, source, source_key, now):
+        """Increase every sorted pair among participants exactly once."""
+        ids = sorted({UUID(str(uid)) for uid in user_ids}, key=str)
+        total = 0
+        current = {}
+        for index, left in enumerate(ids):
+            for right in ids[index + 1:]:
+                gain, value = self._relationship_growth(
+                    session, left, right, amount=amount, source=source,
+                    source_key=source_key, now=now,
+                )
+                total += gain
+                current[pair_key(left, right)] = value
+        return total, current
 
     def _relationship_notify(self, session, user_id, text):
         from .schema import DirectChatRecord, EstrusChopRecord, GroupChatRecord
@@ -156,10 +207,11 @@ class RelationshipsMixin:
             RelationshipRecord.ended_at.is_(None)))
         return limit is None or count < limit
 
-    def _relationship_end(self, session, row, reason, now):
+    def _relationship_end(self, session, row, reason, now, group_chat_id=None):
         row.ended_at, row.reason = now, reason
         for uid in (row.user_a, row.user_b):
             self._relationship_notify(session, uid, f'关系 R{row.id} 已解除，原因：{reason}。亲密度保留，费用不退。')
+        self._relationship_announce_ended(session, row, reason, group_chat_id)
         for app in session.scalars(select(RelationshipApplicationRecord).where(
             RelationshipApplicationRecord.relationship_id == row.id,
             RelationshipApplicationRecord.status == 'pending')).all():
@@ -228,9 +280,11 @@ class RelationshipsMixin:
                         return f"摸鱼币不足，需要 {settings['fee']} 币。"
                     return self._relationship_create_application(session, user, target, args, None, settings, now)
                 if command == '/我的亲密度':
-                    page = max(1, int(args[0])) if args else 1
-                    rows = session.scalars(select(IntimacyRecord).where(or_(IntimacyRecord.user_a == user.id, IntimacyRecord.user_b == user.id)).order_by(IntimacyRecord.value.desc(), IntimacyRecord.pair).offset((page-1)*10).limit(10)).all()
-                    return f'【我的亲密度】第 {page} 页\n' + ('\n'.join(f'{session.get(UserRecord, r.user_b if r.user_a == user.id else r.user_a).display_name}：{r.value}/100' for r in rows) or '暂无记录。')
+                    own_pairs = or_(IntimacyRecord.user_a == user.id, IntimacyRecord.user_b == user.id)
+                    total = session.scalar(select(func.count()).select_from(IntimacyRecord).where(own_pairs))
+                    rows = session.scalars(select(IntimacyRecord).where(own_pairs).order_by(IntimacyRecord.value.desc(), IntimacyRecord.pair).limit(5)).all()
+                    lines = [f'No.{rank} {session.get(UserRecord, r.user_b if r.user_a == user.id else r.user_a).display_name}：{r.value}/100' for rank, r in enumerate(rows, 1)]
+                    return '【我的亲密度】\n' + ('\n'.join(lines) or '暂无记录。') + f'\n共{total}人，只展示前5名'
                 if command == '/关系申请':
                     page = max(1, int(args[0])) if args else 1
                     rows = session.scalars(select(RelationshipApplicationRecord).where(or_(RelationshipApplicationRecord.sender_id == user.id, RelationshipApplicationRecord.target_id == user.id), RelationshipApplicationRecord.status == 'pending').order_by(RelationshipApplicationRecord.id.desc()).offset((page-1)*10).limit(10)).all()
@@ -307,7 +361,7 @@ class RelationshipsMixin:
                     confirmation = session.get(RelationshipConfirmationRecord, user.id)
                     if not confirmation or confirmation.relationship_id != row.id or confirmation.expires_at <= now:
                         return '请先发送 /解除关系 关系编号，确认有效期为 5 分钟。'
-                    self._relationship_end(session, row, '用户主动解除', now)
+                    self._relationship_end(session, row, '用户主动解除', now, group_chat_id)
                     session.delete(confirmation)
                     self._relationship_audit(session, platform_id, 'ended', {'relationship': row.id}, now)
                     return f'关系 R{row.id} 已解除，亲密度保留，费用不退。'
@@ -382,6 +436,29 @@ class RelationshipsMixin:
             destination_chatroom_id=group.chatroom_id,
         )
 
+    def _relationship_announce_ended(self, session, row, reason, group_chat_id=None):
+        """Announce a relationship ending in a listening group."""
+        from .schema import GroupChatRecord
+
+        group = session.get(GroupChatRecord, group_chat_id) if group_chat_id else None
+        if group is None or group.deleted_at is not None or not group.listening_enabled or not group.chatroom_id:
+            group = session.scalar(select(GroupChatRecord).where(
+                GroupChatRecord.deleted_at.is_(None),
+                GroupChatRecord.listening_enabled.is_(True),
+                GroupChatRecord.chatroom_id.is_not(None),
+            ).order_by(GroupChatRecord.created_at, GroupChatRecord.id).limit(1))
+        if group is None or not group.chatroom_id:
+            return
+        first = session.get(UserRecord, row.user_a)
+        second = session.get(UserRecord, row.user_b)
+        if first is None or second is None:
+            return
+        self.enqueue_system_outbound(
+            f'【关系解除】{first.display_name}与{second.display_name}的关系已解除。原因：{reason}。',
+            group_chat_id=group.id,
+            destination_chatroom_id=group.chatroom_id,
+        )
+
     def relationship_dashboard(self):
         with self.transaction(), self._session() as session:
             self.expire_relationship_applications(beijing_now())
@@ -426,6 +503,75 @@ class RelationshipsMixin:
             self._relationship_audit(session, actor, action, request, now)
             return {'ok': True}
 
+    def run_relationship_daily_jobs(self, now):
+        """Apply one daily decay and replenish the two relationship shop items."""
+        now = now.astimezone(BEIJING)
+        with self.transaction(), self._session() as session:
+            control = self._relationship_control(session, lock=True)
+            settings = control.settings
+            from .schema import EstrusChopRecord
+            decay_date = now.date()
+            active_rows = list(session.scalars(select(RelationshipRecord).where(RelationshipRecord.ended_at.is_(None)).with_for_update()))
+            for row in active_rows:
+                pair = pair_key(row.user_a, row.user_b)
+                marker = f'{decay_date.isoformat()}:{pair}'
+                if session.scalar(select(RelationshipIntimacyEventRecord.id).where(
+                    RelationshipIntimacyEventRecord.source == 'daily_decay',
+                    RelationshipIntimacyEventRecord.source_key == marker,
+                    RelationshipIntimacyEventRecord.pair == pair,
+                )) is not None:
+                    continue
+                # The first missed day is the current day when the daily job
+                # runs. Previous days with a chop reset the stair-step.
+                streak = 1
+                previous = decay_date - timedelta(days=1)
+                while True:
+                    day_start = now.replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=(decay_date - previous).days)
+                    day_end = day_start + timedelta(days=1)
+                    had_chop = session.scalar(select(EstrusChopRecord.id).where(
+                        EstrusChopRecord.created_at >= day_start,
+                        EstrusChopRecord.created_at < day_end,
+                        or_(and_(EstrusChopRecord.chopper_user_id == row.user_a, EstrusChopRecord.target_user_id == row.user_b),
+                            and_(EstrusChopRecord.chopper_user_id == row.user_b, EstrusChopRecord.target_user_id == row.user_a)),
+                    ).limit(1))
+                    if had_chop is not None:
+                        break
+                    prior_decay = session.scalar(select(RelationshipIntimacyEventRecord.id).where(
+                        RelationshipIntimacyEventRecord.source == 'daily_decay',
+                        RelationshipIntimacyEventRecord.source_key == f'{previous.isoformat()}:{pair}',
+                        RelationshipIntimacyEventRecord.pair == pair,
+                    ))
+                    if prior_decay is None:
+                        break
+                    streak += 1
+                    previous -= timedelta(days=1)
+                amount = int(settings.get('daily_decay', 10)) + max(0, streak - 1) * int(settings.get('break_decay_step', 5))
+                intimacy = self._relationship_intimacy(session, row.user_a, row.user_b)
+                actual = min(amount, int(intimacy.value))
+                intimacy.value -= actual
+                session.add(RelationshipIntimacyEventRecord(pair=pair, source='daily_decay', source_key=marker, gain=-actual, created_at=now))
+                self._relationship_audit(session, 'system', 'daily_decay', {'pair': pair, 'amount': actual, 'streak': streak}, now)
+                if intimacy.value < int(settings.get('auto_end_threshold', 60)):
+                    self._relationship_end(session, row, '亲密度衰减低于自动解除阈值', now)
+            # Restock once per Beijing day after configured time; stock is capped.
+            hour, minute = (int(v) for v in str(settings.get('restock_time', '08:00')).split(':', 1))
+            if (now.hour, now.minute) >= (hour, minute):
+                restock_key = decay_date.isoformat()
+                if session.scalar(select(RelationshipIntimacyEventRecord.id).where(
+                    RelationshipIntimacyEventRecord.source == 'shop_restock',
+                    RelationshipIntimacyEventRecord.source_key == restock_key,
+                    RelationshipIntimacyEventRecord.pair == 'shop',
+                )) is None:
+                    self._ensure_shop_catalog(session)
+                    quantity = int(settings.get('daily_restock_quantity', 20))
+                    for name, price in (("春药", settings.get('spring_price', 10)), ("伟哥", settings.get('viagra_price', 10))):
+                        item = session.scalar(select(ItemRecord).where(ItemRecord.name == name).with_for_update())
+                        if item is not None:
+                            item.stock = max(int(item.stock), quantity)
+                            item.unlimited_stock = False
+                            item.price = int(price)
+                    session.add(RelationshipIntimacyEventRecord(pair='shop', source='shop_restock', source_key=restock_key, gain=0, created_at=now))
+
 
     def _chop_bonus_remaining(self, session, user, now):
         from .schema import ShopItemUseRecord
@@ -443,6 +589,24 @@ class RelationshipsMixin:
         if count:
             self._relationship_audit(session, user.platform_id, 'chop_credit_used', {'quantity': count}, now)
             session.flush()
+
+    def _critical_chop_available(self, session, user, now):
+        """Whether a used 春药 is waiting to force the next actual chop."""
+        from .schema import ShopItemUseRecord
+        uses = session.scalars(select(ShopItemUseRecord).where(
+            ShopItemUseRecord.user_id == user.id,
+            ShopItemUseRecord.state == 'completed',
+        )).all()
+        activated = sum(1 for use in uses if (use.item_snapshot or {}).get('effect_type') == 'chop_critical')
+        consumed = session.scalars(select(RelationshipAuditRecord).where(
+            RelationshipAuditRecord.actor == user.platform_id,
+            RelationshipAuditRecord.action == 'chop_critical_used',
+        )).all()
+        return activated > len(consumed)
+
+    def _spend_critical_chop(self, session, user, now):
+        self._relationship_audit(session, user.platform_id, 'chop_critical_used', {'quantity': 1}, now)
+        session.flush()
 
     def consume_chop_attempt_potion(self, platform_id, now):
         """Spend an activated daily attempt, never consume backpack inventory here."""

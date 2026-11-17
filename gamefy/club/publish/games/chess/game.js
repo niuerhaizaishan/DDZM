@@ -1,5 +1,6 @@
 import {isClubNavigation,platformLoading} from '../runtime.js';
 import {moduleEnvironment} from '../module-document.js';
+import {loadEconomy, renderCreateStrip} from '../economy.js';
 
 const environment = moduleEnvironment();
 const document = environment.document;
@@ -156,6 +157,8 @@ async function boot() {
   let lastRoomKey;
   try { lastRoomKey = `chess:last-room:${await client.identity()}`; }
   catch (error) { status.textContent = error.message; showReady(); return; }
+  const economy = await loadEconomy(window.CHESS_API_BASE, 'chess');
+  renderCreateStrip(document.querySelector('.create-strip'), economy, document);
   if (!roomId && location.hash !== '#lobby') {
     try {
       const saved = (await sdk.kv.get(lastRoomKey))?.value;
@@ -200,14 +203,22 @@ async function boot() {
         } catch (error) { status.textContent = error.message; }
       };
       document.querySelector('#refresh-rooms').addEventListener('click', refresh);
-      document.querySelectorAll('[data-create-room]').forEach(button => button.addEventListener('click', async () => {
+      document.querySelector('.create-strip').addEventListener('click', async event => {
+        const button = event.target.closest('[data-create-room]');
+        if (!button) return;
         button.disabled = true;
         try {
+          const latest = await loadEconomy(window.CHESS_API_BASE, 'chess');
+          if (button.dataset.createRoom === 'coin' && !latest.coin_stakes.includes(Number(button.dataset.stake))) {
+            renderCreateStrip(document.querySelector('.create-strip'), latest, document);
+            status.textContent = '场次配置已更新，请重新选择。';
+            return;
+          }
           const next = await client.create(button.dataset.createRoom, Number(button.dataset.stake));
           resolve(next.game.id);
         } catch (error) { status.textContent = error.message; }
         finally { button.disabled = false; }
-      }));
+      });
       refresh();
     });
     client.selectRoom(roomId);
@@ -219,8 +230,20 @@ async function boot() {
   location.hash = `room=${roomId}`;
   try { await sdk.kv.put(lastRoomKey, roomId, { flush: true }); }
   catch { document.querySelector('#feedback').textContent = '未能保存最近棋局，下次请从列表进入。'; }
-  document.querySelector('#back-to-rooms').addEventListener('click', () => {
+  document.querySelector('#back-to-rooms').addEventListener('click', async () => {
     if (state?.game?.status === 'playing' && !confirm('棋局尚未结束。返回后棋钟继续，超时会判负；重新进入 Club 会回到本局。确定返回吗？')) return;
+    if (state?.game?.status === 'finished') {
+      try { await client.action('leave', state.game.version); }
+      catch (error) { document.querySelector('#feedback').textContent = error.message; return; }
+    }
+    if (window.MoyuClubRuntime?.embedded && typeof window.MoyuClubRuntime.openGameLobby === 'function') {
+      window.MoyuClubRuntime.openGameLobby('chess');
+      return;
+    }
+    if (window.MoyuClubRuntime?.embedded && typeof window.MoyuClubRuntime.close === 'function') {
+      window.MoyuClubRuntime.close();
+      return;
+    }
     location.hash = 'lobby';
     location.reload();
   });
@@ -253,6 +276,8 @@ async function boot() {
     board.replaceChildren();
     const rows = state.game.position?.board || ['rheakaehr', '.........', '.c.....c.', 'p.p.p.p.p', '.........', '.........', 'P.P.P.P.P', '.C.....C.', '.........', 'RHEAKAEHR'];
     const flip = state.role === 'black';
+    const undone = new Set((state.game.events || []).filter(event => event.kind === 'accept_undo').map(event => event.undone_seq));
+    const lastMove = (state.game.events || []).findLast(event => event.kind === 'move' && !undone.has(event.seq));
     for (let row = 0; row < 10; row++) for (let col = 0; col < 9; col++) {
       const x = flip ? 8 - col : col;
       const y = flip ? 9 - row : row;
@@ -260,6 +285,8 @@ async function boot() {
       const cell = document.createElement('button');
       cell.type = 'button';
       cell.className = `cell${row === 4 ? ' river' : ''}${selected?.[0] === x && selected?.[1] === y ? ' selected' : ''}`;
+      if (lastMove?.from_xy?.[0] === x && lastMove.from_xy[1] === y) cell.classList.add('last-from');
+      if (lastMove?.to_xy?.[0] === x && lastMove.to_xy[1] === y) cell.classList.add('last-to');
       cell.setAttribute('aria-label', `${x},${y}${PIECE[piece] || ''}`);
       cell.setAttribute('aria-pressed', String(selected?.[0] === x && selected?.[1] === y));
       if (state.game.check_square?.[0] === x && state.game.check_square?.[1] === y) cell.classList.add('in-check');
@@ -287,7 +314,8 @@ async function boot() {
     state = next;
     serverOffset = Date.now() - Date.parse(next.server_time || new Date().toISOString());
     const game = next.game;
-    window.MoyuClubRuntime?.setRoomContext?.({ game: 'chess', roomId, host: game.red_name || '玩家' });
+    const rakeText = game.room_type === 'coin' ? `抽水 ${game.settlement?.rake_percent ?? game.position?.rake_percent ?? 0}%` : '休闲局不抽水';
+    window.MoyuClubRuntime?.setRoomContext?.({ game: 'chess', phase: game.status, roomId, host: game.red_name || '玩家' });
     const events = game.events || [];
     const notice = document.querySelector('#move-notice');
     const message = moveNotice(lastEventSeq, events);
@@ -305,7 +333,7 @@ async function boot() {
       document.querySelector('#result-title').textContent = outcome.title;
       document.querySelector('#result-reason').textContent = outcome.reason;
       const payouts = game.settlement?.payouts || {}; const color = next.role;
-      document.querySelector('#result-economy').textContent = game.room_type === 'coin' && ['red', 'black'].includes(color) ? `摸鱼币 ${(payouts[color] || 0) - game.stake >= 0 ? '+' : ''}${(payouts[color] || 0) - game.stake}` : '最终局面保留在棋盘，可查看完整着法记录';
+      document.querySelector('#result-economy').textContent = game.room_type === 'coin' && ['red', 'black'].includes(color) ? `摸鱼币 ${(payouts[color] || 0) - game.stake >= 0 ? '+' : ''}${(payouts[color] || 0) - game.stake} · ${rakeText}` : `最终局面保留在棋盘，可查看完整着法记录 · ${rakeText}`;
       const ready = new Set(game.rematch_ready || []); document.querySelector('#result-ready').textContent = `红方 ${ready.has('red') ? '已准备' : '未准备'} · 黑方 ${ready.has('black') ? '已准备' : '未准备'}`;
       const readyButton = document.querySelector('#result-ready-action'); const seated = ['red', 'black'].includes(next.role); readyButton.hidden = !seated; readyButton.textContent = ready.has(next.role) ? '取消准备' : '准备下一局'; readyButton.dataset.action = ready.has(next.role) ? 'unready' : 'ready';
       const start = document.querySelector('#result-start'); start.hidden = !next.is_host; start.disabled = ready.size !== 2; start.textContent = start.disabled ? `等待准备 ${ready.size}/2` : '开始下一局';
@@ -320,7 +348,7 @@ async function boot() {
     }
     board.before(document.querySelector(next.role === 'black' ? '#red-player' : '#black-player'));
     board.after(document.querySelector(next.role === 'black' ? '#black-player' : '#red-player'));
-    status.textContent = error ? '正在重新连接…' : game.status === 'waiting' ? '等待第二位棋手入座' : game.status === 'cancelled' ? '棋局已取消' : game.status === 'finished' ? resultNotice(game.result, next.role).title : `${game.check_square ? '将军！' : '进行中'} · 你是${next.role === 'spectator' ? '观众' : next.role === 'red' ? '红方' : '黑方'}`;
+    status.textContent = error ? '正在重新连接…' : game.status === 'waiting' ? '等待第二位棋手入座' : game.status === 'cancelled' ? '棋局已取消' : game.status === 'finished' ? resultNotice(game.result, next.role).title : `${game.check_square ? '将军！' : '进行中'} · 你是${next.role === 'spectator' ? '观众' : next.role === 'red' ? '红方' : '黑方'} · ${rakeText}`;
     document.querySelector('#claim-panel').hidden = game.status !== 'waiting' || next.role !== 'spectator';
     document.querySelector('#actions').hidden = !['red', 'black'].includes(next.role) || game.status !== 'playing';
     document.querySelector('#respond').hidden = !game.pending_offer || next.offer_mine || !['red', 'black'].includes(next.role);

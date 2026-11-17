@@ -61,37 +61,9 @@ const report = {week_start: "2026-10-05", config_version: 1, can_settle: true,
 (async () => {
   context.identity.role = "super_admin";
   vm.runInContext("renderHonorConfiguration(config, groups)", context);
-  assert.ok(node("#honors-panel").innerHTML.includes("S1 赛季永久称号"));
-  assert.ok(!node("#honors-panel").innerHTML.includes('value="current"'));
-  assert.ok(node("#honors-panel").innerHTML.includes("已发放名单与修改状态"));
-  context.seasonItems = [{winner_name: "糯糯", user_id: "one", name: "<unsafe-title>", season_info: {
-    closing_department: "历史部门", closing_rank: "部门副总监", status: "available", qualification_note: "符合资格",
-    customized: true, customized_at: "2026-10-05", original_name: "<unsafe-original>",
-  }}, {winner_name: "新员工", name: "旧称号", season_info: {closing_rank: "实习生", status: "not_qualified", qualification_note: "结季职级未达到副总监", customized: false}}];
-  const seasonHtml = vm.runInContext("renderSeasonHonorList(seasonItems)", context);
-  assert.ok(seasonHtml.includes("已修改") && seasonHtml.includes("机会已用完") && seasonHtml.includes("修改前"));
-  assert.ok(seasonHtml.includes("不可佩戴") && seasonHtml.includes("未修改") && seasonHtml.includes("当前不可修改"));
-  assert.ok(!seasonHtml.includes("<unsafe-title>") && !seasonHtml.includes("<unsafe-original>"));
-  assert.ok(!node("#honors-panel").innerHTML.includes("粘贴历史名单"));
-  assert.ok(!node("#honors-panel").innerHTML.includes("预览名单"));
+  assert.ok(!node("#honors-panel").innerHTML.includes("S1 赛季永久称号"));
   assert.ok(!node("#honors-panel").innerHTML.includes("确认批量发放"));
-  let refreshes = 0;
-  context.loadSeasonHonors = async () => {refreshes++;};
-  node("#honor-season-refresh").listeners.click();
-  assert.equal(refreshes, 1);
-  assert.ok(node("#honors-panel").innerHTML.includes("最低结季职级"));
-  vm.runInContext('seasonHonorSettings = {version: 3, ranks: [{order: 9, name: "部门总监"}]}', context);
-  node("#honor-season-minimum").value = "9";
-  let savedThreshold;
-  context.window = {confirm: () => true};
-  context.loadHonors = async () => {};
-  context.requestGame = async (path, options) => {
-    assert.equal(path, "/api/game/honors/seasons/s1/settings");
-    assert.equal(options.method, "PATCH");
-    savedThreshold = JSON.parse(options.body);
-  };
-  await node("#honor-season-settings").listeners.submit({preventDefault() {}});
-  assert.deepEqual(savedThreshold, {minimum_rank_order: 9, expected_version: 3});
+  assert.ok(!node("#honors-panel").innerHTML.includes("最低结季职级"));
 
   const requests = [];
   context.requestGame = async (path, options) => {
@@ -99,7 +71,6 @@ const report = {week_start: "2026-10-05", config_version: 1, can_settle: true,
     return {};
   };
   context.loadHonorHistory = async () => {};
-  context.loadSeasonHonors = async () => {};
   context.window = {confirm: () => true};
   context.FormData = class {
     get(name) { return {employee_number: "12", name: "永久称号", reason: "授予原因"}[name]; }
@@ -153,6 +124,40 @@ const report = {week_start: "2026-10-05", config_version: 1, can_settle: true,
   await vm.runInContext("previewHonorPeriod()", context);
   assert.equal(vm.runInContext("honorPreview", context), null);
   assert.equal(node("#honor-settle-button").disabled, true);
+  const backfillReport = {...report, mode: "backfill", settled: true,
+    source_effective_week: "2026-10-12", expected_revision: 1};
+  let finishNormal;
+  const paths = [];
+  context.requestGame = async (path) => {
+    paths.push(path);
+    if (path.includes("/backfill/")) return backfillReport;
+    return new Promise((done) => { finishNormal = done; });
+  };
+  const oldNormalPreview = vm.runInContext("previewHonorPeriod()", context);
+  await vm.runInContext("previewHonorPeriod(null, true)", context);
+  finishNormal(report);
+  await oldNormalPreview;
+  assert.ok(paths.some((path) => path.includes("/backfill/preview?week_start=")));
+  assert.equal(vm.runInContext("honorPreview.mode", context), "backfill");
+  assert.equal(node("#honor-backfill-reason-field").hidden, false);
+  assert.equal(node("#honor-settle-button").textContent, "确认补发上周荣誉");
+  context.window = {confirm: () => true};
+  const sent = [];
+  context.loadHonorPeriods = async () => {};
+  context.loadHonorHistory = async () => {};
+  context.requestGame = async (path, options) => { sent.push({path, body: JSON.parse(options.body)}); };
+  node("#honor-backfill-reason").value = " ";
+  await vm.runInContext("settleHonorPeriod()", context);
+  assert.equal(sent.length, 0);
+  node("#honor-backfill-reason").value = " 补发遗漏 ";
+  await vm.runInContext("settleHonorPeriod()", context);
+  assert.equal(sent[0].path, "/api/game/honors/backfill");
+  assert.equal(sent[0].body.reason, "补发遗漏");
+  assert.equal(sent[0].body.expected_revision, 1);
+  assert.equal(vm.runInContext("honorPreview", context), null);
+  assert.equal(node("#honor-backfill-reason-field").hidden, true);
+  await vm.runInContext("settleHonorPeriod()", context);
+  assert.equal(sent.length, 1);
   context.employeeProfileModal.dataset.platformId = "one";
   context.requestGame = async (path) => path.includes("/users/") ? {
     name: "糯糯", user_id: "uuid-one", equipped: "公司最靓的仔", items: [], history_counts: {charm_m: 1},

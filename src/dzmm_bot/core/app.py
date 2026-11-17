@@ -109,6 +109,8 @@ from .api_models import (
     NeverHaveIEverSettingsResponse,
     KingGameSettingsResponse,
     TexasHoldemSettingsResponse,
+    ClubGameEconomySettingResponse,
+    ClubGameEconomySettingsResponse,
     DarkMarketSettingsResponse,
     DarkMarketRankLimitResponse,
     SetDarkMarketSettingsRequest,
@@ -145,6 +147,7 @@ from .api_models import (
     SetNeverHaveIEverSettingsRequest,
     SetKingGameSettingsRequest,
     SetTexasHoldemSettingsRequest,
+    SetClubGameEconomySettingRequest,
     SetRedPacketSettingsRequest,
     SetAIAssistantSettingsRequest,
     SetAIKnowledgeCardRequest,
@@ -241,9 +244,6 @@ from .honors import (
     HonorCorrectionRequest,
     HonorGrantRequest,
     HonorRevokeRequest,
-    HonorSeasonIssueRequest,
-    HonorSeasonPreviewInput,
-    SeasonHonorSettingsRequest,
     HonorSettleRequest,
 )
 from .commands import GroupCommandHandler, is_reserved_command_name
@@ -1787,9 +1787,16 @@ def create_app(
     def honor_settle(request: HonorSettleRequest, _: Annotated[None, Depends(authorize)]) -> dict:
         return honor_call(lambda: repository.settle_honors(request.week_start, request.actor, clock(), request.preview_digest))
 
+    @app.get("/internal/game/honors/backfill/preview")
+    def honor_backfill_preview(week_start: date, _: Annotated[None, Depends(authorize)]) -> dict:
+        return honor_call(lambda: repository.preview_honor_backfill(week_start, clock()))
+
     @app.post("/internal/game/honors/backfill")
     def honor_backfill(request: HonorBackfillRequest, _: Annotated[None, Depends(authorize)]) -> dict:
-        return honor_call(lambda: repository.backfill_missing_honor_periods(request.actor, clock()))
+        return honor_call(lambda: repository.backfill_honors(
+            request.week_start, request.actor, clock(), request.preview_digest,
+            request.expected_revision, request.reason,
+        ))
 
     @app.get("/internal/game/honors/periods")
     def honor_periods(_: Annotated[None, Depends(authorize)], page: int = Query(1, ge=1), page_size: int = Query(20, ge=1, le=100)) -> dict:
@@ -1813,22 +1820,6 @@ def create_app(
     @app.post("/internal/game/honors/permanent/{award_id}/revoke")
     def honor_revoke(award_id: UUID, request: HonorRevokeRequest, _: Annotated[None, Depends(authorize)]) -> dict:
         return honor_call(lambda: repository.revoke_permanent_honor(award_id, request.reason, request.actor, clock()))
-
-    @app.post("/internal/game/honors/seasons/s1/preview")
-    def honor_season_preview(request: HonorSeasonPreviewInput, _: Annotated[None, Depends(authorize)]) -> dict:
-        return honor_call(lambda: repository.preview_s1_honors(request.roster, clock()))
-
-    @app.get("/internal/game/honors/seasons/s1/settings")
-    def season_honor_settings(_: Annotated[None, Depends(authorize)]) -> dict:
-        return repository.season_honor_settings(clock())
-
-    @app.patch("/internal/game/honors/seasons/s1/settings")
-    def update_season_honor_settings(request: SeasonHonorSettingsRequest, _: Annotated[None, Depends(authorize)]) -> dict:
-        return honor_call(lambda: repository.update_season_honor_settings(request, request.actor, clock()))
-
-    @app.post("/internal/game/honors/seasons/s1/issue")
-    def honor_season_issue(request: HonorSeasonIssueRequest, _: Annotated[None, Depends(authorize)]) -> dict:
-        return honor_call(lambda: repository.issue_s1_honors(request.roster, request.preview_digest, request.actor, clock()))
 
     @app.get("/internal/game/users/{platform_id}/honors")
     def employee_honors(platform_id: str, _: Annotated[None, Depends(authorize)]) -> dict:
@@ -2042,6 +2033,10 @@ def create_app(
                 request.onboarding_bonus,
                 request.checkin_reward,
                 request.weekly_attendance_reward,
+                season_title_minimum_rank_order=(
+                    request.season_title_minimum_rank_order
+                ),
+                season_title_daily_reward=request.season_title_daily_reward,
                 **(
                     {"company_story_novel_url": request.company_story_novel_url}
                     if "company_story_novel_url" in request.model_fields_set
@@ -2616,6 +2611,45 @@ def create_app(
             "pages": max(1, (total + page_size - 1) // page_size),
         }
 
+
+
+    @app.get(
+        "/internal/game/club/economy-settings",
+        response_model=ClubGameEconomySettingsResponse,
+    )
+    def club_game_economy_settings(
+        _: Annotated[None, Depends(authorize)],
+    ) -> ClubGameEconomySettingsResponse:
+        return ClubGameEconomySettingsResponse(
+            items=[
+                ClubGameEconomySettingResponse(
+                    game=setting.game,
+                    coin_stakes=list(setting.coin_stakes),
+                    rake_percent=setting.rake_percent,
+                )
+                for setting in repository.list_club_game_economy_settings()
+            ]
+        )
+
+    @app.patch(
+        "/internal/game/club/economy-settings",
+        response_model=ClubGameEconomySettingResponse,
+    )
+    def set_club_game_economy_settings(
+        request: SetClubGameEconomySettingRequest,
+        _: Annotated[None, Depends(authorize)],
+    ) -> ClubGameEconomySettingResponse:
+        setting = repository.set_club_game_economy_settings(
+            request.game,
+            coin_stakes=request.coin_stakes,
+            rake_percent=request.rake_percent,
+        )
+        return ClubGameEconomySettingResponse(
+            game=setting.game,
+            coin_stakes=list(setting.coin_stakes),
+            rake_percent=setting.rake_percent,
+        )
+
     @app.get(
         "/internal/game/texas-holdem/settings",
         response_model=TexasHoldemSettingsResponse,
@@ -2635,9 +2669,12 @@ def create_app(
         request: SetTexasHoldemSettingsRequest,
         _: Annotated[None, Depends(authorize)],
     ) -> TexasHoldemSettingsResponse:
-        settings = repository.set_texas_holdem_settings(
-            **request.model_dump()
-        )
+        values = request.model_dump()
+        if values["rake_percent"] is None:
+            values["rake_percent"] = (
+                repository.get_texas_holdem_settings().rake_percent
+            )
+        settings = repository.set_texas_holdem_settings(**values)
         return TexasHoldemSettingsResponse(**settings.__dict__)
 
     @app.get(
@@ -4668,6 +4705,10 @@ def _game_settings_response(record) -> GameSettingsResponse:
         onboarding_bonus=record.onboarding_bonus,
         checkin_reward=record.checkin_reward,
         weekly_attendance_reward=record.weekly_attendance_reward,
+        season_title_minimum_rank_order=(
+            record.season_title_minimum_rank_order
+        ),
+        season_title_daily_reward=record.season_title_daily_reward,
         company_story_novel_url=record.company_story_novel_url,
     )
 

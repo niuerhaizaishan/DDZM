@@ -28,7 +28,7 @@ def test_heat_values_migration_upgrades_without_equipment(
             ), {"bonus": previous_bonus})
 
         config = Config(str(ROOT / "alembic.ini"))
-        command.stamp(config, "20261013_106")
+        command.stamp(config, "20261117_116_merge_relationship")
         command.upgrade(config, "head")
 
         with engine.connect() as connection:
@@ -40,7 +40,7 @@ def test_heat_values_migration_upgrades_without_equipment(
             assert row["heat_p0"] == 42
         assert not sa.inspect(engine).has_table("equipment_items")
 
-        command.downgrade(config, "20261013_106")
+        command.downgrade(config, "20261117_116_merge_relationship")
         assert {column["name"] for column in sa.inspect(engine).get_columns("estrus_settings")} == {
             "id", "g_spot_heat_bonus", "heat_p0"
         }
@@ -54,8 +54,11 @@ def test_heat_values_migration_upgrades_without_equipment(
         engine.dispose()
 
 
-def test_heat_values_migration_is_the_only_head_after_main():
+def test_heat_values_migration_follows_the_upstream_relationship_merge():
     script = ScriptDirectory.from_config(Config(str(ROOT / "alembic.ini")))
 
-    assert script.get_heads() == ["20261016_105"]
-    assert script.get_revision("head").down_revision == "20261013_106"
+    assert script.get_heads() == ["20261117_117_heat_values_compat"]
+    assert script.get_revision("head").down_revision == "20261117_116_merge_relationship"
+    assert script.get_revision("20261117_116_merge_relationship").down_revision == (
+        "20261116_110", "20261117_115_random_event_30_20",
+    )

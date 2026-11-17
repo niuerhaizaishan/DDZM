@@ -1,4 +1,4 @@
-﻿"""department change cooldown - track last department change time
+"""department change cooldown - track last department change time
 
 Revision ID: 20261010_101
 Revises: 20261009_101

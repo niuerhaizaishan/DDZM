@@ -1,7 +1,7 @@
 {
-  "revision": "1792740353963",
+  "revision": "1794572405414",
   "source": "workspace",
-  "pulledAt": "2026-10-23T07:24:58.835Z",
+  "pulledAt": "2026-11-13T12:19:10.318Z",
   "files": [
     "assets/club-hero-v2.webp",
     "assets/game-blackjack-table-v1.webp",
@@ -11,6 +11,9 @@
     "assets/game-mahjong.webp",
     "assets/game-texas-table-v1.webp",
     "assets/game-zhajinhua-table-v1.webp",
+    "assets/mahjong-back-jade-v2.webp",
+    "assets/mahjong-glyphs-OFL.txt",
+    "assets/mahjong-glyphs-v2.woff2",
     "assets/mahjong-table.webp",
     "assets/mahjong-tile-v1.webp",
     "assets/moyu-coin-v1.webp",
@@ -19,6 +22,7 @@
     "game.js",
     "games/card-table/game.js",
     "games/card-table/index.html",
+    "games/card-table/presentation.js",
     "games/card-table/style.css",
     "games/chess/board.svg",
     "games/chess/chess-room-v1.webp",
@@ -42,12 +46,17 @@
     "games/drawguess/game.js",
     "games/drawguess/index.html",
     "games/drawguess/style.css",
+    "games/economy.js",
     "games/module-document.js",
     "games/runtime-bootstrap.js",
     "games/runtime.js",
+    "games/ui-refresh.css",
     "index.html",
     "mahjong-faces.js",
-    "style.css"
+    "mahjong-presentation.js",
+    "mahjong-table.css",
+    "style.css",
+    "ui-refresh.css"
   ],
   "functions": []
 }

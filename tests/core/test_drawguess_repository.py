@@ -7,7 +7,7 @@ from sqlalchemy.orm import sessionmaker
 
 from dzmm_bot.core.repository import CoreRepository
 from dzmm_bot.core.schema import (
-    Base, DrawguessRoomRecord, InboundRecord, OutboundRecord, PRIMARY_GROUP_CHAT_ID,
+    Base, DrawguessRoomRecord, InboundRecord, OutboundRecord, PRIMARY_GROUP_CHAT_ID, UserRecord,
 )
 
 
@@ -95,9 +95,15 @@ def test_claim_ready_start_host_transfer_and_rematch(game):
           "color": "#222222", "width": 0.008, "tool": "pen"}], NOW + timedelta(seconds=2),
     )
 
+    completed_turns_ms = [int(NOW.timestamp() * 1000)]
     with factory.begin() as session:
         row = session.get(DrawguessRoomRecord, UUID(room["room_id"]))
-        row.state = {**row.state, "phase": "finished", "ranking": []}
+        row.state = {
+            **row.state,
+            "phase": "finished",
+            "ranking": [],
+            "completed_turns_ms": completed_turns_ms,
+        }
         row.phase = "finished"
         row.deadline = None
     assert all(
@@ -112,6 +118,36 @@ def test_claim_ready_start_host_transfer_and_rematch(game):
     room = action(repo, room, "p1", "start")
     assert room["state"]["phase"] == "selecting"
     assert room["canvas"] == []
+    with factory() as session:
+        row = session.get(DrawguessRoomRecord, UUID(room["room_id"]))
+        assert row.state["completed_turns_ms"] == completed_turns_ms
+
+
+def test_finished_leave_closes_table_and_releases_players(game):
+    repo, factory, _ = game
+    room = started(game)
+    with factory.begin() as session:
+        row = session.get(DrawguessRoomRecord, UUID(room["room_id"]))
+        row.state = {
+            **row.state,
+            "phase": "finished",
+            "ranking": [
+                {"player": player["id"], "score": 0, "rank": 1}
+                for player in room["state"]["players"]
+            ],
+        }
+        row.phase = "finished"
+        row.deadline = None
+    room = repo.drawguess_view(UUID(room["room_id"]), "host", NOW)
+    assert room["settlement"]["settled_at"] == NOW.isoformat()
+    assert repo.club_active_room("p1", NOW)["room_id"] == room["room_id"]
+
+    room = action(repo, room, "host", "leave")
+
+    assert room["state"]["phase"] == "closed"
+    assert repo.club_active_room("p1", NOW) is None
+    assert repo.list_drawguess_rooms("viewer", NOW) == []
+    assert repo.create_drawguess_room("p1", now=NOW)["state"]["phase"] == "waiting"
 
 
 def test_expired_code_and_guest_spectators(game):
@@ -250,3 +286,56 @@ def test_stroke_order_limits_clear_and_incremental_events(game):
     incremental = repo.drawguess_events(UUID(room["room_id"]), "p1", 1, NOW)
     assert incremental["reset"] is False
     assert "snapshot" not in incremental
+
+
+def test_coin_room_uses_configured_stake_and_rakes_positive_profit(game, monkeypatch):
+    repo, factory, inbound = game
+    with factory.begin() as session:
+        for account in session.scalars(select(UserRecord)).all():
+            account.balance = 100
+    monkeypatch.setattr(
+        repo,
+        "get_club_game_economy_settings",
+        lambda game: type("Settings", (), {"coin_stakes": (7,), "rake_percent": 20})(),
+    )
+    with pytest.raises(ValueError, match="7"):
+        repo.create_drawguess_room("host", now=NOW, room_type="coin", stake=10)
+
+    room = repo.create_drawguess_room(
+        "host", PRIMARY_GROUP_CHAT_ID, inbound, NOW, room_type="coin", stake=7,
+    )
+    with factory.begin() as session:
+        session.add(OutboundRecord(
+            inbound_message_id=inbound, group_chat_id=PRIMARY_GROUP_CHAT_ID,
+            text="入座码", status="sent", content_type="text",
+        ))
+    for uid in ("p1", "p2"):
+        room = action(repo, room, uid, "claim", {"code": room["code"]})
+    for uid in ("host", "p1", "p2"):
+        room = action(repo, room, uid, "ready")
+    room = action(repo, room, "host", "start")
+    monkeypatch.setattr(
+        repo,
+        "get_club_game_economy_settings",
+        lambda game: type("Settings", (), {"coin_stakes": (7,), "rake_percent": 0})(),
+    )
+    winners = [
+        item["id"] for item in room["state"]["players"] if item["name"] in {"p1", "p2"}
+    ]
+    with factory.begin() as session:
+        row = session.get(DrawguessRoomRecord, UUID(room["room_id"]))
+        row.state = {
+            **row.state,
+            "phase": "finished",
+            "ranking": [
+                {"player": winner, "score": 100, "rank": 1} for winner in winners
+            ],
+        }
+        row.phase = "finished"
+        row.deadline = None
+    room = repo.drawguess_view(UUID(room["room_id"]), "host", NOW)
+
+    assert room["settlement"]["gross_payouts"] == [0, 11, 10]
+    assert room["settlement"]["payouts"] == [0, 10, 10]
+    assert room["settlement"]["rake_percent"] == 20
+    assert room["settlement"]["rake_amount"] == 1

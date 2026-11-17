@@ -1,7 +1,36 @@
 export async function mountRelationships(root) {
   const $ = s => root.querySelector(s);
   const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-  const labels = {growth_enabled:'开启亲密度增长',applications_enabled:'允许新绑定申请',growth_percent:'增长概率（%）',growth_amount:'单次增长值',threshold:'绑定门槛',fee:'绑定费用',expiry_hours:'申请有效小时',relationship_limit:'每人关系上限（空为不限）',pending_limit:'发出申请上限',rebind_cooldown_hours:'重绑冷却小时'};
+  const fields = {
+    growth_enabled: {label:'开启亲密度增长'},
+    applications_enabled: {label:'允许新绑定申请'},
+    chop_intimacy_gain: {label:'普通凿', unit:'点', max:100},
+    critical_intimacy_gain: {label:'暴击', unit:'点', max:100},
+    climax_intimacy_gain: {label:'高潮额外增长', unit:'点', max:100},
+    game_intimacy_gain: {label:'小游戏', unit:'点', max:100},
+    random_event_intimacy_gain: {label:'随机事件达标奖励', unit:'点', max:100},
+    daily_decay: {label:'每日基础衰减', unit:'点', max:100},
+    break_decay_step: {label:'断凿递增衰减', unit:'点', max:100},
+    auto_end_threshold: {label:'自动解除阈值', unit:'点', max:100, hint:'亲密度低于此值时自动解除关系'},
+    spring_price: {label:'春药价格', unit:'摸鱼币', max:999999},
+    viagra_price: {label:'伟哥价格', unit:'摸鱼币', max:999999},
+    daily_restock_quantity: {label:'每日补货数量', unit:'份 / 商品', max:999999},
+    restock_time: {label:'每日补货时间', hint:'北京时间'},
+    threshold: {label:'绑定所需亲密度', unit:'点', min:1, max:100},
+    fee: {label:'绑定费用', unit:'摸鱼币', max:999999},
+    expiry_hours: {label:'申请有效期', unit:'小时', min:1, max:720},
+    relationship_limit: {label:'每人关系上限', unit:'条', min:1, max:10000, hint:'留空表示不限；不影响已有关系'},
+    pending_limit: {label:'待处理申请上限', unit:'份 / 人', min:1, max:100},
+    rebind_cooldown_hours: {label:'重新绑定冷却', unit:'小时', max:720},
+    growth_percent: {label:'兼容增长概率', unit:'%', max:100},
+    growth_amount: {label:'兼容单次增长值', unit:'点', max:100},
+  };
+  const groups = [
+    {title:'亲密度增长', description:'按触发类型设置增长值，亲密度最高为 100。', keys:['chop_intimacy_gain','critical_intimacy_gain','climax_intimacy_gain','game_intimacy_gain','random_event_intimacy_gain']},
+    {title:'每日衰减', description:'断凿时在基础衰减上逐日递增。', keys:['daily_decay','break_decay_step','auto_end_threshold']},
+    {title:'商品与定时补货', description:'分别设置商品价格，按北京时间统一补货。', keys:['spring_price','viagra_price','daily_restock_quantity','restock_time']},
+    {title:'关系绑定', description:'设置申请门槛、费用和数量限制。', keys:['threshold','fee','expiry_hours','relationship_limit','pending_limit','rebind_cooldown_hours']},
+  ];
   let data;
   const key = () => {
     if (typeof globalThis.crypto?.randomUUID === 'function') return globalThis.crypto.randomUUID();
@@ -44,7 +73,7 @@ export async function mountRelationships(root) {
     catch(e) { notice(`${failure}：${e.message || '网络异常，请稍后重试。'}`, 'error'); }
     finally { if (button) { button.disabled = false; button.textContent = original; } }
   }
-  const table=(headers,rows)=>'<table><thead><tr>'+headers.map(h=>'<th>'+esc(h)+'</th>').join('')+'</tr></thead><tbody>'+ (rows.length?rows.map(r=>'<tr>'+r.map(c=>'<td>'+c+'</td>').join('')+'</tr>').join(''):'<tr><td>暂无记录</td></tr>')+'</tbody></table>';
+  const table=(headers,rows)=>'<table><thead><tr>'+headers.map(h=>'<th>'+esc(h)+'</th>').join('')+'</tr></thead><tbody>'+ (rows.length?rows.map(r=>'<tr>'+r.map(c=>'<td>'+c+'</td>').join('')+'</tr>').join(''):`<tr><td colspan="${headers.length}" class="rel-empty">暂无记录</td></tr>`)+'</tbody></table>';
   function render() {
     const users=Object.fromEntries(data.users.map(u=>[u.id,`${u.name} (${u.number})`])); const name=id=>esc(users[id]||id);
     const search=$('#search').value.trim().toLowerCase(), state=$('#state').value;
@@ -54,10 +83,39 @@ export async function mountRelationships(root) {
     $('#intimacy').innerHTML=table(['员工一','员工二','亲密度'],data.intimacy.filter(matches).map(r=>[name(r.user_a),name(r.user_b),esc(r.value)]));
     $('#audit').innerHTML=table(['时间','操作人','操作','内容'],data.audit.map(r=>[esc(r.created_at),esc(r.actor),esc(r.action),esc(JSON.stringify(r.detail))]));
   }
-  async function load() {data=await request('dashboard');$('#fields').innerHTML=Object.entries(data.settings).map(([k,v])=>`<label>${esc(labels[k])}<input name="${k}" ${typeof v==='boolean'?`type="checkbox" ${v?'checked':''}`:`type="number" value="${v??''}" min="${['growth_amount','threshold','expiry_hours','relationship_limit','pending_limit'].includes(k)?1:0}" ${['growth_amount','growth_percent','threshold'].includes(k)?'max="100"':''}`}></label>`).join('');const options='<option value="">选择员工</option>'+data.users.map(u=>`<option value="${esc(u.id)}">${esc(u.name)} (${u.number})</option>`).join('');$('#user-a').innerHTML=options;$('#user-b').innerHTML=options;render();}
+  function field(key) {
+    if (!(key in data.settings)) return '';
+    const value = data.settings[key], spec = fields[key] || {label:key};
+    if (typeof value === 'boolean') return `<label class="rel-switch"><input name="${esc(key)}" type="checkbox" ${value?'checked':''}><span>${esc(spec.label)}</span></label>`;
+    const hint = spec.hint ? `<small id="rel-hint-${esc(key)}">${esc(spec.hint)}</small>` : '';
+    const attrs = spec.hint ? `aria-describedby="rel-hint-${esc(key)}"` : '';
+    const input = key === 'restock_time'
+      ? `<input name="${key}" type="time" value="${esc(value || '08:00')}" required ${attrs}>`
+      : `<input name="${esc(key)}" type="number" value="${esc(value ?? '')}" min="${spec.min ?? 0}" ${spec.max != null ? `max="${spec.max}"` : ''} step="1" ${key === 'relationship_limit' ? 'placeholder="不限"' : 'required'} ${attrs}>`;
+    return `<label class="rel-field"><span>${esc(spec.label)}</span><span class="rel-input">${input}${spec.unit ? `<span class="rel-unit">${esc(spec.unit)}</span>` : ''}</span>${hint}</label>`;
+  }
+  function settingsFields() {
+    const toggleKeys = ['growth_enabled','applications_enabled'];
+    const advancedKeys = ['growth_percent','growth_amount'];
+    const known = new Set([...toggleKeys, ...advancedKeys, ...groups.flatMap(group => group.keys)]);
+    const otherKeys = Object.keys(data.settings).filter(key => !known.has(key));
+    return `<div class="rel-switches">${toggleKeys.map(field).join('')}</div>`
+      + groups.map(group => `<fieldset class="rel-settings-group"><legend>${group.title}</legend><p class="rel-help">${group.description}</p><div class="rel-fields-grid">${group.keys.map(field).join('')}</div></fieldset>`).join('')
+      + `<details class="rel-advanced"><summary>高级与兼容设置</summary><p class="rel-help">兼容原有增长参数；一般情况下使用上方按类型配置的增长值。</p><div class="rel-fields-grid">${[...advancedKeys, ...otherKeys].map(field).join('')}</div></details>`;
+  }
+  async function load() {
+    data = await request('dashboard');
+    $('#fields').innerHTML = settingsFields();
+    const options='<option value="">选择员工</option>'+data.users.map(u=>`<option value="${esc(u.id)}">${esc(u.name)} (${u.number})</option>`).join('');
+    $('#user-a').innerHTML=options;
+    $('#user-b').innerHTML=options;
+    render();
+  }
   $('#search').oninput=render;$('#state').onchange=render;
-  $('#settings').onsubmit=e=>{e.preventDefault();run(async()=>{const changes={};for(const [k,v] of Object.entries(data.settings)){const el=root.querySelector(`[name="${k}"]`);changes[k]=typeof v==='boolean'?el.checked:k==='relationship_limit'&&el.value===''?null:Number(el.value);}await request('settings','PATCH',changes,data.version);notice('设置已保存，正在更新页面…');await load();},{button:e.submitter || $('#settings').querySelector('button'),success:'设置保存成功。',failure:'设置保存失败，或保存后页面更新失败'});};
+  $('#settings').onsubmit=e=>{e.preventDefault();run(async()=>{const changes={};for(const [k,v] of Object.entries(data.settings)){const el=root.querySelector(`[name="${k}"]`);changes[k]=typeof v==='boolean'?el.checked:k==='relationship_limit'&&el.value===''?null:k==='restock_time'?el.value:Number(el.value);}await request('settings','PATCH',changes,data.version);notice('设置已保存，正在更新页面…');await load();},{button:e.submitter || $('#settings').querySelector('button'),success:'设置保存成功。',failure:'设置保存失败，或保存后页面更新失败'});};
   $('#intimacy-form').onsubmit=e=>{e.preventDefault();run(async()=>{await request('actions','POST',{action:'intimacy',user_a:$('#user-a').value,user_b:$('#user-b').value,value:Number($('#value').value),reason:$('#reason').value});notice('亲密度已保存，正在更新页面…');await load();},{button:e.submitter || $('#intimacy-form').querySelector('button'),success:'亲密度调整保存成功。',failure:'亲密度保存失败，或保存后页面更新失败'});};
   root.addEventListener('click',e=>{const button=e.target.closest('[data-action]');if(!button)return;const reason=prompt('请输入操作原因（将留审计记录）');if(!reason)return;run(async()=>{await request('actions','POST',{action:button.dataset.action,id:Number(button.dataset.id),reason});notice('操作已完成，正在更新页面…');await load();},{button,success:button.dataset.action==='end'?'关系已解除。':'申请已关闭，冻结费用已退回。',failure:'操作失败，或操作后页面更新失败',pending:'处理中…'});});
   await run(load, {success:null, failure:'加载失败，请重新打开亲密关系页面'});
 }
+
+if (document.querySelector('.relationship-admin')) mountRelationships(document);

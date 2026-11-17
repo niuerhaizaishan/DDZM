@@ -426,6 +426,8 @@ def test_king_game_group_command_flow():
     assert "报名已开启" in _latest_reply(factory)
     _group_receive(service, "join-2", "u2", "/加入", now, "king-game")
     _group_receive(service, "join-3", "u3", "/加入", now, "king-game")
+    _group_receive(service, "current", "host", "/当前游戏", now, "king-game")
+    assert "状态：报名中（当前 3 人）" in _latest_reply(factory)
     _group_receive(service, "begin", "host", "/开始", now, "king-game")
     assert "本轮国王" in _latest_reply(factory)
     summary = repository.active_gameplay_summary("host", now, None)
@@ -765,7 +767,7 @@ def _group_receive(service, message_id, sender, content, now, chatroom_id):
     )
 
 
-def test_custom_command_replies_with_four_types_in_monitored_groups():
+def test_custom_command_replies_with_five_types_in_monitored_groups():
     from dzmm_bot.core.schema import OutboundRecord
 
     service, repository, factory = _service()
@@ -784,6 +786,10 @@ def test_custom_command_replies_with_four_types_in_monitored_groups():
         "/小说", "小说", "novel",
         "https://www.ivorune.xyz/novel/66408bb3-60a0-40e1-a434-ee40efee4d27", None, True,
     )
+    repository.create_custom_command(
+        "/游戏", "游戏", "character",
+        "https://www.aikda.com/chat?card=3799452", None, True,
+    )
     task = repository.create_custom_command_image_upload(
         "/tmp/custom.png", "custom.png", "image/png", now,
     )
@@ -796,6 +802,7 @@ def test_custom_command_replies_with_four_types_in_monitored_groups():
         ("/公告", "text", "今天开会", None),
         ("/群入口", "group_invite", "group-code", None),
         ("/小说", "novel", "66408bb3-60a0-40e1-a434-ee40efee4d27", None),
+        ("/游戏", "character", "3799452", None),
         ("/图片", "image", "", "https://cdn.example.com/custom.png"),
     ]
     for index, (command, kind, text, image_url) in enumerate(expected):
@@ -2763,9 +2770,9 @@ def test_balance_inventory_and_shop_require_employee_and_return_persisted_data()
     repository.add_item("工位午睡券", "允许正大光明眯十分钟。", 5, 3)
     _receive(service, "message-4", "platform-xiaoming", "/商店", received_at)
     reply = _latest_reply(factory)
-    assert "#1 初级赠送卡（3 摸鱼币，库存 不限，需 LV2）" in reply
+    assert "#3 初级赠送卡（3 摸鱼币，库存 不限，需 LV2）" in reply
     assert (
-        "#24 工位午睡券（5 摸鱼币，库存 3）\n"
+        "#26 工位午睡券（5 摸鱼币，库存 3）\n"
         "说明：允许正大光明眯十分钟。"
     ) in reply
 

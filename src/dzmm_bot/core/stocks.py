@@ -2,7 +2,8 @@
 
 from copy import deepcopy
 from datetime import datetime, timedelta, time
-from decimal import Decimal, InvalidOperation, ROUND_FLOOR
+from decimal import Decimal, InvalidOperation
+from fractions import Fraction
 import re
 from threading import Lock
 from uuid import UUID, uuid4
@@ -14,16 +15,9 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
 from .schema import BEIJING, StockExchangeRecord, UserRecord
+from .stock_catalog import DEFAULT_SYMBOLS, STOCK_SECTORS
 
-
-DEFAULT_SYMBOLS = [
-    "sh600519", "sz000858", "sh600036", "sh601398", "sh601318", "sh600900",
-    "sz000333", "sz000651", "sz002594", "sz300750", "sh601899", "sh600030",
-    "sh601288", "sh601939", "sh601988", "sh600028", "sh601857", "sh600050",
-    "sh601728", "sh600941", "sh601088", "sh600188", "sh600031", "sz000425",
-    "sh600104", "sh601633", "sz000063", "sz002415", "sz002475", "sz000725",
-    "sh600690", "sh600887", "sh603288", "sh600309", "sh600276", "sh601668",
-]
+STOCK_QUOTE_PAGE_SIZE = 10
 
 
 class StockSettings(BaseModel):
@@ -38,6 +32,8 @@ class StockSettings(BaseModel):
     amounts: list[int] = Field(default_factory=lambda: [10, 30, 50], min_length=1, max_length=10)
     daily_limit: int = Field(default=200, ge=1, le=10000, strict=True)
     holding_limit: int = Field(default=2000, ge=1, le=10000, strict=True)
+    volatility_multiplier: float = Field(default=1, ge=0, le=10, strict=True, allow_inf_nan=False)
+    sell_fee_percent: float = Field(default=3, ge=0, le=100, strict=True, allow_inf_nan=False)
     freshness_seconds: int = Field(default=15, ge=5, le=60, strict=True)
     report_enabled: StrictBool = False
     report_time: str = "15:15"
@@ -80,6 +76,7 @@ def parse_quotes(text):
                 "name": fields[1], "price": str(price), "previous": str(previous),
                 "time": timestamp.isoformat(), "change": fields[32],
                 "volume": int(fields[6]), "security_type": fields[61] if len(fields) > 61 else "",
+                "sector": STOCK_SECTORS.get(symbol, "未分类"),
             }
         except (ValueError, InvalidOperation):
             continue
@@ -107,28 +104,65 @@ class TencentStockFeed:
             return result
 
 
-def proceeds(position, price):
+def decimal_value(value):
+    return Decimal(value.numerator) / Decimal(value.denominator)
+
+
+def position_value_fraction(position, price, volatility_multiplier=1):
+    """Apply the multiplier once to profit, retaining the original principal."""
+    raw = position_shares_fraction(position) * Fraction(price) / Fraction(position.get("yuan_per_coin", 1))
+    multiplier = Fraction(str(volatility_multiplier))
+    if multiplier == 1:
+        return raw
+    basis = position_cost_basis(position)
+    return max(Fraction(0), basis + (raw - basis) * multiplier)
+
+
+def position_value(position, price, volatility_multiplier=1):
+    return decimal_value(position_value_fraction(position, price, volatility_multiplier))
+
+
+def position_cost_basis(position):
+    if "remaining_cost_basis" in position:
+        return Fraction(position["remaining_cost_basis"])
+    if "remaining_shares" in position and "price" in position:
+        # Old partial sales rounded the accounting principal to whole coins.
+        # Recover their exact remaining purchase cost from shares and buy price.
+        return Fraction(position["remaining_shares"]) * Fraction(position["price"]) / Fraction(position.get("yuan_per_coin", 1))
+    return Fraction(position["amount"])
+
+
+def proceeds(position, price, volatility_multiplier=1):
+    value = position_value_fraction(position, price, volatility_multiplier)
+    return value.numerator // value.denominator
+
+
+def position_shares_fraction(position):
+    if "remaining_shares_fraction" in position:
+        return Fraction(position["remaining_shares_fraction"])
     if "remaining_shares" in position:
-        return int((Decimal(position["remaining_shares"]) * Decimal(price) / Decimal(position.get("yuan_per_coin", 1))).to_integral_value(rounding=ROUND_FLOOR))
-    if position.get("purchase_mode") == "amount":
-        return int((Decimal(position["amount"]) * Decimal(price) / Decimal(position["price"])).to_integral_value(rounding=ROUND_FLOOR))
-    if "shares" in position:
-        return int((Decimal(position["shares"]) * Decimal(price) / Decimal(position.get("yuan_per_coin", 1))).to_integral_value(rounding=ROUND_FLOOR))
-    return int((Decimal(position["amount"]) * Decimal(price) / Decimal(position["price"])).to_integral_value(rounding=ROUND_FLOOR))
+        return Fraction(position["remaining_shares"])
+    if position.get("purchase_mode") == "amount" or "shares" not in position:
+        return Fraction(position["amount"]) * Fraction(position.get("yuan_per_coin", 1)) / Fraction(position["price"])
+    return Fraction(position["shares"])
 
 
 def position_shares(position):
-    if "remaining_shares" in position:
-        return Decimal(position["remaining_shares"])
-    if position.get("purchase_mode") == "amount" or "shares" not in position:
-        return Decimal(position["amount"]) * Decimal(position.get("yuan_per_coin", 1)) / Decimal(position["price"])
-    return Decimal(position["shares"])
+    return decimal_value(position_shares_fraction(position))
 
 
-def sale_settlement(position, price):
-    gross = proceeds(position, price)
-    net = gross * 90 // 100
+def fee_percent_text(sell_fee_percent):
+    return format(Decimal(str(sell_fee_percent)).normalize(), 'f')
+
+
+def settle_gross(gross, sell_fee_percent=3):
+    payable = gross * (100 - Fraction(str(sell_fee_percent))) / 100
+    net = payable.numerator // payable.denominator
     return gross, gross - net, net
+
+
+def sale_settlement(position, price, volatility_multiplier=1, sell_fee_percent=3):
+    return settle_gross(proceeds(position, price, volatility_multiplier), sell_fee_percent)
 
 
 def stock_display_name(name):
@@ -136,12 +170,45 @@ def stock_display_name(name):
     return name if len(name) <= 1 else name[0] + "*" + name[-1]
 
 
-def quote_line(stock_code, quote):
+def quote_change(quote, volatility_multiplier=1):
+    return Decimal(quote["change"]) * Decimal(str(volatility_multiplier))
+
+
+def benchmark_line(quote):
+    if quote is None:
+        return "大盘 · 沪深300：行情待补齐"
+    return f"大盘 · 沪深300：{Decimal(quote['price']):.2f} 点 · {Decimal(quote['change']):+.2f}%"
+
+
+def quote_line(stock_code, quote, volatility_multiplier=1):
     if quote is None:
         return f"（{stock_code}）行情待补齐"
-    change = Decimal(quote["change"])
+    change = quote_change(quote, volatility_multiplier)
     marker, arrow = ("🔴", "↑") if change > 0 else ("🟢", "↓") if change < 0 else ("⚪", "➖")
     return f"{marker}{stock_display_name(quote['name'])}（{stock_code}） · ¥{quote['price']} · {change:+.2f}% {arrow}"
+
+
+def stock_quote_lines(symbols, codes, quotes, volatility_multiplier=1):
+    lines, previous_sector = [], None
+    for symbol in symbols:
+        sector = STOCK_SECTORS.get(symbol, "未分类")
+        if sector != previous_sector:
+            lines.append(f"--板块：{sector}--")
+            previous_sector = sector
+        lines.append(quote_line(codes[symbol], quotes.get(symbol), volatility_multiplier))
+    return lines
+
+
+def stock_quote_pages(symbols, codes, quotes, volatility_multiplier, heading, query_time):
+    total = len(symbols)
+    pages = [symbols[start:start + STOCK_QUOTE_PAGE_SIZE] for start in range(0, total, STOCK_QUOTE_PAGE_SIZE)]
+    messages = []
+    for page, selected in enumerate(pages, 1):
+        navigation = f"下一页：/股市 {page + 1}" if page < len(pages) else "首页：/股市 1"
+        footer = f"第{page}/{len(pages)}页 · 本页{len(selected)}支 · 共{total}支 · {navigation}"
+        title = f"📈 第{page}/{len(pages)}页 · 查询{query_time} · 摸鱼交易所"
+        messages.append("\n".join([title] + heading + stock_quote_lines(selected, codes, quotes, volatility_multiplier) + [footer]))
+    return messages
 
 
 def tradable(quote, now, freshness):
@@ -175,6 +242,7 @@ class StockExchangeMixin:
             return
         with self.transaction(), self._session() as session:
             row = self._stock_record(session)
+            settings = StockSettings.model_validate(row.settings).model_dump(mode="json")
             state = deepcopy(row.state)
             existed = day in state["reports"]
             if existed and not refresh:
@@ -192,7 +260,7 @@ class StockExchangeMixin:
                 if not positions and not own_orders:
                     continue
                 complete = all(p["symbol"] in valid for p in positions)
-                value = sum(proceeds(p, valid[p["symbol"]]["price"]) for p in positions) if complete else None
+                value = sum(proceeds(p, valid[p["symbol"]]["price"], settings["volatility_multiplier"]) for p in positions) if complete else None
                 values[uid] = value
                 total_principal += sum(p["amount"] for p in positions)
                 opening = previous.get("values", {}).get(uid)
@@ -213,8 +281,8 @@ class StockExchangeMixin:
             sold_total = sum(o.get("gross", o["paid"]) for o in orders if o["action"] == "卖出")
             fees = sum(o.get("fee", 0) for o in orders if o["action"] == "卖出")
             pool_quotes = [valid[s] for s in settings["symbols"] if s in valid]
-            rising = sum(Decimal(q["change"]) > 0 for q in pool_quotes)
-            falling = sum(Decimal(q["change"]) < 0 for q in pool_quotes)
+            rising = sum(quote_change(q, settings["volatility_multiplier"]) > 0 for q in pool_quotes)
+            falling = sum(quote_change(q, settings["volatility_multiplier"]) < 0 for q in pool_quotes)
             market = f"沪深300（大盘参考）· {index['change']}% {'↑' if Decimal(index['change']) > 0 else '↓' if Decimal(index['change']) < 0 else '➖'}" if index else "沪深300 · 待补齐"
             pool_line = f"股票池 · 🔴{rising}涨 🟢{falling}跌"
             if len(pool_quotes) < len(settings["symbols"]):
@@ -242,7 +310,9 @@ class StockExchangeMixin:
                 if settings["report_enabled"] and str(gid) in (settings.get("report_group_ids") if settings.get("report_group_ids") is not None else settings["group_ids"]) and not existed:
                     outbound = self.enqueue_system_outbound(text, group_chat_id=UUID(gid), destination_chatroom_id=self.group_chat_destination(UUID(gid)))
                     state.setdefault("report_deliveries", []).append({"day": day, "group": gid, "outbound": str(outbound.id), "time": now.isoformat()})
-            state["reports"][day] = {"groups": groups, "personal": personal, "values": values}
+            state["reports"][day] = {"groups": groups, "personal": personal, "values": values,
+                                     "volatility_multiplier": settings["volatility_multiplier"],
+                                     "sell_fee_percent": settings["sell_fee_percent"]}
             row.state = state
 
     def _stock_record(self, session):
@@ -266,7 +336,7 @@ class StockExchangeMixin:
     def get_stock_settings(self):
         with self._session() as session:
             row = self._stock_record(session)
-            return {**row.settings, "pool_balance": row.state["pool"]}
+            return {**StockSettings.model_validate(row.settings).model_dump(mode="json"), "pool_balance": row.state["pool"]}
 
     def set_stock_settings(self, data, actor="系统"):
         settings = StockSettings.model_validate(data).model_dump(mode="json")
@@ -339,20 +409,22 @@ class StockExchangeMixin:
                 complete = True
                 for index, (number, position) in enumerate(holdings, 1):
                     quote = quotes.get(position["symbol"])
-                    value = position_shares(position) * Decimal(quote["price"]) / Decimal(position.get("yuan_per_coin", 1)) if quote else None
-                    principal += position["amount"]
+                    value = position_value(position, quote["price"], settings.volatility_multiplier) if quote else None
+                    cost_basis = decimal_value(position_cost_basis(position))
+                    principal += cost_basis
                     complete = complete and value is not None
                     total += value or 0
-                    rate = f"{Decimal(value - position['amount']) / position['amount'] * 100:+.2f}%" if value is not None else "待补齐"
+                    rate = f"{(value - cost_basis) / cost_basis * 100:+.2f}%" if value is not None else "待补齐"
                     shares = position_shares(position)
-                    lines.append(f"[{index}] {stock_display_name(position['name'])}（{state['stock_codes'][position['symbol']]}）持股 {shares:.4f} · 本金 {position['amount']} · 现值 {format(value, '.2f') if value is not None else '待补齐'}（{rate}）\n持仓编号 H{number}")
+                    cost_text = format(cost_basis, '.0f' if cost_basis == cost_basis.to_integral_value() else '.2f')
+                    lines.append(f"[{index}] {stock_display_name(position['name'])}（{state['stock_codes'][position['symbol']]}）持股 {shares:.4f} · 本金 {cost_text} · 现值 {format(value, '.2f') if value is not None else '待补齐'}（{rate}）")
                 summary = [
                     f"{user.display_name}，你的摸鱼持仓如下：",
                     f"-总持仓: {total:.2f}{currency}" if complete else "-总持仓: 待补齐",
                     f"-持仓盈亏: {total - principal:+.2f}{currency}（{Decimal(total - principal) / principal * 100:+.2f}%）" if complete else "-持仓盈亏: 待补齐",
                     "-持有股票:",
                 ]
-                return "\n".join(summary + lines + ["现值为扣除卖出手续费前的金额，卖出收取10%手续费。"])
+                return "\n".join(summary + lines + [f"现值为扣除卖出手续费前的金额，卖出收取 {fee_percent_text(settings.sell_fee_percent)}% 手续费，扣费后到账向下取整。"])
             if action == "战报":
                 day = args[1] if len(args) > 1 else max(state["reports"], default="")
                 report = state["reports"].get(day)
@@ -369,30 +441,27 @@ class StockExchangeMixin:
                     selected = [s for s in settings.symbols if args[1] in {s[2:], s, state["stock_codes"][s]}]
                     if not selected:
                         return "该股票尚未加入股票池。"
-                footer = []
-                if action != "行情":
-                    pages = (len(selected) + 8) // 9
-                    cursors = state.setdefault("quote_pages", {})
-                    cursor_key = f"{group_id if not direct else 'direct'}:{platform_id}"
-                    page = int(action) if action.isascii() and action.isdigit() else cursors.get(cursor_key, 1) + (1 if action == "下一页" else -1 if action == "上一页" else 0)
-                    if action == "看盘":
-                        page = 1
-                    if page < 1 or page > pages:
-                        return f"已是{'第一页' if page < 1 else '最后一页'}，共 {pages} 页。发送 /股市 1 查看第一页。"
-                    cursors[cursor_key] = page
-                    row.state = state
-                    selected = selected[(page - 1) * 9:page * 9]
-                    navigation = f"下一页：/股市 {page + 1}" if page < pages else "首页：/股市 1"
-                    footer = [f"第{page}/{pages}页 · 本页{len(selected)}支 · 共{len(settings.symbols)}支 · {navigation}"]
                 stamp = max(
                     (datetime.fromisoformat(quotes[symbol]["time"]).astimezone(BEIJING)
                      for symbol in selected if quotes.get(symbol)), default=None,
                 )
                 timestamp = stamp.strftime("%Y-%m-%dT%H:%M:%S") if stamp else "行情时间待补齐"
-                return "\n".join([f"📈 摸鱼交易所（{timestamp}）"] + [
-                    quote_line(state["stock_codes"][symbol], quotes.get(symbol))
-                    for symbol in selected
-                ] + footer)
+                market_line = benchmark_line(quotes.get("sh000300"))
+                heading = [f"行情更新：{timestamp}", market_line]
+                if action == "行情":
+                    return "\n".join(["📈 摸鱼交易所"] + heading + stock_quote_lines(selected, state["stock_codes"], quotes, settings.volatility_multiplier))
+                messages = stock_quote_pages(selected, state["stock_codes"], quotes, settings.volatility_multiplier, heading, now.strftime("%m-%d %H:%M:%S"))
+                cursors = state.setdefault("quote_pages", {})
+                cursor_key = f"{group_id if not direct else 'direct'}:{platform_id}"
+                previous = min(max(cursors.get(cursor_key, 1), 1), len(messages))
+                page = int(action) if action.isascii() and action.isdigit() else previous + (1 if action == "下一页" else -1 if action == "上一页" else 0)
+                if action == "看盘":
+                    page = 1
+                if page < 1 or page > len(messages):
+                    return f"已是{'第一页' if page < 1 else '最后一页'}，共 {len(messages)} 页。发送 /股市 1 查看第一页。"
+                cursors[cursor_key] = page
+                row.state = state
+                return messages[page - 1]
             if action not in {"买入", "卖出"}:
                 return "发送 /帮助 股市 查看买卖方法。"
             if action == "卖出" and len(args) == 3:
@@ -409,24 +478,24 @@ class StockExchangeMixin:
                     key=lambda item: (item[1]["date"], item[0]),
                 )
                 price = Decimal(quote["price"])
-                available = sum((position_shares(p) * price / Decimal(p.get("yuan_per_coin", 1)) for _, p in positions), Decimal(0))
-                requested = available if args[2] == "全部" else Decimal(args[2])
-                if available <= 0:
+                available = sum((position_value_fraction(p, price, settings.volatility_multiplier) for _, p in positions), Fraction(0))
+                sell_all = args[2] == "全部"
+                requested = available if sell_all else Fraction(args[2])
+                if not positions or (available <= 0 and not sell_all):
                     return "这只股票暂无可卖部分。当天买的股票，下个交易日才能卖出。"
                 if requested > available:
-                    return f"可卖金额不足，当前扣费前可卖 {available:.2f} {currency}。"
-                gross = int(requested.to_integral_value(rounding=ROUND_FLOOR))
-                if gross < 1:
+                    return f"可卖金额不足，当前扣费前可卖 {decimal_value(available):.2f} {currency}。"
+                gross = requested.numerator // requested.denominator
+                if gross < 1 and not sell_all:
                     return "可卖金额不足 1 币，请稍后再卖。"
-                paid = gross * 90 // 100
-                fee = gross - paid
+                gross, fee, paid = settle_gross(gross, settings.sell_fee_percent)
                 if state["pool"] < paid:
                     return "结算资金暂不足，持仓保留，请稍后再卖。"
                 remaining = requested
                 basis = 0
                 for number, p in positions:
-                    value = position_shares(p) * price / Decimal(p.get("yuan_per_coin", 1))
-                    if remaining <= 0:
+                    value = position_value_fraction(p, price, settings.volatility_multiplier)
+                    if remaining <= 0 and not sell_all:
                         break
                     portion = min(remaining, value)
                     record = state["positions"][number]
@@ -434,17 +503,24 @@ class StockExchangeMixin:
                         basis += p["amount"]
                         record["sold"] = now.isoformat()
                     else:
-                        original_shares = position_shares(p)
-                        allocated = int((Decimal(p["amount"]) * portion / value).to_integral_value(rounding=ROUND_FLOOR))
+                        original_shares = position_shares_fraction(p)
+                        allocated = int(Fraction(p["amount"]) * portion / value)
                         basis += allocated
+                        # Preserve the exact residual ratios so another sale cannot
+                        # lose a coin when a repeating decimal is rounded down.
+                        record["remaining_cost_basis"] = str(position_cost_basis(p) * (value - portion) / value)
                         record["amount"] -= allocated
-                        record["remaining_shares"] = str(original_shares * (value - portion) / value)
+                        remaining_shares = original_shares * (value - portion) / value
+                        record["remaining_shares_fraction"] = str(remaining_shares)
+                        record["remaining_shares"] = str(decimal_value(remaining_shares))
                     remaining -= portion
                 state["pool"] -= paid
-                result = f"✅ 卖出成功\n{stock_display_name(quote['name'])}（{state['stock_codes'][symbol]}）· 卖出 {gross} 币\n手续费 {fee} 币，到账 {paid} 币。"
+                result = f"✅ 卖出成功\n{stock_display_name(quote['name'])}（{state['stock_codes'][symbol]}）· 卖出 {gross} 币\n手续费 {fee} 币，到账 {paid} 币（费率 {fee_percent_text(settings.sell_fee_percent)}%，到账向下取整）。"
                 state["orders"][order_id] = {
                     "user": str(user.id), "action": "卖出", "symbol": symbol, "name": quote["name"],
                     "price": quote["price"], "quote_time": quote["time"], "amount": basis,
+                    "volatility_multiplier": settings.volatility_multiplier,
+                    "sell_fee_percent": settings.sell_fee_percent,
                     "gross": gross, "fee": fee, "paid": paid, "done": now.isoformat(), "result": result,
                 }
                 self._apply_balance_change(user, paid, "stock_sell", now, memo=f"股市订单 {order_id} {symbol}")
@@ -500,7 +576,9 @@ class StockExchangeMixin:
                     return "该持仓已卖出。"
                 if position["date"] >= now.date().isoformat():
                     return "这部分股票是今天买的，下个交易日才能卖出。"
-            order = {**order, "price": quote["price"], "name": quote["name"], "quote_time": quote["time"]}
+            order = {**order, "price": quote["price"], "name": quote["name"], "quote_time": quote["time"],
+                     "volatility_multiplier": settings.volatility_multiplier,
+                     "sell_fee_percent": settings.sell_fee_percent}
             if order["action"] == "买入":
                 number = uuid4().hex[:12]
                 state["positions"][number] = {**order, "date": now.date().isoformat(), "group": str(settings.group_ids[0])}
@@ -509,13 +587,13 @@ class StockExchangeMixin:
                 state["pool"] += order["amount"]
                 result = f"✅ 买入成功\n{stock_display_name(order['name'])}（{state['stock_codes'][order['symbol']]}）· 花费 {order['amount']} 币\n下个交易日可卖出。\n查看股票：/我的持仓"
             else:
-                gross, fee, paid = sale_settlement(position, order["price"])
+                gross, fee, paid = sale_settlement(position, order["price"], settings.volatility_multiplier, settings.sell_fee_percent)
                 if state["pool"] < paid:
                     return "结算资金暂不足，持仓保留，请稍后重新获取卖出报价。"
                 state["pool"] -= paid
                 state["positions"][order["position"]]["sold"] = now.isoformat()
                 order["gross"], order["fee"] = gross, fee
-                result = f"✅ 卖出成功\n{stock_display_name(order['name'])}（{state['stock_codes'][order['symbol']]}）· 卖出 {gross} 币\n手续费 {fee} 币，到账 {paid} 币。"
+                result = f"✅ 卖出成功\n{stock_display_name(order['name'])}（{state['stock_codes'][order['symbol']]}）· 卖出 {gross} 币\n手续费 {fee} 币，到账 {paid} 币（费率 {fee_percent_text(settings.sell_fee_percent)}%，到账向下取整）。"
             self._apply_balance_change(user, paid, "stock_buy" if paid < 0 else "stock_sell", now, memo=f"股市订单 {order_id} {order['symbol']}")
             order["done"], order["paid"] = now.isoformat(), paid
             order["result"] = result
@@ -532,7 +610,7 @@ class StockExchangeMixin:
             quotes, feed_error = {}, "行情暂不可用，请稍后刷新"
         with self._session() as session:
             row = self._stock_record(session)
-            state, settings = deepcopy(row.state), dict(row.settings)
+            state, settings = deepcopy(row.state), StockSettings.model_validate(row.settings).model_dump(mode="json")
             users = {str(u.id): u for u in session.scalars(select(UserRecord))}
             orders = [{**o, "id": key, "employee": users[o['user']].display_name if o['user'] in users else "已删除员工"}
                       for key, o in state['orders'].items() if o.get('done')]
@@ -542,11 +620,13 @@ class StockExchangeMixin:
                 if p.get('sold'):
                     continue
                 q = quotes.get(p['symbol'])
-                value = position_shares(p) * Decimal(q['price']) / Decimal(p.get('yuan_per_coin', 1)) if q else None
+                value = position_value(p, q['price'], settings['volatility_multiplier']) if q else None
+                cost_basis = decimal_value(position_cost_basis(p))
                 holdings.append({**p, 'id': key, 'code': state['stock_codes'][p['symbol']],
                     'employee': users[p['user']].display_name if p['user'] in users else '已删除员工',
+                    'cost_basis': str(cost_basis),
                     'value': str(value) if value is not None else None,
-                    'profit': str(value - p['amount']) if value is not None else None,
+                    'profit': str(value - cost_basis) if value is not None else None,
                     'can_sell': p['date'] < now.date().isoformat()})
             deliveries = []
             for d in state.get('report_deliveries', []):
@@ -559,6 +639,9 @@ class StockExchangeMixin:
             groups = [{'id': str(g.id), 'name': g.name} for g in session.scalars(select(GroupChatRecord).where(GroupChatRecord.deleted_at.is_(None)))]
             return {
                 'settings': {**settings, 'pool_balance': state['pool']}, 'groups': groups,
+                'benchmark_line': benchmark_line(quotes.get('sh000300')),
+                'quote_page_size': STOCK_QUOTE_PAGE_SIZE,
+                'query_time': now.strftime('%m-%d %H:%M:%S'),
                 'summary': {'traders': len({o['user'] for o in today}), 'trades': len(today),
                     'bought': sum(-o['paid'] for o in today if o['action']=='买入'),
                     'sold': sum(o.get('gross',o['paid']) for o in today if o['action']=='卖出'),
@@ -568,7 +651,10 @@ class StockExchangeMixin:
                     'pool': state['pool'], 'status': '已暂停' if not settings['enabled'] else '交易中' if market_open else '休市',
                     'quote_time': max((q['time'] for q in quotes.values()),default=None), 'feed_error':feed_error},
                 'stocks': [{'symbol':symbol, 'code':state['stock_codes'][symbol], 'paused':symbol in settings.get('paused_symbols',[]),
-                            **quotes.get(symbol,{})} for symbol in settings['symbols']],
+                            **quotes.get(symbol,{}), 'sector': STOCK_SECTORS.get(symbol, '未分类'),
+                            **({'raw_change': quotes[symbol]['change'],
+                                'change': str(quote_change(quotes[symbol], settings['volatility_multiplier']))}
+                               if symbol in quotes else {})} for symbol in settings['symbols']],
                 'orders': sorted(orders,key=lambda o:o['done'],reverse=True), 'holdings':holdings,
                 'employees':[{'id':uid,'name':u.display_name,'number':u.employee_number,'balance':u.balance,
                     'daily_bought':sum(-o['paid'] for o in today if o['user']==uid and o['action']=='买入')} for uid,u in users.items()],

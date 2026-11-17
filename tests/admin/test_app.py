@@ -87,6 +87,8 @@ class FakeCore:
             "onboarding_bonus": 0,
             "checkin_reward": 5,
             "weekly_attendance_reward": 5,
+            "season_title_minimum_rank_order": 8,
+            "season_title_daily_reward": 5,
             "company_story_novel_url": None,
             "reset_time_label": "北京时间 00:00",
         }
@@ -132,8 +134,21 @@ class FakeCore:
             "action_timeout_seconds": 120,
             "small_blind_percent": 5,
             "big_blind_percent": 10,
+            "rake_percent": 20,
         }
     )
+    club_economy_settings: dict = field(
+        default_factory=lambda: {
+            "items": [
+                {"game": game, "coin_stakes": [5, 10, 20], "rake_percent": 20}
+                for game in (
+                    "mahjong", "chess", "doudizhu", "drawguess",
+                    "texas", "zhajinhua", "blackjack", "niuniu",
+                )
+            ]
+        }
+    )
+
     dark_market_settings: dict = field(
         default_factory=lambda: {
             "enabled": True,
@@ -358,8 +373,9 @@ class FakeCore:
             "submission_enabled": True,
             "submission_draft_timeout_minutes": 30,
             "submission_max_participants": 99,
-            "submission_default_target_rounds": 10,
-            "submission_default_event_reward": 6,
+            "submission_default_target_rounds": 20,
+            "submission_default_event_reward": 30,
+            "global_completion_reward": 30,
             "submission_approval_reward": 10,
             "tipping_duration_seconds": 120,
         }
@@ -943,6 +959,18 @@ class FakeCore:
     def set_texas_holdem_settings(self, settings):
         self.texas_holdem_settings = settings
         return self.texas_holdem_settings
+
+
+
+    def get_club_economy_settings(self):
+        return self.club_economy_settings
+
+    def set_club_economy_settings(self, settings):
+        self.club_economy_settings["items"] = [
+            settings if item["game"] == settings["game"] else item
+            for item in self.club_economy_settings["items"]
+        ]
+        return settings
 
     def get_dark_market_settings(self):
         return self.dark_market_settings
@@ -2137,14 +2165,15 @@ def test_admin_custom_command_image_upload_and_rejects_invalid_file(
     assert list(tmp_path.iterdir()) == [saved]
 
 
-def test_custom_command_ui_has_editor_and_four_reply_types(client, headers):
+def test_custom_command_ui_has_editor_and_five_reply_types(client, headers):
     page = client.get("/", headers=headers).text
     script = client.get("/static/admin.js", headers=headers).text
     assert 'id="add-custom-command"' in page
     assert 'id="custom-command-modal"' in page
     assert 'id="custom-command-image-file"' in page
-    for reply_type in ("text", "image", "group_invite", "novel"):
+    for reply_type in ("text", "image", "group_invite", "novel", "character"):
         assert f'value="{reply_type}"' in page
+    assert "https://www.aikda.com/chat?card=" in script
     assert 'data-custom-command-action="edit"' in script
     assert 'data-custom-command-action="delete"' in script
     assert '"/api/game/custom-commands"' in script
@@ -3248,6 +3277,34 @@ def test_concrete_core_client_gets_and_sets_texas_holdem_settings():
     assert methods == ["GET", "PATCH"]
 
 
+
+
+def test_concrete_core_client_gets_and_sets_club_economy_settings():
+    from dzmm_bot.admin.core_client import CoreClient
+
+    listing = {"items": [{"game": "mahjong", "coin_stakes": [5, 10, 20], "rake_percent": 20}]}
+    update = {"game": "mahjong", "coin_stakes": [10, 50], "rake_percent": 15}
+
+    def handle(request):
+        assert request.headers["X-Core-Token"] == "core-secret"
+        assert request.url.path == "/internal/game/club/economy-settings"
+        if request.method == "PATCH":
+            assert json.loads(request.content) == update
+            return httpx.Response(200, json=update)
+        return httpx.Response(200, json=listing)
+
+    core = CoreClient(
+        "unused", "unused",
+        client=httpx.Client(
+            base_url="http://127.0.0.1:18120",
+            headers={"X-Core-Token": "core-secret"},
+            transport=httpx.MockTransport(handle),
+        ),
+    )
+
+    assert core.get_club_economy_settings() == listing
+    assert core.set_club_economy_settings(update) == update
+
 def test_concrete_core_client_uses_dark_market_contract_paths():
     from dzmm_bot.admin.core_client import CoreClient
 
@@ -3604,9 +3661,9 @@ def test_admin_configures_random_event_settings_and_creates_scene(client, header
             "submission_enabled": True,
             "submission_draft_timeout_minutes": 45,
             "submission_max_participants": 88,
-            "submission_default_target_rounds": 12,
-            "submission_default_event_reward": 7,
-            "global_completion_reward": 10,
+            "submission_default_target_rounds": 20,
+            "submission_default_event_reward": 30,
+            "global_completion_reward": 30,
             "submission_approval_reward": 11,
             "tipping_duration_seconds": 180,
             "vote_enabled": True,
@@ -3625,8 +3682,8 @@ def test_admin_configures_random_event_settings_and_creates_scene(client, header
             "name": "茶水间",
             "signup_text": "今天的公司茶水间随机事件来啦，快点加入吧。",
             "openings": ["咖啡机突然发出一声巨响。"],
-            "reward": 4,
-            "target_rounds": 10,
+            "reward": 30,
+            "target_rounds": 20,
             "seats": [{"role": "员工", "capacity": 2}],
         },
     )
@@ -3634,7 +3691,7 @@ def test_admin_configures_random_event_settings_and_creates_scene(client, header
     assert settings.status_code == 200
     assert settings.json()["version"] == 1
     assert core.random_event_settings["submission_draft_timeout_minutes"] == 45
-    assert core.random_event_settings["global_completion_reward"] == 10
+    assert core.random_event_settings["global_completion_reward"] == 30
     assert core.random_event_settings["tipping_duration_seconds"] == 180
     assert core.random_event_settings["vote_enabled"] is True
     assert core.random_event_settings["vote_close_offset_minutes"] == 15
@@ -3669,8 +3726,8 @@ def test_admin_random_event_submission_review_is_visible_and_actionable(
                     {"name": "档案室", "opening_text": "{调查员}开始寻找文件。"}
                 ],
             },
-            "target_rounds": 10,
-            "event_reward": 6,
+            "target_rounds": 20,
+            "event_reward": 30,
             "approval_reward": 10,
             "submitter": {"display_name": "投稿人", "employee_number": 15},
             "submitted_at": "2026-08-15T10:00:00+08:00",
@@ -4038,8 +4095,8 @@ def test_admin_updates_random_event_scene_with_named_events(client, headers):
             "name": "茶水间",
             "signup_text": "报名",
             "events": [{"name": "咖啡事故", "opening_text": "开场"}],
-            "reward": 1,
-            "target_rounds": 1,
+            "reward": 30,
+            "target_rounds": 20,
             "seats": [{"role": "员工", "capacity": 1}],
         },
     )
@@ -4129,6 +4186,57 @@ def test_admin_rejects_invalid_texas_holdem_settings_before_relay(client, header
     assert response.status_code == 422
     assert core.texas_holdem_settings == original
 
+
+
+
+
+
+
+
+def test_admin_proxies_versioned_club_economy_settings(client, headers, core):
+    initial = client.get("/api/game/club/economy-settings", headers=headers)
+    assert initial.status_code == 200
+    assert len(initial.json()["items"]) == 8
+    payload = {"game": "mahjong", "coin_stakes": [10, 50, 100], "rake_percent": 15}
+
+    updated = client.patch(
+        "/api/game/club/economy-settings",
+        headers={
+            **headers,
+            "If-Match": str(initial.json()["version"]),
+            "Idempotency-Key": "club-economy-mahjong-1",
+        },
+        json=payload,
+    )
+
+    assert updated.status_code == 200
+    assert updated.json()["coin_stakes"] == [10, 50, 100]
+    assert core.club_economy_settings["items"][0] == payload
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"game": "unknown", "coin_stakes": [5], "rake_percent": 20},
+        {"game": "mahjong", "coin_stakes": [10, 5], "rake_percent": 20},
+        {"game": "mahjong", "coin_stakes": [5, 5], "rake_percent": 20},
+        {"game": "mahjong", "coin_stakes": [1, 2, 3, 4, 5, 6, 7], "rake_percent": 20},
+        {"game": "mahjong", "coin_stakes": [5], "rake_percent": 101},
+    ],
+)
+def test_admin_rejects_invalid_club_economy_settings(client, headers, core, payload):
+    initial = client.get("/api/game/club/economy-settings", headers=headers)
+    original = json.loads(json.dumps(core.club_economy_settings))
+    response = client.patch(
+        "/api/game/club/economy-settings",
+        headers={
+            **headers,
+            "If-Match": str(initial.json()["version"]),
+            "Idempotency-Key": f"club-economy-invalid-{payload['game']}-{payload['rake_percent']}",
+        },
+        json=payload,
+    )
+    assert response.status_code == 422
+    assert core.club_economy_settings == original
 
 def test_admin_proxies_dark_market_settings_history_and_force_delist(
     client, headers, core
@@ -4462,13 +4570,34 @@ def test_texas_holdem_admin_surface_has_settings_and_public_table_state():
     assert 'id="texas-holdem-session-card"' in page
     assert 'id="edit-texas-holdem-settings"' in page
     assert 'id="texas-holdem-enabled"' in page
+    assert 'id="texas-holdem-rake"' in page
     assert 'id="save-texas-holdem-settings"' in page
     assert "底牌不会出现在管理端" in page
     assert "/api/game/texas-holdem/settings" in script
+    assert 'document.querySelector("#texas-holdem-rake").value = settings.rake_percent' in script
+    assert 'rake_percent: Number(document.querySelector("#texas-holdem-rake").value)' in script
     assert '.filter((item) => item.game_type === "texas_holdem")' in script
     assert "games.map((game) =>" in script
     assert "hole_cards" not in script
 
+
+
+
+def test_club_economy_admin_surface_has_all_game_controls():
+    root = Path(__file__).resolve().parents[2]
+    page = (root / "src/dzmm_bot/admin/templates/index.html").read_text(encoding="utf-8")
+    script = (root / "src/dzmm_bot/admin/static/admin.js").read_text(encoding="utf-8")
+
+    assert 'id="club-economy-settings-card"' in page
+    assert 'id="club-economy-settings-modal"' in page
+    assert 'id="club-economy-stakes"' in page
+    assert 'id="club-economy-rake"' in page
+    assert "/api/game/club/economy-settings" in script
+    for label in (
+        "摸鱼麻将", "群聊象棋", "斗地主", "你画我猜", "德州扑克",
+        "炸金花", "21 点", "斗牛",
+    ):
+        assert label in script
 
 def test_memory_guild_admin_surface_has_current_history_and_force_end_controls():
     root = Path(__file__).resolve().parents[2]
@@ -4574,8 +4703,8 @@ def test_admin_can_read_and_steer_the_random_event_vote(core, client, headers):
                 "scene_name": "茶水间",
                 "event_name": "咖啡事故",
                 "seat_summary": "主持 × 1",
-                "reward": 6,
-                "target_rounds": 3,
+                "reward": 30,
+                "target_rounds": 20,
                 "votes": 2,
                 "voters": ["投票甲", "投票乙"],
             },

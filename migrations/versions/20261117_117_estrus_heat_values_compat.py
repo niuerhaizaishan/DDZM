@@ -1,4 +1,8 @@
-"""Make estrus heat tier values configurable and raise defaults.
+"""Apply heat values after joining the historical migration chains.
+
+The original local heat patch reused the upstream workstation revision ID
+20261016_105. Keep that historical ID for the upstream compatibility node and
+apply this idempotent schema patch here for either previously deployed chain.
 
 - 新增 heat_value_0/1/2 三列：发情值三档概率命中后的实际数值（原硬编码 0/1/2，
   新默认 0/5/10）。
@@ -12,8 +16,8 @@ from alembic import op
 import sqlalchemy as sa
 
 
-revision: str = "20261016_105"
-down_revision: str | None = "20261013_106"
+revision: str = "20261117_117_heat_values_compat"
+down_revision: str | None = "20261117_116_merge_relationship"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

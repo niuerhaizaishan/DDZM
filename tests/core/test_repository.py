@@ -18,6 +18,7 @@ from dzmm_bot.core.bot_accounts import BOT_PLATFORM_IDS
 from dzmm_bot.core.schema import (
     AIActivityEventRecord,
     BEIJING,
+    CommandDefinitionRecord,
     DirectChatRecord,
     NumberBombGameRecord,
     NumberBombMemberRecord,
@@ -115,6 +116,31 @@ def test_command_registry_exposes_exact_enabled_syntax(repository):
     assert commands["/蹦蹦数字炸弹"] == (
         "/蹦蹦数字炸弹；/蹦蹦数字炸弹 积分赛"
     )
+
+
+def test_command_registry_retires_legacy_season_title_rows(repository, now):
+    with repository._session() as session:
+        session.add_all(
+            [
+                CommandDefinitionRecord(
+                    command=command,
+                    syntax=command,
+                    description="旧赛季称号入口",
+                    enabled=True,
+                    is_custom=False,
+                    created_at=now,
+                )
+                for command in ("/赛季称号", "/修改赛季称号")
+            ]
+        )
+
+    repository.ensure_command_definitions()
+
+    commands = {
+        row.command: row.syntax for row in repository.list_command_definitions()
+    }
+    assert commands["/定义赛季称号"] == "/定义赛季称号 称号"
+    assert {"/赛季称号", "/修改赛季称号"}.isdisjoint(commands)
 
 
 def test_custom_command_repository_keeps_builtin_rows_and_supports_lifecycle(repository):
@@ -630,6 +656,38 @@ def _confirm_outbound(repository, delivery_key: str, now, index: int) -> None:
     )
 
 
+def test_texas_holdem_settings_roll_back_when_rake_update_fails(
+    texas_repository, monkeypatch
+):
+    initial = texas_repository.get_texas_holdem_settings()
+
+    def fail_rake_update(*args, **kwargs):
+        raise RuntimeError("injected rake update failure")
+
+    monkeypatch.setattr(
+        texas_repository,
+        "set_club_game_economy_settings",
+        fail_rake_update,
+    )
+
+    with pytest.raises(RuntimeError, match="injected rake update failure"):
+        texas_repository.set_texas_holdem_settings(
+            enabled=False,
+            minimum_players=3,
+            maximum_players=8,
+            minimum_buy_in=30,
+            maximum_buy_in=300,
+            daily_start_limit=2,
+            signup_timeout_seconds=180,
+            action_timeout_seconds=90,
+            small_blind_percent=4,
+            big_blind_percent=8,
+            rake_percent=35,
+        )
+
+    assert texas_repository.get_texas_holdem_settings() == initial
+
+
 def test_texas_holdem_signup_debits_buy_in_and_waiting_exit_refunds(
     texas_repository, now
 ):
@@ -689,6 +747,7 @@ def test_texas_holdem_signup_snapshots_limits_blinds_and_action_timeout(
         action_timeout_seconds=30,
         small_blind_percent=20,
         big_blind_percent=40,
+        rake_percent=50,
     )
 
     started = texas_repository.start_texas_holdem_hand(
@@ -702,6 +761,7 @@ def test_texas_holdem_signup_snapshots_limits_blinds_and_action_timeout(
     with session_factory() as session:
         game = session.get(TexasHoldemGameRecord, started.game_id)
     assert (game.small_blind_amount, game.big_blind_amount) == (1, 2)
+    assert game.rake_percent_snapshot == 50
 
 
 def test_texas_holdem_signup_snapshots_table_capacity(texas_repository, now):
@@ -722,6 +782,7 @@ def test_texas_holdem_signup_snapshots_table_capacity(texas_repository, now):
         action_timeout_seconds=120,
         small_blind_percent=5,
         big_blind_percent=10,
+        rake_percent=20,
     )
 
     assert texas_repository.join_texas_holdem(
@@ -1074,15 +1135,189 @@ def test_texas_holdem_last_unfolded_player_wins_without_public_hole_cards(
         f"{winner_name}：带入20｜牌局投入2｜结算返还21｜净收益 +1"
         in result.public_message
     )
-    assert "系统抽成：0" in result.public_message
+    assert "系统抽水：0（20%）" in result.public_message
     assert "本局资金总额：40" in result.public_message
-    assert "流水校验：收入与支出平衡" in result.public_message
+    assert "流水校验：玩家结算40+系统抽水0=本局资金总额40" in result.public_message
     assert texas_repository.find_user(folding).balance == 99
     assert texas_repository.find_user(winner).balance == 101
     with texas_repository._session() as session:
         game = session.get(TexasHoldemGameRecord, started.game_id)
         assert game.state == "settled"
         assert game.settlement_complete is True
+        assert game.rake_percent_snapshot == 20
+        assert game.rake_amount == 0
+
+
+def test_texas_holdem_rake_setting_changes_only_affect_new_hands(
+    texas_repository, now
+):
+    started = _start_two_player_texas_hand(texas_repository, now)
+    texas_repository.set_texas_holdem_settings(
+        enabled=True,
+        minimum_players=2,
+        maximum_players=9,
+        minimum_buy_in=20,
+        maximum_buy_in=200,
+        daily_start_limit=1,
+        signup_timeout_seconds=120,
+        action_timeout_seconds=120,
+        small_blind_percent=5,
+        big_blind_percent=10,
+        rake_percent=100,
+    )
+
+    folding = _texas_current_player(texas_repository, now).platform_id
+    result = _texas_act(texas_repository, folding, "fold", now)
+
+    assert "系统抽水：0（20%）" in result.public_message
+    with texas_repository._session() as session:
+        game = session.get(TexasHoldemGameRecord, started.game_id)
+        assert game.rake_percent_snapshot == 20
+        assert game.rake_amount == 0
+
+
+def test_texas_holdem_tied_winners_split_rake_deterministically_without_touching_stacks(
+    texas_repository, now, monkeypatch
+):
+    from dzmm_bot.core.texas_holdem import HandRank
+
+    _prepare_texas_users(
+        texas_repository, now, "texas-p1", "texas-p2", "texas-p3"
+    )
+    texas_repository.start_texas_holdem_signup(
+        "texas-p1", 20, now, PRIMARY_GROUP_CHAT_ID
+    )
+    texas_repository.join_texas_holdem("texas-p2", now, PRIMARY_GROUP_CHAT_ID)
+    texas_repository.join_texas_holdem("texas-p3", now, PRIMARY_GROUP_CHAT_ID)
+    started = texas_repository.start_texas_holdem_hand(
+        "texas-p1", now, PRIMARY_GROUP_CHAT_ID
+    )
+
+    def tied_rank(cards):
+        return HandRank(0, (14, 13, 12, 11, 9)), tuple(cards[:5])
+
+    monkeypatch.setattr(
+        "dzmm_bot.core.repository.evaluate_best_five", tied_rank
+    )
+    with texas_repository.transaction():
+        with texas_repository._session() as session:
+            game = session.get(TexasHoldemGameRecord, started.game_id)
+            rows = texas_repository._texas_players(session, game.id, lock=True)
+            for player, _ in rows:
+                player.stack = 18
+                player.street_contribution = 2
+                player.total_contribution = 2
+                player.state = "active"
+            first = texas_repository._settle_texas_holdem(
+                session, game, rows, now, reason="showdown"
+            )
+            repeated = texas_repository._settle_texas_holdem(
+                session, game, rows, now, reason="showdown"
+            )
+
+    assert first.status == repeated.status == "settled"
+    assert "系统抽水：0（20%）" in first.public_message
+    assert sorted(
+        texas_repository.find_user(platform_id).balance
+        for platform_id in ("texas-p1", "texas-p2", "texas-p3")
+    ) == [100, 100, 100]
+    with texas_repository._session() as session:
+        game = session.get(TexasHoldemGameRecord, started.game_id)
+        players = list(
+            session.scalars(
+                select(TexasHoldemPlayerRecord)
+                .where(TexasHoldemPlayerRecord.game_id == started.game_id)
+                .order_by(TexasHoldemPlayerRecord.seat_number)
+            )
+        )
+        assert game.rake_amount == 0
+        assert [player.stack for player in players] == [20, 20, 20]
+        assert all(player.stack >= 18 for player in players)
+
+
+def test_texas_holdem_rake_excludes_uncalled_excess(
+    texas_repository, now, monkeypatch
+):
+    from dzmm_bot.core.texas_holdem import HandRank
+
+    started = _start_two_player_texas_hand(texas_repository, now)
+    ranks = iter((HandRank(0, (2,)), HandRank(1, (14, 13, 12, 11))))
+
+    def ordered_ranks(cards):
+        return next(ranks), tuple(cards[:5])
+
+    monkeypatch.setattr(
+        "dzmm_bot.core.repository.evaluate_best_five", ordered_ranks
+    )
+    with texas_repository.transaction():
+        with texas_repository._session() as session:
+            game = session.get(TexasHoldemGameRecord, started.game_id)
+            rows = texas_repository._texas_players(session, game.id, lock=True)
+            (overbettor, overbettor_user), (short_stack, short_stack_user) = rows
+            overbettor_platform = overbettor_user.platform_id
+            short_stack_platform = short_stack_user.platform_id
+            overbettor.stack = 5
+            overbettor.street_contribution = 15
+            overbettor.total_contribution = 15
+            overbettor.state = "active"
+            short_stack.stack = 15
+            short_stack.street_contribution = 5
+            short_stack.total_contribution = 5
+            short_stack.state = "all_in"
+
+            result = texas_repository._settle_texas_holdem(
+                session, game, rows, now, reason="showdown"
+            )
+
+    assert "系统抽水：1（20%）" in result.public_message
+    assert texas_repository.find_user(overbettor_platform).balance == 95
+    assert texas_repository.find_user(short_stack_platform).balance == 104
+    with texas_repository._session() as session:
+        game = session.get(TexasHoldemGameRecord, started.game_id)
+        players = list(
+            session.scalars(
+                select(TexasHoldemPlayerRecord)
+                .where(TexasHoldemPlayerRecord.game_id == started.game_id)
+                .order_by(TexasHoldemPlayerRecord.seat_number)
+            )
+        )
+        assert game.rake_amount == 1
+        assert [player.stack for player in players] == [15, 24]
+
+
+def test_texas_holdem_rakes_winner_profit_not_total_funds(
+    texas_repository, now, monkeypatch
+):
+    from dzmm_bot.core.texas_holdem import HandRank
+
+    started = _start_two_player_texas_hand(texas_repository, now)
+    ranks = iter((HandRank(0, (2,)), HandRank(1, (14, 13, 12, 11))))
+
+    def ordered_ranks(cards):
+        return next(ranks), tuple(cards[:5])
+
+    monkeypatch.setattr(
+        "dzmm_bot.core.repository.evaluate_best_five", ordered_ranks
+    )
+    with texas_repository.transaction():
+        with texas_repository._session() as session:
+            game = session.get(TexasHoldemGameRecord, started.game_id)
+            rows = texas_repository._texas_players(session, game.id, lock=True)
+            for player, _ in rows:
+                player.stack = 0
+                player.street_contribution = 20
+                player.total_contribution = 20
+                player.state = "all_in"
+            result = texas_repository._settle_texas_holdem(
+                session, game, rows, now, reason="showdown"
+            )
+
+    assert "系统抽水：4（20%）" in result.public_message
+    assert "流水校验：玩家结算36+系统抽水4=本局资金总额40" in result.public_message
+    assert sorted(
+        texas_repository.find_user(platform_id).balance
+        for platform_id in ("texas-p1", "texas-p2")
+    ) == [80, 116]
 
 
 def test_texas_holdem_timeout_folds_when_facing_blind(texas_repository, now):
@@ -1151,6 +1386,7 @@ def test_texas_holdem_forced_all_in_blinds_run_out_and_settle(
         action_timeout_seconds=120,
         small_blind_percent=99,
         big_blind_percent=100,
+        rake_percent=20,
     )
     texas_repository.start_texas_holdem_signup(
         "texas-p1", 1, now, PRIMARY_GROUP_CHAT_ID
@@ -4909,6 +5145,37 @@ def test_ai_social_context_loads_latest_thirty_eligible_messages_and_paired_repl
     )
 
 
+def test_ai_social_context_does_not_replace_requester_with_claimed_alias(
+    repository, session_factory, now
+):
+    from dzmm_bot.core.schema import AIAssistantSettingsRecord
+
+    requester, _ = repository.create_user("alias-requester", "墨莲", now, 19)
+    repository.create_user("alias-target", "卡密撒嘛", now, 57)
+    repository.get_ai_assistant_settings()
+    with session_factory.begin() as session:
+        session.get(AIAssistantSettingsRecord, 1).enabled = True
+    inbound, _ = repository.accept_inbound(
+        InboundMessage(
+            "alias-current",
+            requester.platform_id,
+            "@总监事 我是卡密记住了吗",
+            now,
+            chatroom_id="alias-room",
+        )
+    )
+    assert repository.try_enqueue_ai_request(
+        inbound.id, requester.platform_id, inbound.content, now
+    ).state == "queued"
+
+    claim = repository.claim_ai_request("ai-worker", now, 90)
+
+    assert claim is not None
+    assert "昵称：墨莲" in claim.system_prompt
+    assert "员工：墨莲" in claim.system_prompt
+    assert "员工：卡密撒嘛" not in claim.system_prompt
+
+
 def test_ai_social_context_includes_employee_live_state(
     repository, session_factory, now
 ):
@@ -6017,9 +6284,12 @@ def test_blame_automatic_complete_settlement_notice_includes_net_results(
             game.turn_deadline = now.astimezone(BEIJING)
 
     assert repository.run_blame_game_jobs(now) == ["settled"]
-    outbound = repository.claim_outbound("settlement-worker", now, 30)
+    with session_factory() as session:
+        text = session.scalar(select(OutboundRecord.text).where(
+            OutboundRecord.text.startswith(expected_prefix),
+        ))
 
-    assert outbound.text == (
+    assert text == (
         f"{expected_prefix}，甲 背锅，扣除 3 摸鱼币；"
         "乙、丙、丁 获胜，每人获得 1 摸鱼币。"
     )
@@ -9327,7 +9597,7 @@ def test_random_event_lifecycle_rewards_only_completed_participant(
         [("员工", 2)],
     )
     repository.set_random_event_settings(
-        ["10:00"], "{可选身份}", 15, 5, global_completion_reward=5
+        ["10:00"], "{可选身份}", 15, 5, global_completion_reward=30
     )
     first, _ = repository.create_user("u1", "小明", now, 0)
     second, _ = repository.create_user("u2", "小红", now, 0)
@@ -9346,11 +9616,52 @@ def test_random_event_lifecycle_rewards_only_completed_participant(
     assert repository.leave_random_event("u2", now) == "left_without_reward"
 
     with session_factory() as session:
-        assert session.get(UserRecord, first.id).balance == 5
+        assert session.get(UserRecord, first.id).balance == 30
         assert session.get(UserRecord, second.id).balance == 0
         assert session.scalars(select(OutboundRecord)).first() is not None
     assert repository.list_ai_activity_facts("u1")[0].last_result == "win"
     assert repository.list_ai_activity_facts("u2")[0].last_result == "loss"
+
+
+def test_random_event_fixed_rules_require_20_rounds_and_award_30_coins(
+    repository,
+):
+    from dzmm_bot.core.schema import BEIJING
+
+    now = datetime(2026, 8, 6, 10, 0, tzinfo=BEIJING)
+    repository.create_random_event_scene(
+        "统一规则测试场",
+        "报名",
+        ["正式开始。"],
+        30,
+        20,
+        [("员工", 2)],
+    )
+    repository.create_user("fixed-19", "十九轮员工", now, 0)
+    repository.create_user("fixed-20", "二十轮员工", now, 0)
+    repository.schedule_random_events(now)
+    repository.run_random_event_jobs(now)
+    _mark_random_event_signup_notice_sent(repository)
+    assert repository.join_random_event("fixed-19", "员工", now) == "joined"
+    assert repository.join_random_event("fixed-20", "员工", now) == "started"
+
+    for round_number in range(19):
+        repository.record_random_event_round(
+            "fixed-19", now, f"第 {round_number + 1} 轮"
+        )
+    for round_number in range(20):
+        repository.record_random_event_round(
+            "fixed-20", now, f"第 {round_number + 1} 轮"
+        )
+
+    assert repository.leave_random_event("fixed-19", now) == "left_without_reward"
+    assert repository.find_user("fixed-19").balance == 0
+    assert repository.leave_random_event("fixed-20", now) == "rewarded"
+    assert repository.find_user("fixed-20").balance == 30
+    assert [
+        (participant.display_name, participant.base_reward)
+        for participant in repository.random_event_tipping_summary().participants
+    ] == [("十九轮员工", 0), ("二十轮员工", 30)]
 
 
 @pytest.mark.parametrize(
@@ -9762,10 +10073,10 @@ def test_random_event_tip_transfers_real_balance_and_is_idempotent(
         "打赏员工",
         "收款员工",
     )
-    assert (first.sender_balance, first.recipient_balance) == (5, 11)
+    assert (first.sender_balance, first.recipient_balance) == (5, 35)
     assert duplicate.status == "duplicate"
     assert repository.find_user("tip-donor").balance == 5
-    assert repository.find_user("tip-target-1").balance == 11
+    assert repository.find_user("tip-target-1").balance == 35
     with session_factory() as session:
         tips = list(session.scalars(select(RandomEventTipRecord)))
         transactions = list(
@@ -9828,7 +10139,7 @@ def test_random_event_tip_rejections_do_not_change_balance(repository, session_f
         assert result.status == expected
 
     assert repository.find_user("tip-donor").balance == 10
-    assert repository.find_user("tip-target-1").balance == 6
+    assert repository.find_user("tip-target-1").balance == 30
     assert repository.find_user("tip-target-2").balance == 0
     with session_factory() as session:
         assert session.scalar(select(func.count(RandomEventTipRecord.id))) == 0
@@ -10917,8 +11228,8 @@ def test_item_page_returns_newest_records_and_total(repository, session_factory,
 
     items, total = repository.list_active_items_page(3, 20)
 
-    assert total == 44
-    assert [item.name for item in items] == ["物品3", "物品2", "物品1", "物品0"]
+    assert total == 46
+    assert [item.name for item in items] == ["物品5", "物品4", "物品3", "物品2", "物品1", "物品0"]
 
 
 def test_daily_jobs_backfill_current_day_history_and_legacy_checkin_income(

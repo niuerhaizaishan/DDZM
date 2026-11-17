@@ -127,7 +127,10 @@ def test_custom_command_core_api_lifecycle(client, headers):
 
 @pytest.mark.parametrize(
     "command",
-    ["/暗网", "/me", "/第3场", "/选择", "/确认优选投稿", "/确认广告位"],
+    [
+        "/暗网", "/me", "/第3场", "/选择", "/确认优选投稿",
+        "/确认广告位", "/赛季称号", "/修改赛季称号",
+    ],
 )
 def test_custom_command_core_api_rejects_reserved_aliases(client, headers, command):
     response = client.post(
@@ -169,10 +172,43 @@ def test_custom_command_core_api_rejects_bad_share_and_builtin_delete(client, he
         },
     )
     assert bad_share.status_code == 422
+    bad_game = client.post(
+        "/internal/game/custom-commands", headers=headers,
+        json={
+            "command": "/游戏", "description": "游戏入口", "enabled": True,
+            "reply_type": "character",
+            "content": "https://example.com/chat?card=3799452",
+        },
+    )
+    assert bad_game.status_code == 422
     assert client.request(
         "DELETE", "/internal/game/custom-commands", headers=headers,
         json={"old_command": "/打卡"},
     ).status_code == 404
+
+
+@pytest.mark.parametrize(
+    "game_url",
+    [
+        "https://www.aikda.com/chat?card=3799452",
+        "https://www.aikda.com/character/3799452",
+    ],
+)
+def test_custom_command_core_api_normalizes_aikda_game_card_url(
+    client, headers, game_url
+):
+    created = client.post(
+        "/internal/game/custom-commands", headers=headers,
+        json={
+            "command": "/游戏", "description": "游戏入口", "enabled": True,
+            "reply_type": "character",
+            "content": game_url,
+        },
+    )
+
+    assert created.status_code == 201
+    assert created.json()["reply_type"] == "character"
+    assert created.json()["reply_value"] == "3799452"
 
 
 def test_custom_command_image_internal_upload_lifecycle(client, headers, app_context):
@@ -687,6 +723,7 @@ def test_texas_holdem_settings_core_api_round_trip_and_validates_ranges(client, 
         "action_timeout_seconds": 120,
         "small_blind_percent": 5,
         "big_blind_percent": 10,
+        "rake_percent": 20,
     }
     payload = {
         "enabled": False,
@@ -699,6 +736,7 @@ def test_texas_holdem_settings_core_api_round_trip_and_validates_ranges(client, 
         "action_timeout_seconds": 90,
         "small_blind_percent": 4,
         "big_blind_percent": 8,
+        "rake_percent": 35,
     }
     assert client.patch(
         "/internal/game/texas-holdem/settings", headers=headers, json=payload
@@ -707,6 +745,98 @@ def test_texas_holdem_settings_core_api_round_trip_and_validates_ranges(client, 
     assert client.patch(
         "/internal/game/texas-holdem/settings", headers=headers, json=invalid
     ).status_code == 422
+
+
+@pytest.mark.parametrize("rake_percent", [False, True])
+def test_texas_holdem_settings_core_api_rejects_boolean_rake_percent(
+    client, headers, rake_percent
+):
+    payload = client.get(
+        "/internal/game/texas-holdem/settings", headers=headers
+    ).json()
+    payload["rake_percent"] = rake_percent
+
+    assert client.patch(
+        "/internal/game/texas-holdem/settings", headers=headers, json=payload
+    ).status_code == 422
+
+
+
+
+
+
+def test_club_game_economy_settings_core_api_round_trip(client, headers):
+    assert client.get(
+        "/internal/game/club/economy-settings"
+    ).status_code == 401
+    initial = client.get(
+        "/internal/game/club/economy-settings", headers=headers
+    )
+    assert initial.status_code == 200
+    assert initial.json() == {
+        "items": [
+            {"game": game, "coin_stakes": [5, 10, 20], "rake_percent": 20}
+            for game in (
+                "mahjong",
+                "chess",
+                "doudizhu",
+                "drawguess",
+                "texas",
+                "zhajinhua",
+                "blackjack",
+                "niuniu",
+            )
+        ]
+    }
+
+    changed = client.patch(
+        "/internal/game/club/economy-settings",
+        headers=headers,
+        json={
+            "game": "texas",
+            "coin_stakes": [10, 50, 100],
+            "rake_percent": 35,
+        },
+    )
+    assert changed.json() == {
+        "game": "texas",
+        "coin_stakes": [10, 50, 100],
+        "rake_percent": 35,
+    }
+    assert client.get(
+        "/internal/game/texas-holdem/settings", headers=headers
+    ).json()["rake_percent"] == 35
+
+    for coin_stakes in (
+        [], [5, 5], [20, 10], [0, 10], [5, 100000], [1, 2, 3, 4, 5, 6, 7],
+    ):
+        assert client.patch(
+            "/internal/game/club/economy-settings",
+            headers=headers,
+            json={
+                "game": "mahjong",
+                "coin_stakes": coin_stakes,
+                "rake_percent": 20,
+            },
+        ).status_code == 422
+
+def test_legacy_texas_settings_updates_shared_club_rake(client, headers):
+    payload = client.get(
+        "/internal/game/texas-holdem/settings", headers=headers
+    ).json()
+    payload["rake_percent"] = 15
+    assert client.patch(
+        "/internal/game/texas-holdem/settings", headers=headers, json=payload
+    ).status_code == 200
+    settings = client.get(
+        "/internal/game/club/economy-settings", headers=headers
+    ).json()["items"]
+    texas = next(item for item in settings if item["game"] == "texas")
+    assert texas == {
+        "game": "texas",
+        "coin_stakes": [5, 10, 20],
+        "rake_percent": 15,
+    }
 
 
 def test_dark_market_core_api_configures_lists_details_and_force_delists(
@@ -2084,11 +2214,15 @@ def test_game_management_lists_commands_employees_and_shop_items(client, headers
     assert commands.status_code == 200
     actual_commands = {record["command"] for record in commands.json()}
     assert actual_commands == {
+            "/股市", "/亲密度", "/我的亲密度", "/绑定关系", "/同意绑定", "/拒绝绑定", "/撤回绑定",
+            "/我的关系", "/关系详情", "/关系申请", "/修改关系", "/解除关系", "/确认解除关系",
             "/工位背包", "/工位收益表", "/升级工位", "/精修工位", "/切换工位", "/购买装备", "/升级装备", "/装备", "/卸下", "/我的工位", "/工位游戏",
             "/事件投票", "/事件投票情况", "/随机事件时间表", "/象棋", "/斗地主", "/你画我猜", "/club", "/麻将", "/q", "/ban", "/是", "/黑历史", "/删除黑历史", "/下一页",
-            "/我的称号", "/佩戴称号", "/荣誉榜", "/荣誉历史", "/赛季称号", "/修改赛季称号", "/跳开",
+            "/我的称号", "/佩戴称号", "/荣誉榜", "/荣誉历史", "/定义赛季称号", "/跳开",
             "/入职", "/我的物品", "/购买", "/使用", "/邀请参与", "/取消使用", "/同意使用", "/拒绝使用", "/打卡", "/余额", "/修改名称", "/编辑档案", "/编辑档案形象", "/我的档案", "/公司的故事集", "/发奖金", "/发红包", "/抢红包", "/打赏", "/我", "/商店", "/帮助", "/当前游戏", "/加入", "/退出", "/开始", "/跳过", "/摸鱼躲猫猫", "/记忆考核", "/答案", "/继续", "/收手", "/投降", "/队伍1", "/队伍2", "/队伍1人员", "/队伍2人员", "/公会赛场次", "/开始对战", "/上场", "/谁是卧底", "/开始投票", "/投票", "/退出谁是卧底", "/结束游戏", "/甩锅游戏", "/甩锅", "/退出甩锅", "/我有你没有", "/发言", "/扣", "/不扣", "/国王游戏", "/国王游戏数据", "/蹦蹦数字炸弹", "/报数", "/德州扑克", "/看牌", "/过牌", "/跟注", "/加注", "/全下", "/弃牌", "/上架暗网", "/取消上架", "/确认", "/报价", "/公开", "/不公开", "/查看暗网", "/确认收货", "/投诉", "/预约公演", "/我的公演预约", "/取消公演预约", "/公演日程", "/延期", "/end", "/购买彩票", "/彩票", "/我的彩票", "/确认彩票", "/取消彩票", "/彩票验证", "/部门", "/部门人数", "/我的部门人数", "/加入部门", "/切换部门", "/部门申请列表", "/同意部门", "/全部同意部门", "/拒绝部门", "/全部拒绝部门", "/职位", "/晋升", "/晋升申请列表", "/同意", "/全部同意", "/拒绝", "/全部拒绝", "/投稿", "/我的投稿", "/撤回投稿", "/上一步", "/取消投稿", "/确认取消投稿", "/确认投稿", "/继续添加", "/事件完成", "/修改身份", "/删除身份", "/修改事件", "/删除事件", "/设置生日", "/我的生日", "/本月生日", "/随礼", "/大话骰子", "/开骰", "/看骰", "/牌局", "/大话骰子数据", "/真心换真心", "/真心换真心数据", "/问题", "/真心", "/罚款", "/我的罚款", "/我的津贴", "/凿", "/允许被凿", "/拒绝被凿", "/我的凿", "/人气榜", "/设置性别"
             }
+    assert "/定义赛季称号" in actual_commands
+    assert {"/赛季称号", "/修改赛季称号"}.isdisjoint(actual_commands)
     command_records = {record["command"]: record for record in commands.json()}
     for command in ("/部门人数", "/我的部门人数"):
         assert {template["scenario"] for template in command_records[command]["templates"]} == {
@@ -2116,7 +2250,7 @@ def test_game_management_lists_commands_employees_and_shop_items(client, headers
     assert updated_item.json()["category"] == "收藏"
     assert updated_item.json()["daily_purchase_limit"] == 2
     item_page = items.json()
-    assert item_page["total"] == 24
+    assert item_page["total"] == 26
     assert item_page["pages"] == 2
     assert item_page["items"][0] == {
         "public_number": created_item.json()["public_number"],
@@ -2217,9 +2351,9 @@ def test_game_management_returns_paginated_employees_and_items(
     assert len(employees.json()["items"]) == 1
     assert employees.json()["items"][0]["employee_number"] == 1
     assert items.status_code == 200
-    assert items.json()["total"] == 44
+    assert items.json()["total"] == 46
     assert items.json()["pages"] == 3
-    assert len(items.json()["items"]) == 4
+    assert len(items.json()["items"]) == 6
 
 
 def test_shop_admin_activity_and_control_endpoints(app_context, headers):
@@ -2375,6 +2509,8 @@ def test_game_settings_can_be_read_and_updated(client, headers):
         "onboarding_bonus": 0,
         "checkin_reward": 5,
         "weekly_attendance_reward": 5,
+        "season_title_minimum_rank_order": 8,
+        "season_title_daily_reward": 5,
         "company_story_novel_url": None,
         "reset_time_label": "北京时间 00:00",
     }
@@ -2383,6 +2519,8 @@ def test_game_settings_can_be_read_and_updated(client, headers):
         "onboarding_bonus": 3,
         "checkin_reward": 7,
         "weekly_attendance_reward": 9,
+        "season_title_minimum_rank_order": 8,
+        "season_title_daily_reward": 5,
         "company_story_novel_url": None,
         "reset_time_label": "北京时间 00:00",
     }
@@ -2633,6 +2771,23 @@ def test_truth_trade_settings_are_managed_over_core_api(client, headers):
         },
     )
     assert invalid.status_code == 422
+
+
+@pytest.mark.parametrize("tier", [0, 1, 2])
+def test_custom_estrus_heat_values_round_trip_and_apply(client, headers, app_context, tier):
+    from dzmm_bot.core.schema import EstrusSettingsRecord
+
+    path = "/internal/game/estrus/settings"
+    payload = client.get(path, headers=headers).json()
+    payload.update(heat_value_0=3, heat_value_1=7, heat_value_2=13)
+    for index in range(3):
+        payload[f"heat_p{index}"] = 100 if index == tier else 0
+    response = client.patch(path, headers=headers, json=payload)
+    assert response.status_code == 200, response.text
+    assert client.get(path, headers=headers).json()[f"heat_value_{tier}"] == (3, 7, 13)[tier]
+    with app_context.session_factory() as session:
+        gain, _ = app_context.repository._roll_estrus_pair(session.get(EstrusSettingsRecord, 1))
+    assert gain == (3, 7, 13)[tier]
 
 
 def test_estrus_settings_are_managed_over_core_api(client, headers):
@@ -3589,7 +3744,7 @@ def test_random_event_settings_are_available_through_internal_api(client, header
             "signup_allowed_commands": ["/加入", "/退出", "/打卡"],
             "in_progress_allowed_commands": ["/退出", "/打卡"],
             "blocked_message": "当前有随机事件发生，监事不会处理。",
-            "global_completion_reward": 4,
+            "global_completion_reward": 30,
             "tipping_duration_seconds": 75,
         },
     )
@@ -3598,7 +3753,7 @@ def test_random_event_settings_are_available_through_internal_api(client, header
     assert response.json()["schedule_times"] == ["10:00", "14:00"]
     assert response.json()["signup_allowed_commands"] == ["/加入", "/退出", "/打卡"]
     assert response.json()["in_progress_allowed_commands"] == ["/退出", "/打卡"]
-    assert response.json()["global_completion_reward"] == 4
+    assert response.json()["global_completion_reward"] == 30
     assert response.json()["tipping_duration_seconds"] == 75
     for duration in (9, 3601):
         invalid = client.patch(
@@ -3691,8 +3846,8 @@ def test_random_event_scene_is_created_through_internal_api(client, headers):
             "name": "茶水间",
             "signup_text": "今天的公司茶水间随机事件来啦，快点加入吧。",
             "openings": ["咖啡机突然发出一声巨响。"],
-            "reward": 4,
-            "target_rounds": 10,
+            "reward": 30,
+            "target_rounds": 20,
             "seats": [{"role": "员工", "capacity": 2}],
         },
     )
@@ -3708,8 +3863,8 @@ def test_random_event_scene_duplicate_name_returns_clear_validation_error(client
         "name": "茶水间",
         "signup_text": "今天的公司茶水间随机事件来啦，快点加入吧。",
         "openings": ["咖啡机突然发出一声巨响。"],
-        "reward": 4,
-        "target_rounds": 10,
+        "reward": 30,
+        "target_rounds": 20,
         "seats": [{"role": "员工", "capacity": 2}],
     }
     assert (
@@ -3735,8 +3890,8 @@ def test_random_event_scene_requires_a_formal_opening(client, headers):
             "name": "茶水间",
             "signup_text": "今天的公司茶水间随机事件来啦，快点加入吧。",
             "openings": [],
-            "reward": 4,
-            "target_rounds": 10,
+            "reward": 30,
+            "target_rounds": 20,
             "seats": [{"role": "员工", "capacity": 2}],
         },
     )
@@ -3752,8 +3907,8 @@ def test_random_event_scene_api_returns_named_events(client, headers):
             "name": "茶水间",
             "signup_text": "报名",
             "events": [{"name": "咖啡事故", "opening_text": "开场"}],
-            "reward": 1,
-            "target_rounds": 1,
+            "reward": 30,
+            "target_rounds": 20,
             "seats": [{"role": "员工", "capacity": 1}],
         },
     )
@@ -3772,8 +3927,8 @@ def test_today_random_event_can_be_added_and_removed_through_internal_api(
             "name": "茶水间",
             "signup_text": "报名",
             "events": [{"name": "咖啡事故", "opening_text": "开场"}],
-            "reward": 1,
-            "target_rounds": 1,
+            "reward": 30,
+            "target_rounds": 20,
             "seats": [{"role": "员工", "capacity": 1}],
         },
     ).json()

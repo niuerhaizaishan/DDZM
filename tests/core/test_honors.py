@@ -82,6 +82,176 @@ def award(result, key):
     return next(item for item in result["awards"] if item["key"] == key)
 
 
+def prepare_empty_honor_week(context, announce=False):
+    repository, factory = context
+    configure(repository, now=midnight(WEEK), announce=announce)
+    chop(repository, factory, "male-1", 3)
+    return repository.settle_honors(WEEK, "scheduler", SETTLED)
+
+
+def test_backfill_previews_effective_rules_without_changing_empty_results(context):
+    repository, factory = context
+    original = prepare_empty_honor_week(context)
+    pending = configure(repository, now=SETTLED)
+    assert pending["version"] == 2
+    preview = repository.preview_honor_backfill(WEEK, SETTLED)
+    assert preview["mode"] == "backfill"
+    assert preview["config_version"] == 1
+    assert preview["expected_revision"] == 1
+    assert preview["source_effective_week"] == "2026-10-12"
+    assert preview["configuration"]["enabled"]
+    assert entry(preview, "charm_m")["candidates"][0]["score"] == 3
+    assert repository.honor_periods()["items"][0] == original
+    assert not repository.preview_honors(WEEK, SETTLED)["configuration"]["enabled"]
+
+
+def test_backfill_awards_once_preserves_expiry_cursor_and_original_snapshot(context):
+    repository, factory = context
+    original = prepare_empty_honor_week(context, announce=True)
+    before_config = repository.get_honor_config(SETTLED)
+    preview = repository.preview_honor_backfill(WEEK, SETTLED)
+    arguments = (WEEK, "super-admin", SETTLED, preview["preview_digest"], 1, "补发遗漏荣誉")
+    result = repository.backfill_honors(*arguments)
+    assert result["id"] == original["id"]
+    assert result["revision"] == 2
+    assert result["settled_at"] == original["settled_at"]
+    assert result["config_version"] == 1
+    assert award(result, "charm_m")["winner_name"] == "糯糯"
+    assert award(result, "charm_m")["expires_at"].startswith("2026-10-19T00:00:00")
+    assert repository.backfill_honors(*arguments) == result
+    assert repository.my_honors("male-1", SETTLED)["history_counts"] == {"charm_m": 1}
+    assert repository.get_honor_config(SETTLED) == before_config
+    assert repository.preview_honors(WEEK, SETTLED)["backfill"]["reason"] == "补发遗漏荣誉"
+    with factory() as session:
+        audit = session.scalar(select(AuditEventRecord).where(AuditEventRecord.event_type == "honor_backfill"))
+        assert not audit.payload["before"]["snapshot"]["configuration"]["enabled"]
+        assert audit.payload["before"]["config_version"] == 0
+        assert session.scalar(select(func.count()).select_from(HonorAwardRecord)) == 29
+        messages = session.scalars(select(OutboundRecord)).all()
+        assert len(messages) == 1
+        assert "（补发）" in messages[0].text
+    repository.run_honor_jobs(SETTLED + timedelta(hours=9))
+    repository.run_honor_jobs(SETTLED + timedelta(hours=9))
+    repository.backfill_honors(*arguments)
+    with factory() as session:
+        assert session.scalar(select(func.count()).select_from(OutboundRecord)) == 2
+        assert session.scalar(select(func.count()).select_from(AuditEventRecord).where(
+            AuditEventRecord.event_type == "honor_backfill")) == 1
+
+
+@pytest.mark.parametrize("offset", [-7, 7, 14])
+def test_backfill_only_accepts_previous_week(context, offset):
+    repository, _ = context
+    prepare_empty_honor_week(context)
+    with pytest.raises(ValueError, match="上一个完整统计周"):
+        repository.preview_honor_backfill(WEEK + timedelta(days=offset), SETTLED)
+
+
+def test_backfill_rejects_unsettled_and_normally_evaluated_periods(context):
+    repository, _ = context
+    configure(repository)
+    with pytest.raises(ValueError, match="尚未结算"):
+        repository.preview_honor_backfill(WEEK, SETTLED)
+    repository.settle_honors(WEEK, "scheduler", SETTLED)
+    with pytest.raises(HonorConflict, match="不是评选关闭"):
+        repository.preview_honor_backfill(WEEK, SETTLED)
+
+
+def test_backfill_requires_enabled_effective_config(context):
+    repository, _ = context
+    repository.settle_honors(WEEK, "scheduler", SETTLED)
+    configure(repository, now=SETTLED)
+    with pytest.raises(ValueError, match="本周生效规则尚未开启"):
+        repository.preview_honor_backfill(WEEK, SETTLED)
+
+
+def test_backfill_rejects_stale_data_revision_and_empty_reason(context):
+    repository, factory = context
+    original = prepare_empty_honor_week(context)
+    preview = repository.preview_honor_backfill(WEEK, SETTLED)
+    with pytest.raises(ValueError, match="填写原因"):
+        repository.backfill_honors(WEEK, "admin", SETTLED, preview["preview_digest"], 1, " ")
+    with pytest.raises(HonorConflict, match="已变动"):
+        repository.backfill_honors(WEEK, "admin", SETTLED, preview["preview_digest"], 2, "核对")
+    chop(repository, factory, "male-1")
+    with pytest.raises(HonorConflict, match="已变动"):
+        repository.backfill_honors(WEEK, "admin", SETTLED, preview["preview_digest"], 1, "核对")
+    assert repository.honor_periods()["items"][0] == original
+
+
+def test_backfill_failure_rolls_back_replaced_empty_awards(context, monkeypatch):
+    repository, factory = context
+    original = prepare_empty_honor_week(context, announce=True)
+    preview = repository.preview_honor_backfill(WEEK, SETTLED)
+
+    def fail(*args, **kwargs):
+        raise RuntimeError("outbox unavailable")
+
+    monkeypatch.setattr(repository, "enqueue_system_outbound", fail)
+    with pytest.raises(RuntimeError):
+        repository.backfill_honors(WEEK, "admin", SETTLED, preview["preview_digest"], 1, "恢复")
+    assert repository.honor_periods()["items"][0] == original
+    with factory() as session:
+        assert session.scalar(select(func.count()).select_from(AuditEventRecord).where(
+            AuditEventRecord.event_type == "honor_backfill")) == 0
+
+
+@pytest.mark.parametrize("already_issued", ["award", "announcement"])
+def test_backfill_cannot_overwrite_inconsistent_disabled_period(context, already_issued):
+    repository, factory = context
+    original = prepare_empty_honor_week(context)
+    with factory.begin() as session:
+        period = session.get(HonorPeriodRecord, UUID(original["id"]))
+        if already_issued == "announcement":
+            period.announced_at = SETTLED
+        else:
+            record = session.scalar(select(HonorAwardRecord).where(HonorAwardRecord.period_id == period.id))
+            record.user_id = repository.find_user("male-1").id
+    with pytest.raises(HonorConflict, match="已授予称号或已公告"):
+        repository.preview_honor_backfill(WEEK, SETTLED)
+
+
+def test_backfill_grants_checkin_titles_to_all_qualified_users(context):
+    repository, factory = context
+    prepare_empty_honor_week(context)
+    with factory.begin() as session:
+        for platform_id in ("male-1", "male-2"):
+            user = repository.find_user(platform_id)
+            for offset in range(100):
+                day = WEEK + timedelta(days=6 - offset)
+                session.add(DailyCheckinRecord(user_id=user.id, checkin_date=day, checked_in_at=midnight(day)))
+    preview = repository.preview_honor_backfill(WEEK, SETTLED)
+    result = repository.backfill_honors(WEEK, "admin", SETTLED, preview["preview_digest"], 1, "补发打卡成就")
+    for key, days in (("checkin_king", 7), ("checkin_god", 30), ("checkin_immortal", 100)):
+        winners = [row for row in result["awards"] if row["key"] == key and row["user_id"]]
+        assert len(winners) == 2
+        assert all(row["expires_at"].startswith((SETTLED + timedelta(days=days)).date().isoformat()) for row in winners)
+
+
+def test_concurrent_backfill_retries_keep_one_award_and_audit(tmp_path):
+    engine = create_engine(f"sqlite+pysqlite:///{tmp_path / 'concurrent-backfill.db'}",
+                           connect_args={"timeout": 30})
+    Base.metadata.create_all(engine)
+    factory = sessionmaker(engine, expire_on_commit=False)
+    repository = CoreRepository(factory)
+    repository.bootstrap_primary_group("https://www.aikda.com/chat?c=main", INITIAL)
+    repository.get_honor_config(INITIAL)
+    user, _ = repository.create_user("male-1", "糯糯", INITIAL, 100)
+    with factory.begin() as session:
+        session.get(UserRecord, user.id).gender = "male"
+    prepare_empty_honor_week((repository, factory))
+    preview = repository.preview_honor_backfill(WEEK, SETTLED)
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        results = list(executor.map(lambda actor: repository.backfill_honors(
+            WEEK, actor, SETTLED, preview["preview_digest"], 1, "恢复"), ("first", "second")))
+    assert results[0] == results[1]
+    assert repository.my_honors("male-1", SETTLED)["history_counts"] == {"charm_m": 1}
+    with factory() as session:
+        assert session.scalar(select(func.count()).select_from(AuditEventRecord).where(
+            AuditEventRecord.event_type == "honor_backfill")) == 1
+    engine.dispose()
+
+
 def entry(report, key):
     return next(item for item in report["entries"] if item["key"] == key)
 

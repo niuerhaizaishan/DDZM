@@ -23,6 +23,33 @@ def command(repo, who, text, now=NOW):
     return repo.relationship_command(str(who), text, now)
 
 
+def test_my_intimacy_shows_highest_five_and_total_people():
+    service, repo, factory = setup_people()
+    for i, name in enumerate(('丁', '戊', '己', '庚'), 3):
+        _join(service, f'join-{i}', str(i), name, NOW)
+    with repo.transaction(), repo._session() as session:
+        users = list(session.scalars(select(UserRecord).order_by(UserRecord.platform_id)))
+        for other, value in zip(users[1:], (30, 100, 60, 80, 10, 90)):
+            repo._relationship_intimacy(session, users[0].id, other.id).value = value
+    result = command(repo, 0, '/我的亲密度')
+    assert result.splitlines() == [
+        '【我的亲密度】', 'No.1 丙：100/100', 'No.2 庚：90/100',
+        'No.3 戊：80/100', 'No.4 丁：60/100', 'No.5 乙：30/100',
+        '共6人，只展示前5名',
+    ]
+    # Old page arguments must not expose lower-ranked entries.
+    assert command(repo, 0, '/我的亲密度 2') == result
+
+
+def test_my_intimacy_empty_and_short_lists():
+    service, repo, factory = setup_people()
+    short = command(repo, 0, '/我的亲密度')
+    assert short.count('No.') == 2
+    assert short.endswith('共2人，只展示前5名')
+    _join(service, 'join-alone', 'alone', '独行', NOW)
+    assert command(repo, 'alone', '/我的亲密度') == '【我的亲密度】\n暂无记录。\n共0人，只展示前5名'
+
+
 def test_binding_escrow_multi_relationships_titles_and_replay():
     service, repo, factory = setup_people()
     _receive(service, 'bind-1', '0', '/绑定关系 乙 主人 小母狗', NOW)
@@ -258,7 +285,7 @@ def test_manual_potion_activation_daily_attempts_and_replay():
     settings['chopper_rank_quotas'] = {str(r.id): 1 for r in repo.list_ranks()}
     settings['chop_cooldown_seconds'] = 60
     repo.set_estrus_settings(**settings)
-    potion = repo.add_item('春药', '每日/凿的次数+1。', 10, 20)
+    potion = repo.add_item('伟哥', '每日/凿的次数+1。', 10, 20)
     with factory.begin() as session:
         user = session.scalar(select(UserRecord).where(UserRecord.platform_id == '0'))
         inventory = UserItemRecord(user_id=user.id, item_id=potion.id, quantity=5)
@@ -295,7 +322,7 @@ def test_manual_potion_free_first_combo_and_growth():
     settings = asdict(repo.get_estrus_settings())
     settings.update(chopper_rank_quotas={str(r.id): 1 for r in repo.list_ranks()}, combo_chop_enabled=True, chop_cooldown_seconds=0)
     repo.set_estrus_settings(**settings)
-    potion = repo.add_item('春药', '每日/凿的次数+1。', 10, 20)
+    potion = repo.add_item('伟哥', '每日/凿的次数+1。', 10, 20)
     with factory.begin() as session:
         user = session.scalar(select(UserRecord).where(UserRecord.platform_id == '0'))
         session.add(UserItemRecord(user_id=user.id, item_id=potion.id, quantity=3))
@@ -317,7 +344,7 @@ def test_manual_potion_free_priority_and_cooldown_attempt():
     settings = asdict(repo.get_estrus_settings())
     settings.update(chopper_rank_quotas={str(r.id): 1 for r in repo.list_ranks()}, chop_cooldown_seconds=60)
     repo.set_estrus_settings(**settings)
-    potion = repo.add_item('春药', '每日/凿的次数+1。', 10, 20)
+    potion = repo.add_item('伟哥', '每日/凿的次数+1。', 10, 20)
     with factory.begin() as session:
         user = session.scalar(select(UserRecord).where(UserRecord.platform_id == '0'))
         session.add(UserItemRecord(user_id=user.id, item_id=potion.id, quantity=2))

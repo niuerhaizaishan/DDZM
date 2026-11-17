@@ -52,9 +52,8 @@ from .shop_excel import (
 from .workstation import install_workstation_routes
 from .workstation_management import install_workstation_management
 from dzmm_bot.core.honors import (
-    HonorConfigInput, HonorSettleInput, HonorCorrectionInput, HonorGrantInput,
-    HonorRevokeInput, HonorSeasonIssueInput, HonorSeasonPreviewInput,
-    SeasonHonorSettingsInput,
+    HonorConfigInput, HonorSettleInput, HonorBackfillInput, HonorCorrectionInput, HonorGrantInput,
+    HonorRevokeInput,
 )
 
 
@@ -1078,12 +1077,16 @@ def create_app(
             **request.model_dump(mode="json"), "actor": identity.username,
         }))
 
+    @app.get("/api/game/honors/backfill/preview")
+    def honor_backfill_preview(week_start: str,
+                               _: Annotated[AdminIdentity, Depends(require_super_admin)]) -> dict:
+        return forward_integration(lambda: core.honor_get("backfill/preview", {"week_start": week_start}))
+
     @app.post("/api/game/honors/backfill")
-    def honor_backfill(
-        identity: Annotated[AdminIdentity, Depends(require_super_admin)],
-    ) -> dict:
+    def honor_backfill(request: HonorBackfillInput,
+                       identity: Annotated[AdminIdentity, Depends(require_super_admin)]) -> dict:
         return forward_integration(lambda: core.honor_mutate(
-            "backfill", {"actor": identity.username}
+            "backfill", {**request.model_dump(mode="json"), "actor": identity.username}
         ))
 
     @app.get("/api/game/honors/periods")
@@ -1118,29 +1121,6 @@ def create_app(
     def honor_revoke(award_id: UUID, request: HonorRevokeInput,
                      identity: Annotated[AdminIdentity, Depends(require_super_admin)]) -> dict:
         return forward_integration(lambda: core.honor_mutate(f"permanent/{award_id}/revoke", {
-            **request.model_dump(), "actor": identity.username,
-        }))
-
-    @app.post("/api/game/honors/seasons/s1/preview")
-    def honor_season_preview(request: HonorSeasonPreviewInput,
-                             _: Annotated[AdminIdentity, Depends(require_super_admin)]) -> dict:
-        return forward_integration(lambda: core.honor_mutate("seasons/s1/preview", request.model_dump()))
-
-    @app.get("/api/game/honors/seasons/s1/settings")
-    def season_honor_settings(_: Annotated[AdminIdentity, Depends(authorize)]) -> dict:
-        return forward_integration(lambda: core.honor_get("seasons/s1/settings"))
-
-    @app.patch("/api/game/honors/seasons/s1/settings")
-    def update_season_honor_settings(request: SeasonHonorSettingsInput,
-                                     identity: Annotated[AdminIdentity, Depends(require_super_admin)]) -> dict:
-        return forward_integration(lambda: core.honor_mutate("seasons/s1/settings", {
-            **request.model_dump(), "actor": identity.username,
-        }, "PATCH"))
-
-    @app.post("/api/game/honors/seasons/s1/issue")
-    def honor_season_issue(request: HonorSeasonIssueInput,
-                           identity: Annotated[AdminIdentity, Depends(require_super_admin)]) -> dict:
-        return forward_integration(lambda: core.honor_mutate("seasons/s1/issue", {
             **request.model_dump(), "actor": identity.username,
         }))
 
@@ -1347,6 +1327,15 @@ def create_app(
         if not all(key in request for key in required):
             raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "invalid settings")
         settings = {key: request[key] for key in required}
+        current = core.get_game_settings()
+        settings["season_title_minimum_rank_order"] = request.get(
+            "season_title_minimum_rank_order",
+            current.get("season_title_minimum_rank_order", 8),
+        )
+        settings["season_title_daily_reward"] = request.get(
+            "season_title_daily_reward",
+            current.get("season_title_daily_reward", 5),
+        )
         if "company_story_novel_url" in request:
             settings["company_story_novel_url"] = request["company_story_novel_url"]
         return versioned_configuration_response(
@@ -1671,11 +1660,19 @@ def create_app(
             "action_timeout_seconds",
             "small_blind_percent",
             "big_blind_percent",
+            "rake_percent",
         }
-        if set(request) != required:
+        legacy_required = required - {"rake_percent"}
+        if not legacy_required <= set(request) or not set(request) <= required:
             raise HTTPException(
                 status.HTTP_422_UNPROCESSABLE_ENTITY, "invalid settings"
             )
+        if "rake_percent" not in request:
+            current = _relay_core(core.get_texas_holdem_settings)
+            request = {
+                **request,
+                "rake_percent": current.get("rake_percent", 20),
+            }
         integer_fields = required - {"enabled"}
         if not isinstance(request["enabled"], bool) or any(
             not isinstance(request[key], int) or isinstance(request[key], bool)
@@ -1697,6 +1694,7 @@ def create_app(
             <= request["small_blind_percent"]
             < request["big_blind_percent"]
             <= 100
+            and 0 <= request["rake_percent"] <= 100
         ):
             raise HTTPException(
                 status.HTTP_422_UNPROCESSABLE_ENTITY, "invalid settings"
@@ -1711,6 +1709,64 @@ def create_app(
                 )
             ),
             scope="texas-holdem-settings",
+        )
+
+
+
+    @app.get("/api/game/club/economy-settings")
+    def club_economy_settings(
+        _: Annotated[None, Depends(authorize)],
+    ) -> dict:
+        return {
+            **_relay_core(core.get_club_economy_settings),
+            "version": repository.config_version(),
+        }
+
+    @app.patch("/api/game/club/economy-settings")
+    def set_club_economy_settings(
+        request: dict,
+        identity: Annotated[AdminIdentity, Depends(authorize)],
+        idempotency_key: Annotated[
+            str | None, Header(alias="Idempotency-Key")
+        ] = None,
+        if_match: Annotated[str | None, Header(alias="If-Match")] = None,
+    ) -> JSONResponse:
+        games = {
+            "mahjong", "chess", "doudizhu", "drawguess",
+            "texas", "zhajinhua", "blackjack", "niuniu",
+        }
+        if set(request) != {"game", "coin_stakes", "rake_percent"}:
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_ENTITY, "invalid settings"
+            )
+        stakes = request["coin_stakes"]
+        rake = request["rake_percent"]
+        if (
+            request["game"] not in games
+            or not isinstance(stakes, list)
+            or not 1 <= len(stakes) <= 6
+            or any(
+                not isinstance(value, int)
+                or isinstance(value, bool)
+                or not 1 <= value <= 99999
+                for value in stakes
+            )
+            or sorted(set(stakes)) != stakes
+            or not isinstance(rake, int)
+            or isinstance(rake, bool)
+            or not 0 <= rake <= 100
+        ):
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_ENTITY, "invalid settings"
+            )
+        return versioned_configuration_response(
+            identity,
+            idempotency_key,
+            if_match,
+            lambda: _relay_core(
+                lambda: core.set_club_economy_settings(request)
+            ),
+            scope=f"club-economy-settings:{request['game']}",
         )
 
     @app.get("/api/game/dark-market/settings")
