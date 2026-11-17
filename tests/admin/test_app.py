@@ -372,8 +372,9 @@ class FakeCore:
             "submission_enabled": True,
             "submission_draft_timeout_minutes": 30,
             "submission_max_participants": 99,
-            "submission_default_target_rounds": 10,
-            "submission_default_event_reward": 6,
+            "submission_default_target_rounds": 20,
+            "submission_default_event_reward": 30,
+            "global_completion_reward": 30,
             "submission_approval_reward": 10,
             "tipping_duration_seconds": 120,
         }
@@ -3649,9 +3650,9 @@ def test_admin_configures_random_event_settings_and_creates_scene(client, header
             "submission_enabled": True,
             "submission_draft_timeout_minutes": 45,
             "submission_max_participants": 88,
-            "submission_default_target_rounds": 12,
-            "submission_default_event_reward": 7,
-            "global_completion_reward": 10,
+            "submission_default_target_rounds": 20,
+            "submission_default_event_reward": 30,
+            "global_completion_reward": 30,
             "submission_approval_reward": 11,
             "tipping_duration_seconds": 180,
             "vote_enabled": True,
@@ -3670,8 +3671,8 @@ def test_admin_configures_random_event_settings_and_creates_scene(client, header
             "name": "茶水间",
             "signup_text": "今天的公司茶水间随机事件来啦，快点加入吧。",
             "openings": ["咖啡机突然发出一声巨响。"],
-            "reward": 4,
-            "target_rounds": 10,
+            "reward": 30,
+            "target_rounds": 20,
             "seats": [{"role": "员工", "capacity": 2}],
         },
     )
@@ -3679,7 +3680,7 @@ def test_admin_configures_random_event_settings_and_creates_scene(client, header
     assert settings.status_code == 200
     assert settings.json()["version"] == 1
     assert core.random_event_settings["submission_draft_timeout_minutes"] == 45
-    assert core.random_event_settings["global_completion_reward"] == 10
+    assert core.random_event_settings["global_completion_reward"] == 30
     assert core.random_event_settings["tipping_duration_seconds"] == 180
     assert core.random_event_settings["vote_enabled"] is True
     assert core.random_event_settings["vote_close_offset_minutes"] == 15
@@ -3714,8 +3715,8 @@ def test_admin_random_event_submission_review_is_visible_and_actionable(
                     {"name": "档案室", "opening_text": "{调查员}开始寻找文件。"}
                 ],
             },
-            "target_rounds": 10,
-            "event_reward": 6,
+            "target_rounds": 20,
+            "event_reward": 30,
             "approval_reward": 10,
             "submitter": {"display_name": "投稿人", "employee_number": 15},
             "submitted_at": "2026-08-15T10:00:00+08:00",
@@ -4083,8 +4084,8 @@ def test_admin_updates_random_event_scene_with_named_events(client, headers):
             "name": "茶水间",
             "signup_text": "报名",
             "events": [{"name": "咖啡事故", "opening_text": "开场"}],
-            "reward": 1,
-            "target_rounds": 1,
+            "reward": 30,
+            "target_rounds": 20,
             "seats": [{"role": "员工", "capacity": 1}],
         },
     )
@@ -4686,8 +4687,8 @@ def test_admin_can_read_and_steer_the_random_event_vote(core, client, headers):
                 "scene_name": "茶水间",
                 "event_name": "咖啡事故",
                 "seat_summary": "主持 × 1",
-                "reward": 6,
-                "target_rounds": 3,
+                "reward": 30,
+                "target_rounds": 20,
                 "votes": 2,
                 "voters": ["投票甲", "投票乙"],
             },

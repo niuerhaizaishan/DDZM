@@ -9594,7 +9594,7 @@ def test_random_event_lifecycle_rewards_only_completed_participant(
         [("员工", 2)],
     )
     repository.set_random_event_settings(
-        ["10:00"], "{可选身份}", 15, 5, global_completion_reward=5
+        ["10:00"], "{可选身份}", 15, 5, global_completion_reward=30
     )
     first, _ = repository.create_user("u1", "小明", now, 0)
     second, _ = repository.create_user("u2", "小红", now, 0)
@@ -9613,11 +9613,52 @@ def test_random_event_lifecycle_rewards_only_completed_participant(
     assert repository.leave_random_event("u2", now) == "left_without_reward"
 
     with session_factory() as session:
-        assert session.get(UserRecord, first.id).balance == 5
+        assert session.get(UserRecord, first.id).balance == 30
         assert session.get(UserRecord, second.id).balance == 0
         assert session.scalars(select(OutboundRecord)).first() is not None
     assert repository.list_ai_activity_facts("u1")[0].last_result == "win"
     assert repository.list_ai_activity_facts("u2")[0].last_result == "loss"
+
+
+def test_random_event_fixed_rules_require_20_rounds_and_award_30_coins(
+    repository,
+):
+    from dzmm_bot.core.schema import BEIJING
+
+    now = datetime(2026, 8, 6, 10, 0, tzinfo=BEIJING)
+    repository.create_random_event_scene(
+        "统一规则测试场",
+        "报名",
+        ["正式开始。"],
+        30,
+        20,
+        [("员工", 2)],
+    )
+    repository.create_user("fixed-19", "十九轮员工", now, 0)
+    repository.create_user("fixed-20", "二十轮员工", now, 0)
+    repository.schedule_random_events(now)
+    repository.run_random_event_jobs(now)
+    _mark_random_event_signup_notice_sent(repository)
+    assert repository.join_random_event("fixed-19", "员工", now) == "joined"
+    assert repository.join_random_event("fixed-20", "员工", now) == "started"
+
+    for round_number in range(19):
+        repository.record_random_event_round(
+            "fixed-19", now, f"第 {round_number + 1} 轮"
+        )
+    for round_number in range(20):
+        repository.record_random_event_round(
+            "fixed-20", now, f"第 {round_number + 1} 轮"
+        )
+
+    assert repository.leave_random_event("fixed-19", now) == "left_without_reward"
+    assert repository.find_user("fixed-19").balance == 0
+    assert repository.leave_random_event("fixed-20", now) == "rewarded"
+    assert repository.find_user("fixed-20").balance == 30
+    assert [
+        (participant.display_name, participant.base_reward)
+        for participant in repository.random_event_tipping_summary().participants
+    ] == [("十九轮员工", 0), ("二十轮员工", 30)]
 
 
 @pytest.mark.parametrize(
@@ -10029,10 +10070,10 @@ def test_random_event_tip_transfers_real_balance_and_is_idempotent(
         "打赏员工",
         "收款员工",
     )
-    assert (first.sender_balance, first.recipient_balance) == (5, 11)
+    assert (first.sender_balance, first.recipient_balance) == (5, 35)
     assert duplicate.status == "duplicate"
     assert repository.find_user("tip-donor").balance == 5
-    assert repository.find_user("tip-target-1").balance == 11
+    assert repository.find_user("tip-target-1").balance == 35
     with session_factory() as session:
         tips = list(session.scalars(select(RandomEventTipRecord)))
         transactions = list(
@@ -10095,7 +10136,7 @@ def test_random_event_tip_rejections_do_not_change_balance(repository, session_f
         assert result.status == expected
 
     assert repository.find_user("tip-donor").balance == 10
-    assert repository.find_user("tip-target-1").balance == 6
+    assert repository.find_user("tip-target-1").balance == 30
     assert repository.find_user("tip-target-2").balance == 0
     with session_factory() as session:
         assert session.scalar(select(func.count(RandomEventTipRecord.id))) == 0

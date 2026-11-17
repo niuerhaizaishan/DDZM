@@ -763,9 +763,9 @@ _DEFAULT_RANDOM_EVENT_IN_PROGRESS_ALLOWED_COMMANDS = ("/退出", "/事件投票"
 _DEFAULT_RANDOM_EVENT_BLOCKED_MESSAGE = "当前有随机事件发生，监事不会处理。"
 _DEFAULT_RANDOM_EVENT_SUBMISSION_TIMEOUT_MINUTES = 30
 _DEFAULT_RANDOM_EVENT_SUBMISSION_MAX_PARTICIPANTS = 99
-_DEFAULT_RANDOM_EVENT_SUBMISSION_TARGET_ROUNDS = 10
-_DEFAULT_RANDOM_EVENT_SUBMISSION_EVENT_REWARD = 6
-_DEFAULT_RANDOM_EVENT_GLOBAL_COMPLETION_REWARD = 6
+_DEFAULT_RANDOM_EVENT_SUBMISSION_TARGET_ROUNDS = 20
+_DEFAULT_RANDOM_EVENT_SUBMISSION_EVENT_REWARD = 30
+_DEFAULT_RANDOM_EVENT_GLOBAL_COMPLETION_REWARD = 30
 _DEFAULT_RANDOM_EVENT_SUBMISSION_APPROVAL_REWARD = 10
 _DEFAULT_RANDOM_EVENT_TIPPING_DURATION_SECONDS = 120
 # 与 schema.py 的列默认值保持一致；新建设置行时显式落值，免得校验读到未 flush 的 None
@@ -4569,6 +4569,14 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
             raise ValueError("报名超时至少为 1 分钟")
         if not isinstance(reminder_interval_minutes, int) or reminder_interval_minutes < 1:
             raise ValueError("提醒间隔至少为 1 分钟")
+        fixed_submission_values = (
+            ("默认目标轮数", submission_default_target_rounds, 20),
+            ("默认事件奖励", submission_default_event_reward, 30),
+            ("全局完成奖励", global_completion_reward, 30),
+        )
+        for label, value, expected in fixed_submission_values:
+            if value is not None and value != expected:
+                raise ValueError(f"{label}固定为 {expected}")
         with self._session() as session:
             record = session.get(RandomEventSettingsRecord, 1)
             if record is None:
