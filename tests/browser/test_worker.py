@@ -758,6 +758,40 @@ def test_worker_resolves_referral_names_before_dispatching_system_message(contex
     assert gateway.member_directory_calls == [("group-1", False)]
 
 
+def test_worker_resolves_only_inviter_when_join_sender_is_newcomer(context):
+    worker, gateway, _, _, core, _ = context
+    worker.run_once()
+    gateway.member_directory_data["group-1"] = {"甲": "uid-inv"}
+    gateway.message_handler(InboundMessage(
+        "sys-with-newcomer-id", "uid-new",
+        "新人乙 通过 甲 的链接加入了群聊", NOW,
+        source_type="group", chatroom_id="group-1",
+        content_type="system",
+        metadata={
+            "referral": {
+                "newcomer": "新人乙",
+                "newcomer_id": "uid-new",
+                "inviter": "甲",
+            }
+        },
+    ))
+
+    worker.run_once()
+    assert core.submitted_event.wait(timeout=1)
+
+    [submitted] = core.submitted_messages
+    assert submitted.metadata == {
+        "referral": {
+            "newcomer": "新人乙",
+            "newcomer_id": "uid-new",
+            "inviter": "甲",
+            "inviter_id": "uid-inv",
+        },
+        "referral_resolved": True,
+    }
+    assert gateway.member_directory_calls == [("group-1", False)]
+
+
 def test_worker_force_refreshes_member_directory_when_newcomer_is_missing(context):
     """60s TTL 缓存的成员表可能没有刚进群的新人，未命中时强制刷新一次。"""
     worker, gateway, _, _, core, _ = context

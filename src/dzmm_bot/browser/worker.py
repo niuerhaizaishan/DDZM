@@ -460,9 +460,11 @@ class BrowserWorker:
                 break
             newcomer_name = str(referral.get("newcomer") or "").strip()
             inviter_name = str(referral.get("inviter") or "").strip()
-            if newcomer_name:
+            if newcomer_name and not str(
+                referral.get("newcomer_id") or ""
+            ).strip():
                 referral["newcomer_id"] = directory[newcomer_name]
-            if inviter_name:
+            if inviter_name and not str(referral.get("inviter_id") or "").strip():
                 referral["inviter_id"] = directory[inviter_name]
             resolved_message = replace(
                 message,
@@ -481,10 +483,15 @@ class BrowserWorker:
     def _member_directory_for(gateway, chatroom_id: str, referral: dict):
         names = [
             name
-            for key in ("newcomer", "inviter")
+            for key, id_key in (
+                ("newcomer", "newcomer_id"),
+                ("inviter", "inviter_id"),
+            )
             for name in [str(referral.get(key) or "").strip()]
-            if name
+            if name and not str(referral.get(id_key) or "").strip()
         ]
+        if not names:
+            return {}
         try:
             directory = gateway.member_directory(chatroom_id)
         except AikdaAuthenticationError:

@@ -159,7 +159,11 @@ def test_gateway_accepts_system_message_with_metadata():
     message = gateway._pending[0]
     assert message.content_type == "system"
     assert message.metadata == {
-        "referral": {"newcomer": "困乏", "inviter": "ROI"}
+        "referral": {
+            "newcomer": "困乏",
+            "newcomer_id": SYSTEM_SENDER,
+            "inviter": "ROI",
+        }
     }
 
     # 其他 system 文本照放行，但无归因 metadata

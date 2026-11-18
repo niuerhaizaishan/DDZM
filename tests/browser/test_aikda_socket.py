@@ -76,6 +76,7 @@ class FakeRequest:
     def __init__(self, messages=None):
         self.messages = messages or []
         self.messages_by_room = None
+        self.members = []
         self.rooms = []
         self.calls = []
         self.profile = {"id": "bot-1"}
@@ -96,6 +97,8 @@ class FakeRequest:
             if self.messages_by_room is not None:
                 return {"messages": self.messages_by_room.get(payload["chatroomId"], [])}
             return {"messages": self.messages}
+        if procedure == "chatroom.getMembers":
+            return {"members": self.members}
         raise AssertionError(f"unexpected procedure {procedure}")
 
 
@@ -385,6 +388,46 @@ def test_live_target_room_text_event_is_read_once(gateway):
     """Fails if the event handler does not retain a target-room text message."""
     adapter, socket, _ = gateway
     assert adapter.read_new() == []
+
+
+def test_join_system_message_uses_sender_as_newcomer_id(gateway):
+    adapter, socket, _ = gateway
+    assert adapter.read_new() == []
+
+    socket.trigger(
+        "message:new",
+        {
+            "chatroomId": "room-1",
+            "message": {
+                "message_id": "join-1",
+                "sent_by": "newcomer-uid",
+                "sent_at": "2026-08-05T04:00:00Z",
+                "content": {
+                    "type": "system",
+                    "text": "新人乙 通过 甲 的链接加入了群聊",
+                },
+            },
+        },
+    )
+
+    [received] = adapter.read_new()
+    assert received.metadata == {
+        "referral": {
+            "newcomer": "新人乙",
+            "newcomer_id": "newcomer-uid",
+            "inviter": "甲",
+        }
+    }
+
+
+def test_member_directory_requests_enough_members_for_large_groups(gateway):
+    adapter, _, request = gateway
+    request.members = [{"id": "member-1", "fullName": "甲"}]
+
+    assert adapter.member_directory("large-room") == {"甲": "member-1"}
+    assert request.calls == [
+        ("chatroom.getMembers", {"chatroomId": "large-room", "limit": 5000})
+    ]
 
 
 def test_gateway_classifies_nonconfigured_socket_rooms_as_direct(gateway):

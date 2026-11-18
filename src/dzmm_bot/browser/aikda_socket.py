@@ -428,7 +428,7 @@ class AikdaSocketGateway:
             return cached[1]
         data = self._request(
             "chatroom.getMembers",
-            {"chatroomId": chatroom_id, "limit": 1000},
+            {"chatroomId": chatroom_id, "limit": 5000},
         )
         directory: dict[str, str] = {}
         members = data.get("members") if isinstance(data, dict) else None
@@ -672,6 +672,7 @@ class AikdaSocketGateway:
             image_width = image_height = None
             parsed_join = parse_join_system_message(text_content)
             if parsed_join is not None:
+                parsed_join["newcomer_id"] = sent_by
                 metadata = {"referral": parsed_join}
         elif content_type == "image":
             image_url = content.get("url")
