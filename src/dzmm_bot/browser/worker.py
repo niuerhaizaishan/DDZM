@@ -444,8 +444,8 @@ class BrowserWorker:
         retry: list[InboundMessage] = []
         for index, message in enumerate(pending):
             if gateway is None or message.chatroom_id is None:
-                retry.append(message)
-                continue
+                retry.extend(pending[index:])
+                break
             referral = dict(message.metadata["referral"])
             try:
                 directory = self._member_directory_for(
@@ -456,8 +456,8 @@ class BrowserWorker:
                 self._requeue_pending_referrals(retry)
                 raise
             if directory is None:
-                retry.append(message)
-                continue
+                retry.extend(pending[index:])
+                break
             newcomer_name = str(referral.get("newcomer") or "").strip()
             inviter_name = str(referral.get("inviter") or "").strip()
             if newcomer_name:
@@ -1064,6 +1064,7 @@ class BrowserWorker:
     def _recover_browser_session(self) -> None:
         self._session.stop()
         self._gateway = None
+        self._manual_auth_confirmed = False
         self._transition_to_auth_required()
 
     def _execute_command(self, command: WorkerCommand) -> None:

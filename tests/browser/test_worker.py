@@ -785,6 +785,11 @@ def test_worker_retries_referral_when_directory_lookup_fails(context):
     worker.run_once()
     assert core.submitted_ids == []
 
+    gateway.message_handler(InboundMessage("plain-1", "u-1", "普通消息", NOW))
+    assert core.submitted_event.wait(timeout=1)
+    assert core.submitted_ids == ["plain-1"]
+    core.submitted_event.clear()
+
     gateway.member_directory_error = None
     gateway.member_directory_data["group-1"] = {
         "新人乙": "uid-new",
@@ -793,8 +798,8 @@ def test_worker_retries_referral_when_directory_lookup_fails(context):
     worker.run_once()
     assert core.submitted_event.wait(timeout=1)
 
-    assert core.submitted_ids == ["sys-1"]
-    [submitted] = core.submitted_messages
+    assert core.submitted_ids == ["plain-1", "sys-1"]
+    submitted = core.submitted_messages[-1]
     assert submitted.metadata == {
         "referral": {
             "newcomer": "新人乙",
@@ -835,6 +840,29 @@ def test_worker_recovers_auth_when_referral_directory_rejects_session(context):
 
     assert core.submitted_ids == []
     assert session.stops == 1
+    assert worker.login_state is LoginState.AUTH_REQUIRED
+
+
+def test_referral_auth_loss_clears_previous_manual_auth_confirmation(context):
+    worker, gateway, session, _, core, _ = context
+    core.commands = [WorkerCommand(COMMAND_ID, "finish_auth", LEASE)]
+    worker.run_once()
+    gateway.member_directory_error = AikdaAuthenticationError("status=401")
+
+    gateway.message_handler(_referral_message())
+    worker.run_once()
+    assert worker.login_state is LoginState.AUTH_REQUIRED
+
+    gateway.member_directory_error = None
+    gateway.member_directory_data["group-1"] = {
+        "新人乙": "uid-new",
+        "甲": "uid-inv",
+    }
+    gateway.authenticated = False
+    worker.run_once()
+
+    assert core.submitted_ids == []
+    assert session.stops == 2
     assert worker.login_state is LoginState.AUTH_REQUIRED
 
 
