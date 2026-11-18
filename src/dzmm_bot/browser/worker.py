@@ -229,7 +229,13 @@ class BrowserWorker:
                 self._queue_inbound(message)
                 self._seen_message_ids.add(message.platform_message_id)
 
-        self._process_pending_referrals()
+        try:
+            self._process_pending_referrals()
+        except AikdaAuthenticationError:
+            _LOGGER.warning("referral member lookup detected authentication loss")
+            self._recover_browser_session()
+            self._sync_listener_state()
+            return
 
         self._run_daily_jobs(now)
 
@@ -435,25 +441,41 @@ class BrowserWorker:
         if not pending:
             return
         gateway = self._gateway
-        for message in pending:
-            resolved_message = message
-            if gateway is not None and message.chatroom_id is not None:
-                referral = dict(message.metadata["referral"])
+        retry: list[InboundMessage] = []
+        for index, message in enumerate(pending):
+            if gateway is None or message.chatroom_id is None:
+                retry.append(message)
+                continue
+            referral = dict(message.metadata["referral"])
+            try:
                 directory = self._member_directory_for(
                     gateway, message.chatroom_id, referral
                 )
-                if directory is not None:
-                    newcomer_name = str(referral.get("newcomer") or "").strip()
-                    inviter_name = str(referral.get("inviter") or "").strip()
-                    if newcomer_name:
-                        referral["newcomer_id"] = directory.get(newcomer_name)
-                    if inviter_name:
-                        referral["inviter_id"] = directory.get(inviter_name)
-                    resolved_message = replace(
-                        message,
-                        metadata={"referral": referral, "referral_resolved": True},
-                    )
+            except AikdaAuthenticationError:
+                retry.extend(pending[index:])
+                self._requeue_pending_referrals(retry)
+                raise
+            if directory is None:
+                retry.append(message)
+                continue
+            newcomer_name = str(referral.get("newcomer") or "").strip()
+            inviter_name = str(referral.get("inviter") or "").strip()
+            if newcomer_name:
+                referral["newcomer_id"] = directory[newcomer_name]
+            if inviter_name:
+                referral["inviter_id"] = directory[inviter_name]
+            resolved_message = replace(
+                message,
+                metadata={"referral": referral, "referral_resolved": True},
+            )
             self._enqueue_resolved(resolved_message)
+        self._requeue_pending_referrals(retry)
+
+    def _requeue_pending_referrals(self, messages: list[InboundMessage]) -> None:
+        if not messages:
+            return
+        with self._pending_referrals_lock:
+            self._pending_referrals = messages + self._pending_referrals
 
     @staticmethod
     def _member_directory_for(gateway, chatroom_id: str, referral: dict):
@@ -465,6 +487,8 @@ class BrowserWorker:
         ]
         try:
             directory = gateway.member_directory(chatroom_id)
+        except AikdaAuthenticationError:
+            raise
         except Exception:
             _LOGGER.exception("referral member directory lookup failed")
             return None
@@ -472,10 +496,13 @@ class BrowserWorker:
             return directory
         # 新人刚进群可能不在 60s TTL 缓存的成员表里，强制刷新一次再试
         try:
-            return gateway.member_directory(chatroom_id, force_refresh=True)
+            directory = gateway.member_directory(chatroom_id, force_refresh=True)
+        except AikdaAuthenticationError:
+            raise
         except Exception:
             _LOGGER.exception("referral member directory refresh failed")
-            return directory
+            return None
+        return directory if all(name in directory for name in names) else None
 
     def _flush_paused_messages(self) -> None:
         if not self._listening:

@@ -775,21 +775,67 @@ def test_worker_force_refreshes_member_directory_when_newcomer_is_missing(contex
     assert submitted.metadata["referral_resolved"] is True
 
 
-def test_worker_delivers_referral_message_even_when_directory_lookup_fails(context):
-    """成员表查询失败不阻塞消息上报，metadata 原样透传（core 端 amount=0 留痕）。"""
+def test_worker_retries_referral_when_directory_lookup_fails(context):
+    """成员表查询失败时不落零元记录，目录恢复后再上报完整归因。"""
     worker, gateway, _, _, core, _ = context
     worker.run_once()
     gateway.member_directory_error = RuntimeError("playwright thread boom")
 
     gateway.message_handler(_referral_message())
     worker.run_once()
+    assert core.submitted_ids == []
+
+    gateway.member_directory_error = None
+    gateway.member_directory_data["group-1"] = {
+        "新人乙": "uid-new",
+        "甲": "uid-inv",
+    }
+    worker.run_once()
     assert core.submitted_event.wait(timeout=1)
 
     assert core.submitted_ids == ["sys-1"]
     [submitted] = core.submitted_messages
     assert submitted.metadata == {
-        "referral": {"newcomer": "新人乙", "inviter": "甲"}
+        "referral": {
+            "newcomer": "新人乙",
+            "inviter": "甲",
+            "newcomer_id": "uid-new",
+            "inviter_id": "uid-inv",
+        },
+        "referral_resolved": True,
     }
+
+
+def test_worker_retries_referral_when_refreshed_directory_is_incomplete(context):
+    worker, gateway, _, _, core, _ = context
+    worker.run_once()
+    gateway.member_directory_data["group-1"] = {"甲": "uid-inv"}
+    gateway.member_directory_refresh_data = {"甲": "uid-inv"}
+
+    gateway.message_handler(_referral_message())
+    worker.run_once()
+    assert core.submitted_ids == []
+
+    gateway.member_directory_refresh_data = {
+        "新人乙": "uid-new",
+        "甲": "uid-inv",
+    }
+    worker.run_once()
+    assert core.submitted_event.wait(timeout=1)
+    assert core.submitted_ids == ["sys-1"]
+
+
+def test_worker_recovers_auth_when_referral_directory_rejects_session(context):
+    worker, gateway, session, _, core, _ = context
+    worker.run_once()
+    gateway.member_directory_error = AikdaAuthenticationError("status=401")
+
+    gateway.message_handler(_referral_message())
+    worker.run_once()
+
+    assert core.submitted_ids == []
+    assert session.stops == 1
+    assert worker.login_state is LoginState.AUTH_REQUIRED
 
 
 @pytest.mark.parametrize(
