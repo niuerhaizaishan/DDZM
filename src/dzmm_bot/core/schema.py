@@ -299,7 +299,7 @@ class RandomEventSettingsRecord(Base):
         Integer, nullable=False, default=99, server_default="99"
     )
     submission_default_target_rounds: Mapped[int] = mapped_column(
-        Integer, nullable=False, default=20, server_default="20"
+        Integer, nullable=False, default=15, server_default="15"
     )
     submission_default_event_reward: Mapped[int] = mapped_column(
         Integer, nullable=False, default=30, server_default="30"

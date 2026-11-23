@@ -333,3 +333,67 @@ def test_random_event_30_20_migration_updates_only_future_snapshots(
         assert candidate_rows[ids["candidate_vacant"]] == (None, None)
         assert candidate_rows[ids["candidate_ended"]] == (8, 12)
         assert candidate_rows[ids["candidate_cancelled"]] == (9, 13)
+
+
+def test_random_event_15_round_migration_updates_live_rules(tmp_path, monkeypatch):
+    database_url = f"sqlite+pysqlite:///{tmp_path / 'random-event-15.db'}"
+    monkeypatch.setenv("DZMM_DATABASE_URL", database_url)
+    ids = _create_previous_revision_tables(database_url)
+    config = Config(str(ROOT / "alembic.ini"))
+    command.stamp(config, PREVIOUS_REVISION)
+    command.upgrade(config, REVISION)
+
+    engine = create_engine(database_url)
+    with engine.begin() as connection:
+        connection.execute(
+            text(
+                "INSERT INTO random_events (id, state, reward, target_rounds) "
+                "VALUES (:signup, 'signup', 30, 20), (:tipping, 'tipping', 30, 20)"
+            ),
+            {"signup": uuid4().hex, "tipping": uuid4().hex},
+        )
+        connection.execute(
+            text(
+                "INSERT INTO random_event_schedules "
+                "(id, status, scene_name, reward, target_rounds) "
+                "VALUES (:active, 'in_progress', '茶水间', 30, 20)"
+            ),
+            {"active": uuid4().hex},
+        )
+
+    command.upgrade(config, "20261123_116_random_event_15")
+
+    with engine.begin() as connection:
+        connection.execute(text("INSERT INTO random_event_settings (id) VALUES (2)"))
+        assert connection.execute(text(
+            "SELECT submission_default_target_rounds, global_completion_reward "
+            "FROM random_event_settings ORDER BY id"
+        )).all() == [(15, 30), (15, 30)]
+        assert connection.execute(text(
+            "SELECT DISTINCT target_rounds, reward FROM random_event_scenes"
+        )).all() == [(15, 30)]
+        assert connection.execute(text(
+            "SELECT DISTINCT target_rounds, event_reward FROM random_event_submissions "
+            "WHERE target_rounds IS NOT NULL"
+        )).all() == [(15, 30)]
+        assert connection.execute(text(
+            "SELECT target_rounds FROM random_event_submissions WHERE id = :id"
+        ), {"id": ids["submission_empty"]}).scalar_one() is None
+        assert dict(connection.execute(text(
+            "SELECT state, target_rounds FROM random_events"
+        )).tuples().all()) == {
+            "signup": 15, "in_progress": 15, "tipping": 20, "ended": 11,
+        }
+        assert connection.execute(text(
+            "SELECT DISTINCT target_rounds FROM random_event_schedules "
+            "WHERE status IN ('pending', 'in_progress') AND scene_name IS NOT NULL"
+        )).scalars().all() == [15]
+        assert connection.execute(text(
+            "SELECT target_rounds FROM random_event_schedules WHERE status = 'ended'"
+        )).scalar_one() == 10
+        assert connection.execute(text(
+            "SELECT target_rounds FROM random_event_poll_candidates WHERE id = :id"
+        ), {"id": ids["candidate_pending_snapshot"]}).scalar_one() == 15
+        assert connection.execute(text(
+            "SELECT target_rounds FROM random_event_poll_candidates WHERE id = :id"
+        ), {"id": ids["candidate_ended"]}).scalar_one() == 12

@@ -763,7 +763,7 @@ _DEFAULT_RANDOM_EVENT_IN_PROGRESS_ALLOWED_COMMANDS = ("/退出", "/事件投票"
 _DEFAULT_RANDOM_EVENT_BLOCKED_MESSAGE = "当前有随机事件发生，监事不会处理。"
 _DEFAULT_RANDOM_EVENT_SUBMISSION_TIMEOUT_MINUTES = 30
 _DEFAULT_RANDOM_EVENT_SUBMISSION_MAX_PARTICIPANTS = 99
-_DEFAULT_RANDOM_EVENT_SUBMISSION_TARGET_ROUNDS = 20
+_DEFAULT_RANDOM_EVENT_SUBMISSION_TARGET_ROUNDS = 15
 _DEFAULT_RANDOM_EVENT_SUBMISSION_EVENT_REWARD = 30
 _DEFAULT_RANDOM_EVENT_GLOBAL_COMPLETION_REWARD = 30
 _DEFAULT_RANDOM_EVENT_SUBMISSION_APPROVAL_REWARD = 10
@@ -4570,7 +4570,11 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
         if not isinstance(reminder_interval_minutes, int) or reminder_interval_minutes < 1:
             raise ValueError("提醒间隔至少为 1 分钟")
         fixed_submission_values = (
-            ("默认目标轮数", submission_default_target_rounds, 20),
+            (
+                "默认目标轮数",
+                submission_default_target_rounds,
+                _DEFAULT_RANDOM_EVENT_SUBMISSION_TARGET_ROUNDS,
+            ),
             ("默认事件奖励", submission_default_event_reward, 30),
             ("全局完成奖励", global_completion_reward, 30),
         )

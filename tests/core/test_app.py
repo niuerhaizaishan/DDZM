@@ -3825,7 +3825,7 @@ def test_random_event_scene_is_created_through_internal_api(client, headers):
             "signup_text": "今天的公司茶水间随机事件来啦，快点加入吧。",
             "openings": ["咖啡机突然发出一声巨响。"],
             "reward": 30,
-            "target_rounds": 20,
+            "target_rounds": 15,
             "seats": [{"role": "员工", "capacity": 2}],
         },
     )
@@ -3842,7 +3842,7 @@ def test_random_event_scene_duplicate_name_returns_clear_validation_error(client
         "signup_text": "今天的公司茶水间随机事件来啦，快点加入吧。",
         "openings": ["咖啡机突然发出一声巨响。"],
         "reward": 30,
-        "target_rounds": 20,
+        "target_rounds": 15,
         "seats": [{"role": "员工", "capacity": 2}],
     }
     assert (
@@ -3869,7 +3869,7 @@ def test_random_event_scene_requires_a_formal_opening(client, headers):
             "signup_text": "今天的公司茶水间随机事件来啦，快点加入吧。",
             "openings": [],
             "reward": 30,
-            "target_rounds": 20,
+            "target_rounds": 15,
             "seats": [{"role": "员工", "capacity": 2}],
         },
     )
@@ -3886,7 +3886,7 @@ def test_random_event_scene_api_returns_named_events(client, headers):
             "signup_text": "报名",
             "events": [{"name": "咖啡事故", "opening_text": "开场"}],
             "reward": 30,
-            "target_rounds": 20,
+            "target_rounds": 15,
             "seats": [{"role": "员工", "capacity": 1}],
         },
     )
@@ -3906,7 +3906,7 @@ def test_today_random_event_can_be_added_and_removed_through_internal_api(
             "signup_text": "报名",
             "events": [{"name": "咖啡事故", "opening_text": "开场"}],
             "reward": 30,
-            "target_rounds": 20,
+            "target_rounds": 15,
             "seats": [{"role": "员工", "capacity": 1}],
         },
     ).json()

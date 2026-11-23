@@ -9620,45 +9620,46 @@ def test_random_event_lifecycle_rewards_only_completed_participant(
     assert repository.list_ai_activity_facts("u2")[0].last_result == "loss"
 
 
-def test_random_event_fixed_rules_require_20_rounds_and_award_30_coins(
+def test_random_event_fixed_rules_require_15_rounds_and_award_30_coins(
     repository,
 ):
     from dzmm_bot.core.schema import BEIJING
 
     now = datetime(2026, 8, 6, 10, 0, tzinfo=BEIJING)
+    settings = repository.get_random_event_settings()
     repository.create_random_event_scene(
         "统一规则测试场",
         "报名",
         ["正式开始。"],
-        30,
-        20,
+        settings.global_completion_reward,
+        settings.submission_default_target_rounds,
         [("员工", 2)],
     )
-    repository.create_user("fixed-19", "十九轮员工", now, 0)
-    repository.create_user("fixed-20", "二十轮员工", now, 0)
+    repository.create_user("fixed-14", "十四轮员工", now, 0)
+    repository.create_user("fixed-15", "十五轮员工", now, 0)
     repository.schedule_random_events(now)
     repository.run_random_event_jobs(now)
     _mark_random_event_signup_notice_sent(repository)
-    assert repository.join_random_event("fixed-19", "员工", now) == "joined"
-    assert repository.join_random_event("fixed-20", "员工", now) == "started"
+    assert repository.join_random_event("fixed-14", "员工", now) == "joined"
+    assert repository.join_random_event("fixed-15", "员工", now) == "started"
 
-    for round_number in range(19):
+    for round_number in range(14):
         repository.record_random_event_round(
-            "fixed-19", now, f"第 {round_number + 1} 轮"
+            "fixed-14", now, f"第 {round_number + 1} 轮"
         )
-    for round_number in range(20):
+    for round_number in range(15):
         repository.record_random_event_round(
-            "fixed-20", now, f"第 {round_number + 1} 轮"
+            "fixed-15", now, f"第 {round_number + 1} 轮"
         )
 
-    assert repository.leave_random_event("fixed-19", now) == "left_without_reward"
-    assert repository.find_user("fixed-19").balance == 0
-    assert repository.leave_random_event("fixed-20", now) == "rewarded"
-    assert repository.find_user("fixed-20").balance == 30
+    assert repository.leave_random_event("fixed-14", now) == "left_without_reward"
+    assert repository.find_user("fixed-14").balance == 0
+    assert repository.leave_random_event("fixed-15", now) == "rewarded"
+    assert repository.find_user("fixed-15").balance == 30
     assert [
         (participant.display_name, participant.base_reward)
         for participant in repository.random_event_tipping_summary().participants
-    ] == [("十九轮员工", 0), ("二十轮员工", 30)]
+    ] == [("十四轮员工", 0), ("十五轮员工", 30)]
 
 
 @pytest.mark.parametrize(
