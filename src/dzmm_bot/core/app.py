@@ -75,6 +75,7 @@ from .api_models import (
     GroupChatTargetResponse,
     IntegrationMatchRequest,
     IntegrationCoinRequest,
+    IntegrationGameRoundRequest,
     PersonalProfileResponse,
     PlatformGenderSyncRequest,
     ProfileImageCleanupClaimResponse,
@@ -3437,6 +3438,18 @@ def create_app(
                 f"没找到员工（platform_id={platform_id}）",
             )
         return quota
+
+    @app.post("/internal/integration/games/rounds")
+    def integration_complete_game_round(
+        request: IntegrationGameRoundRequest,
+        _: Annotated[None, Depends(authorize)],
+    ) -> dict:
+        result = repository.integration_record_game_round(
+            request.platform_id, request.game_id, request.round_id, clock()
+        )
+        if result is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "没找到员工")
+        return result
 
     def _integration_coin(
         request: IntegrationCoinRequest, action: str

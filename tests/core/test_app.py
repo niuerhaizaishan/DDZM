@@ -94,6 +94,32 @@ def test_internal_inbound_rejects_missing_core_token(client, payload):
     assert client.post("/internal/inbound", json=payload).status_code == 401
 
 
+def test_integration_game_round_uses_department_step_and_deduplicates(app_context, headers):
+    repository = app_context.repository
+    repository.create_user("player", "小游戏玩家", NOW, 0)
+    department = repository.create_department("第三方小游戏部", "", allowance_kind="game")
+    with app_context.session_factory.begin() as session:
+        session.scalar(select(UserRecord).where(UserRecord.platform_id == "player")).department_id = department.id
+    client = app_context.client
+    endpoint = "/internal/integration/games/rounds"
+    body = {"platform_id": "player", "game_id": "external-game", "round_id": "round-1"}
+    assert client.post(endpoint, json=body).status_code == 401
+    assert client.post(endpoint, headers=headers, json={**body, "round_id": " "}).status_code == 422
+    assert client.post(endpoint, headers=headers, json={**body, "platform_id": "missing"}).status_code == 404
+
+    for round_number in range(1, 6):
+        payload = {**body, "round_id": f"round-{round_number}"}
+        response = client.post(endpoint, headers=headers, json=payload)
+        assert response.status_code == 200
+        assert response.json()["allowance_amount"] == int(round_number == 5)
+        assert client.post(endpoint, headers=headers, json=payload).json() == response.json()
+    assert repository.find_user("player").balance == 1
+    assert repository.integration_record_game_round(
+        "player", "external-game", "round-5", NOW + timedelta(days=2)
+    ) == response.json()
+    assert repository.find_user("player").balance == 1
+
+
 def test_custom_command_core_api_lifecycle(client, headers):
     body = {
         "command": "/公告", "description": "群内公告", "enabled": True,

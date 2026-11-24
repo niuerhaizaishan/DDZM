@@ -310,6 +310,8 @@ class AdminCorePort(Protocol):
 
     def integration_game_quota(self, platform_id: str) -> dict: ...
 
+    def integration_complete_game_round(self, payload: dict) -> dict: ...
+
     def integration_grant(self, payload: dict) -> dict: ...
 
     def integration_deduct(self, payload: dict) -> dict: ...
@@ -1156,6 +1158,9 @@ class CoreClient:
         return self._get(
             f"/internal/integration/users/{platform_id}/game-quota"
         )
+
+    def integration_complete_game_round(self, payload: dict) -> dict:
+        return self._post("/internal/integration/games/rounds", payload)
 
     def integration_grant(self, payload: dict) -> dict:
         return self._post("/internal/integration/coins/grant", payload)

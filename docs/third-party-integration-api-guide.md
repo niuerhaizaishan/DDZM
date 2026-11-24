@@ -198,6 +198,37 @@ curl --fail-with-body \
   -H "X-Api-Key: $DZMM_INTEGRATION_API_KEY"
 ```
 
+### 上报已完成的小游戏轮次
+
+小游戏服务端在有效轮次结束后，为每位完成该轮的玩家调用一次 `POST /games/rounds`，完整路径为 `/api/integration/games/rounds`。
+
+| 字段 | 含义 |
+| --- | --- |
+| `platform_id` | 通过员工匹配取得的玩家平台 ID |
+| `game_id` | 第三方游戏的固定标识，最多 64 字符 |
+| `round_id` | 该游戏内这一轮的稳定唯一编号，最多 128 字符 |
+
+```bash
+curl --fail-with-body "$DZMM_INTEGRATION_BASE_URL/games/rounds" \
+  -H "X-Api-Key: $DZMM_INTEGRATION_API_KEY" \
+  -H "Content-Type: application/json" \
+  --data '{"platform_id":"11111111-2222-3333-4444-555555555555","game_id":"my-minigame","round_id":"room-42:round-7"}'
+```
+
+```json
+{
+  "ok": true,
+  "platform_id": "11111111-2222-3333-4444-555555555555",
+  "game_id": "my-minigame",
+  "round_id": "room-42:round-7",
+  "allowance_amount": 1
+}
+```
+
+- DDZM 按收到该轮的北京时间日期累计轮次，以员工的部门绑定、有效轮次门槛和每日封顶计算 `allowance_amount`。返回 0 表示该轮已记入，但本轮实发为 0。
+- 相同的游戏、轮次和玩家重试时返回原结果，跨日也只计一次。重试时沿用三个原始标识。多人同轮使用同一个 `round_id`，分别上报玩家。
+- 员工不存在时返回 `404`。原有集成接口的鉴权和限流同样适用。
+
 ## 6. 增加摸鱼币
 
 ### 请求

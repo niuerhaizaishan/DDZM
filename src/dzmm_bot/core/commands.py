@@ -69,7 +69,7 @@ _COMMANDS = {
     "/随礼",
     "/大话骰子", "/开骰", "/跳开", "/看骰", "/牌局", "/大话骰子数据",
     "/真心换真心", "/真心换真心数据", "/问题", "/真心",
-    "/罚款", "/我的罚款", "/我的津贴",
+    "/罚款", "/我的罚款", "/我的津贴", "/推荐昵称",
     "/凿", "/允许被凿", "/拒绝被凿", "/我的凿", "/人气榜",
     "/设置性别", "/修改性别",
 }
@@ -655,6 +655,12 @@ class GroupCommandHandler:
             return self._my_discipline_fines(message, received_at)
         if command == "/我的津贴":
             return self._my_allowances(message.sender_platform_id, received_at)
+        if command == "/推荐昵称":
+            nickname = content.removeprefix(command).strip()
+            result = self._repository.set_referral_nickname(
+                message.sender_platform_id, nickname
+            )
+            return self._reply(command, result, received_at, {"{推荐昵称}": nickname})
         if command == "/凿":
             return self._estrus_chop(message, content, received_at, group_chat_id)
         if command == "/允许被凿":
@@ -5743,6 +5749,7 @@ class GroupCommandHandler:
                     ("/部门", "/部门：查看部门列表与说明"),
                     ("/部门人数", "/部门人数：查看全部非空部门人数与职位分布"),
                     ("/我的部门人数", "/我的部门人数：查看自己部门人数与职位分布"),
+                    ("/推荐昵称", "/推荐昵称 昵称：登记与平台一致的拉新昵称"),
                     ("/加入部门", "/加入部门 名称：申请加入部门"),
                     ("/切换部门", "/切换部门 名称：申请切换部门"),
                     ("/部门申请列表", "/部门申请列表：查看可处理的申请"),

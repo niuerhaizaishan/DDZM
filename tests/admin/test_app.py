@@ -1077,6 +1077,10 @@ class FakeCore:
         self.integration_calls.append(("quota", platform_id))
         return {"unlimited": True, "used_today_total": 0}
 
+    def integration_complete_game_round(self, payload):
+        self.integration_calls.append(("game_round", payload))
+        return {"ok": True, "allowance_amount": 1}
+
     def integration_grant(self, payload):
         self.integration_calls.append(("grant", payload))
         return {"ok": True, "balance_after": 12}
@@ -4818,7 +4822,7 @@ def test_integration_endpoints_disabled_without_key(core, console, websocket_con
 
     assert response.status_code == 503
 
-def test_integration_game_quota_route(core, console, websocket_connection, admin_repository):
+def test_integration_game_quota_and_round_routes(core, console, websocket_connection, admin_repository):
     from dzmm_bot.admin.app import create_app
 
     client = TestClient(
@@ -4841,4 +4845,10 @@ def test_integration_game_quota_route(core, console, websocket_connection, admin
     assert no_key.status_code == 401
     assert found.status_code == 200
     assert found.json()["unlimited"] is True
-    assert core.integration_calls == [("quota", "plat-1")]
+    path = "/api/integration/games/rounds"
+    payload = {"platform_id": "plat-1", "game_id": "game-1", "round_id": "round-1"}
+    assert client.post(path, json=payload).status_code == 401
+    recorded = client.post(path, headers={"X-Api-Key": "integration-secret"}, json=payload)
+    assert recorded.status_code == 200
+    assert recorded.json()["allowance_amount"] == 1
+    assert core.integration_calls == [("quota", "plat-1"), ("game_round", payload)]

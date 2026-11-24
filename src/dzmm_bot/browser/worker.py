@@ -1,6 +1,5 @@
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
-from dataclasses import replace
 from datetime import datetime, timedelta
 from math import ceil
 from pathlib import Path
@@ -53,6 +52,7 @@ _DIRECT_ENTRY_COMMANDS = {
     "/公司的故事集",
     "/删除黑历史",
     "/下一页",
+    "/推荐昵称",
 }
 _OUTBOUND_BATCH_SIZE = 20
 _OUTBOUND_BATCH_BUDGET_SECONDS = 2.0
@@ -123,6 +123,10 @@ class BrowserWorker:
         self._outbound_executor = ThreadPoolExecutor(
             max_workers=outbound_concurrency, thread_name_prefix="dzmm-outbound"
         )
+        self._metadata_executor = ThreadPoolExecutor(
+            max_workers=1, thread_name_prefix="dzmm-platform-metadata"
+        )
+        self._metadata_future: Future[None] | None = None
         self._outbound_concurrency = outbound_concurrency
         self._outbound_futures: dict[str, Future[None]] = {}
         self._browser_send_lock = Lock()
@@ -134,8 +138,6 @@ class BrowserWorker:
         self._temporary_rejection_counts: dict[UUID, int] = {}
         self._paused_messages: list[InboundMessage] = []
         self._paused_messages_lock = Lock()
-        self._pending_referrals: list[InboundMessage] = []
-        self._pending_referrals_lock = Lock()
         self._group_targets: tuple[GroupChatTarget, ...] = ()
         self._next_group_target_sync_at: datetime | None = None
         self._next_gender_sync_at: datetime | None = None
@@ -229,19 +231,12 @@ class BrowserWorker:
                 self._queue_inbound(message)
                 self._seen_message_ids.add(message.platform_message_id)
 
-        try:
-            self._process_pending_referrals()
-        except AikdaAuthenticationError:
-            _LOGGER.warning("referral member lookup detected authentication loss")
-            self._recover_browser_session()
-            self._sync_listener_state()
-            return
-
         self._run_daily_jobs(now)
 
-        self._process_platform_nickname_refresh(gateway)
-
-        self._sync_platform_genders(gateway)
+        if self._metadata_future is None or self._metadata_future.done():
+            self._metadata_future = self._metadata_executor.submit(
+                self._refresh_platform_metadata, gateway
+            )
 
         recall = self._core.claim_outbound_recall(
             self._worker_id, self._clock(), self._lease_seconds
@@ -275,6 +270,10 @@ class BrowserWorker:
             self._core.run_daily_jobs(now)
         except Exception:
             _LOGGER.exception("daily jobs failed")
+
+    def _refresh_platform_metadata(self, gateway: ChatGateway) -> None:
+        self._process_platform_nickname_refresh(gateway)
+        self._sync_platform_genders(gateway)
 
     def _process_platform_nickname_refresh(self, gateway: ChatGateway) -> None:
         try:
@@ -410,106 +409,11 @@ class BrowserWorker:
         )
 
     def _queue_inbound(self, message: InboundMessage) -> None:
-        if self._needs_referral_resolution(message):
-            # 名字→uid 解析要碰 Playwright（member_directory 走 page.evaluate），
-            # 而消息回调运行在 socket.io 线程——sync API 跨线程会报
-            # "Cannot switch to a different thread"，先挂起等主循环线程解析。
-            with self._pending_referrals_lock:
-                self._pending_referrals.append(message)
-            return
-        self._enqueue_resolved(message)
-
-    @staticmethod
-    def _needs_referral_resolution(message: InboundMessage) -> bool:
-        metadata = message.metadata if isinstance(message.metadata, dict) else None
-        if message.content_type != "system" or not isinstance(metadata, dict):
-            return False
-        referral = metadata.get("referral")
-        return isinstance(referral, dict) and not metadata.get("referral_resolved")
-
-    def _enqueue_resolved(self, message: InboundMessage) -> None:
         if not self._listening:
             with self._paused_messages_lock:
                 self._paused_messages.append(message)
             return
         self._inbound_executor.submit(self._dispatch_inbound, message)
-
-    def _process_pending_referrals(self) -> None:
-        """主循环线程（Playwright 线程）把入群系统消息的名字解析成平台 uid。"""
-        with self._pending_referrals_lock:
-            pending, self._pending_referrals = self._pending_referrals, []
-        if not pending:
-            return
-        gateway = self._gateway
-        retry: list[InboundMessage] = []
-        for index, message in enumerate(pending):
-            if gateway is None or message.chatroom_id is None:
-                retry.extend(pending[index:])
-                break
-            referral = dict(message.metadata["referral"])
-            try:
-                directory = self._member_directory_for(
-                    gateway, message.chatroom_id, referral
-                )
-            except AikdaAuthenticationError:
-                retry.extend(pending[index:])
-                self._requeue_pending_referrals(retry)
-                raise
-            if directory is None:
-                retry.extend(pending[index:])
-                break
-            newcomer_name = str(referral.get("newcomer") or "").strip()
-            inviter_name = str(referral.get("inviter") or "").strip()
-            if newcomer_name and not str(
-                referral.get("newcomer_id") or ""
-            ).strip():
-                referral["newcomer_id"] = directory[newcomer_name]
-            if inviter_name and not str(referral.get("inviter_id") or "").strip():
-                referral["inviter_id"] = directory[inviter_name]
-            resolved_message = replace(
-                message,
-                metadata={"referral": referral, "referral_resolved": True},
-            )
-            self._enqueue_resolved(resolved_message)
-        self._requeue_pending_referrals(retry)
-
-    def _requeue_pending_referrals(self, messages: list[InboundMessage]) -> None:
-        if not messages:
-            return
-        with self._pending_referrals_lock:
-            self._pending_referrals = messages + self._pending_referrals
-
-    @staticmethod
-    def _member_directory_for(gateway, chatroom_id: str, referral: dict):
-        names = [
-            name
-            for key, id_key in (
-                ("newcomer", "newcomer_id"),
-                ("inviter", "inviter_id"),
-            )
-            for name in [str(referral.get(key) or "").strip()]
-            if name and not str(referral.get(id_key) or "").strip()
-        ]
-        if not names:
-            return {}
-        try:
-            directory = gateway.member_directory(chatroom_id)
-        except AikdaAuthenticationError:
-            raise
-        except Exception:
-            _LOGGER.exception("referral member directory lookup failed")
-            return None
-        if all(name in directory for name in names):
-            return directory
-        # 新人刚进群可能不在 60s TTL 缓存的成员表里，强制刷新一次再试
-        try:
-            directory = gateway.member_directory(chatroom_id, force_refresh=True)
-        except AikdaAuthenticationError:
-            raise
-        except Exception:
-            _LOGGER.exception("referral member directory refresh failed")
-            return None
-        return directory if all(name in directory for name in names) else None
 
     def _flush_paused_messages(self) -> None:
         if not self._listening:

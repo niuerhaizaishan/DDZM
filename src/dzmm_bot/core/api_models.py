@@ -2073,6 +2073,14 @@ class IntegrationMatchRequest(ApiModel):
     )
 
 
+class IntegrationGameRoundRequest(ApiModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    platform_id: str = Field(min_length=1, max_length=255)
+    game_id: str = Field(min_length=1, max_length=64)
+    round_id: str = Field(min_length=1, max_length=128)
+
+
 class IntegrationCoinRequest(ApiModel):
     platform_id: str = Field(min_length=1, max_length=255)
     amount: int = Field(ge=1, le=10000)

@@ -2728,6 +2728,7 @@ class UserRecord(Base):
     platform_id: Mapped[str] = mapped_column(String(255), unique=True, nullable=False)
     display_name: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
     platform_nickname: Mapped[str | None] = mapped_column(String(64))
+    referral_nickname: Mapped[str | None] = mapped_column(String(64), unique=True, index=True)
     gender: Mapped[str] = mapped_column(
         String(16), default="unknown", server_default="unknown", nullable=False
     )
@@ -3901,6 +3902,16 @@ class IntegrationIdempotencyRecord(Base):
     created_at: Mapped[datetime] = mapped_column(
         BeijingDateTime, default=beijing_now, nullable=False
     )
+
+
+class IntegrationGameRoundRecord(Base):
+    __tablename__ = "integration_game_rounds"
+
+    game_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    round_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    user_id: Mapped[UUID] = mapped_column(ForeignKey("users.id"), primary_key=True)
+    allowance_amount: Mapped[int] = mapped_column(Integer, server_default="0", nullable=False)
+    completed_at: Mapped[datetime] = mapped_column(BeijingDateTime, nullable=False)
 
 
 class EquipmentItemRecord(Base):

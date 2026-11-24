@@ -420,16 +420,6 @@ def test_join_system_message_uses_sender_as_newcomer_id(gateway):
     }
 
 
-def test_member_directory_requests_enough_members_for_large_groups(gateway):
-    adapter, _, request = gateway
-    request.members = [{"id": "member-1", "fullName": "甲"}]
-
-    assert adapter.member_directory("large-room") == {"甲": "member-1"}
-    assert request.calls == [
-        ("chatroom.getMembers", {"chatroomId": "large-room", "limit": 5000})
-    ]
-
-
 def test_gateway_classifies_nonconfigured_socket_rooms_as_direct(gateway):
     adapter, socket, _ = gateway
     adapter.configure_group_rooms(

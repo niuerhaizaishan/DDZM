@@ -66,10 +66,6 @@ class FakeGateway:
     remove_error: Exception | None = None
     nickname_lookups: list[tuple[str, str]] = field(default_factory=list)
     nickname: str | None = "平台昵称"
-    member_directory_data: dict[str, dict[str, str]] = field(default_factory=dict)
-    member_directory_refresh_data: dict[str, dict[str, str]] | None = None
-    member_directory_calls: list[tuple[str, bool]] = field(default_factory=list)
-    member_directory_error: Exception | None = None
 
     def configure_group_rooms(self, targets):
         self.configured_groups = targets
@@ -186,13 +182,6 @@ class FakeGateway:
         self.nickname_lookups.append((chatroom_id, platform_user_id))
         return self.nickname
 
-    def member_directory(self, chatroom_id, *, force_refresh=False):
-        self.member_directory_calls.append((chatroom_id, force_refresh))
-        if self.member_directory_error is not None:
-            raise self.member_directory_error
-        if force_refresh and self.member_directory_refresh_data is not None:
-            return dict(self.member_directory_refresh_data)
-        return dict(self.member_directory_data.get(chatroom_id, {}))
 
 @dataclass
 class FakeSession:
@@ -498,10 +487,37 @@ def test_worker_refreshes_one_platform_nickname_without_waiting_for_inbound(
     )
 
     worker.run_once()
+    worker._metadata_future.result(timeout=1)
 
     assert gateway.nickname_lookups == [("group-1", "employee-1")]
     assert core.nickname_completions == [("employee-1", "平台昵称", NOW)]
 
+
+def test_worker_drains_outbound_while_platform_metadata_is_blocked(context, monkeypatch):
+    worker, gateway, _, _, core, _ = context
+    lookup_started = Event()
+    release_lookup = Event()
+    core.nickname_claims.append(
+        type("NicknameClaim", (), {"platform_id": "employee-1", "chatroom_id": "group-1"})()
+    )
+
+    def blocked_lookup(_room, _user):
+        lookup_started.set()
+        assert release_lookup.wait(timeout=5)
+        return "平台昵称"
+
+    monkeypatch.setattr(gateway, "lookup_platform_nickname", blocked_lookup)
+    try:
+        worker.run_once()
+        assert lookup_started.wait(timeout=1)
+        core.pending = [OutboundClaim(OUTBOUND_ID, "in-1", "继续发送", LEASE)]
+        worker.run_once()
+        assert core.confirmed_event.wait(timeout=1)
+        assert not worker._metadata_future.done()
+    finally:
+        release_lookup.set()
+        if worker._metadata_future is not None:
+            worker._metadata_future.result(timeout=1)
 
 def test_worker_adds_the_configured_long_message_bot_to_a_group():
     gateway = FakeGateway()
@@ -721,183 +737,28 @@ def test_worker_dispatches_black_history_management_from_a_new_direct_room(
 
     assert core.submitted_event.wait(timeout=1)
     assert core.submitted_ids == [f"black-history-{content}"]
-def _referral_message(message_id="sys-1"):
-    return InboundMessage(
-        message_id, "system-sender",
-        "新人乙 通过 甲 的链接加入了群聊", NOW,
-        source_type="group", chatroom_id="group-1",
-        content_type="system",
-        metadata={"referral": {"newcomer": "新人乙", "inviter": "甲"}},
-    )
 
 
-def test_worker_resolves_referral_names_before_dispatching_system_message(context):
-    """消息回调（socket 线程）投递的入群系统消息，由主循环线程解析名字后再上报。"""
+@pytest.mark.parametrize("socket_callback", (True, False))
+def test_worker_forwards_system_referral_without_directory(context, socket_callback):
     worker, gateway, _, _, core, _ = context
-    worker.run_once()
-    gateway.member_directory_data["group-1"] = {"新人乙": "uid-new", "甲": "uid-inv"}
-
-    gateway.message_handler(_referral_message())
-    assert core.submitted_ids == []  # 未解析前不投递
-
-    worker.run_once()
-    assert core.submitted_event.wait(timeout=1)
-
-    assert core.submitted_ids == ["sys-1"]
-    [submitted] = core.submitted_messages
-    assert submitted.metadata == {
-        "referral": {
-            "newcomer": "新人乙",
-            "inviter": "甲",
-            "newcomer_id": "uid-new",
-            "inviter_id": "uid-inv",
-        },
-        "referral_resolved": True,
-    }
-    # 目录命中，无需强制刷新
-    assert gateway.member_directory_calls == [("group-1", False)]
-
-
-def test_worker_resolves_only_inviter_when_join_sender_is_newcomer(context):
-    worker, gateway, _, _, core, _ = context
-    worker.run_once()
-    gateway.member_directory_data["group-1"] = {"甲": "uid-inv"}
-    gateway.message_handler(InboundMessage(
-        "sys-with-newcomer-id", "uid-new",
+    message = InboundMessage(
+        "system-join", "newcomer-id",
         "新人乙 通过 甲 的链接加入了群聊", NOW,
-        source_type="group", chatroom_id="group-1",
-        content_type="system",
+        source_type="group", chatroom_id="group-1", content_type="system",
         metadata={
-            "referral": {
-                "newcomer": "新人乙",
-                "newcomer_id": "uid-new",
-                "inviter": "甲",
-            }
+            "referral": {"newcomer": "新人乙", "newcomer_id": "newcomer-id", "inviter": "甲"}
         },
-    ))
+    )
+    if socket_callback:
+        worker.run_once()
+        gateway.message_handler(message)
+    else:
+        gateway.messages = [message]
+        worker.run_once()
 
-    worker.run_once()
     assert core.submitted_event.wait(timeout=1)
-
-    [submitted] = core.submitted_messages
-    assert submitted.metadata == {
-        "referral": {
-            "newcomer": "新人乙",
-            "newcomer_id": "uid-new",
-            "inviter": "甲",
-            "inviter_id": "uid-inv",
-        },
-        "referral_resolved": True,
-    }
-    assert gateway.member_directory_calls == [("group-1", False)]
-
-
-def test_worker_force_refreshes_member_directory_when_newcomer_is_missing(context):
-    """60s TTL 缓存的成员表可能没有刚进群的新人，未命中时强制刷新一次。"""
-    worker, gateway, _, _, core, _ = context
-    worker.run_once()
-    gateway.member_directory_data["group-1"] = {"甲": "uid-inv"}
-    gateway.member_directory_refresh_data = {"新人乙": "uid-new", "甲": "uid-inv"}
-
-    gateway.message_handler(_referral_message())
-    worker.run_once()
-    assert core.submitted_event.wait(timeout=1)
-
-    assert gateway.member_directory_calls == [("group-1", False), ("group-1", True)]
-    [submitted] = core.submitted_messages
-    assert submitted.metadata["referral"]["newcomer_id"] == "uid-new"
-    assert submitted.metadata["referral_resolved"] is True
-
-
-def test_worker_retries_referral_when_directory_lookup_fails(context):
-    """成员表查询失败时不落零元记录，目录恢复后再上报完整归因。"""
-    worker, gateway, _, _, core, _ = context
-    worker.run_once()
-    gateway.member_directory_error = RuntimeError("playwright thread boom")
-
-    gateway.message_handler(_referral_message())
-    worker.run_once()
-    assert core.submitted_ids == []
-
-    gateway.message_handler(InboundMessage("plain-1", "u-1", "普通消息", NOW))
-    assert core.submitted_event.wait(timeout=1)
-    assert core.submitted_ids == ["plain-1"]
-    core.submitted_event.clear()
-
-    gateway.member_directory_error = None
-    gateway.member_directory_data["group-1"] = {
-        "新人乙": "uid-new",
-        "甲": "uid-inv",
-    }
-    worker.run_once()
-    assert core.submitted_event.wait(timeout=1)
-
-    assert core.submitted_ids == ["plain-1", "sys-1"]
-    submitted = core.submitted_messages[-1]
-    assert submitted.metadata == {
-        "referral": {
-            "newcomer": "新人乙",
-            "inviter": "甲",
-            "newcomer_id": "uid-new",
-            "inviter_id": "uid-inv",
-        },
-        "referral_resolved": True,
-    }
-
-
-def test_worker_retries_referral_when_refreshed_directory_is_incomplete(context):
-    worker, gateway, _, _, core, _ = context
-    worker.run_once()
-    gateway.member_directory_data["group-1"] = {"甲": "uid-inv"}
-    gateway.member_directory_refresh_data = {"甲": "uid-inv"}
-
-    gateway.message_handler(_referral_message())
-    worker.run_once()
-    assert core.submitted_ids == []
-
-    gateway.member_directory_refresh_data = {
-        "新人乙": "uid-new",
-        "甲": "uid-inv",
-    }
-    worker.run_once()
-    assert core.submitted_event.wait(timeout=1)
-    assert core.submitted_ids == ["sys-1"]
-
-
-def test_worker_recovers_auth_when_referral_directory_rejects_session(context):
-    worker, gateway, session, _, core, _ = context
-    worker.run_once()
-    gateway.member_directory_error = AikdaAuthenticationError("status=401")
-
-    gateway.message_handler(_referral_message())
-    worker.run_once()
-
-    assert core.submitted_ids == []
-    assert session.stops == 1
-    assert worker.login_state is LoginState.AUTH_REQUIRED
-
-
-def test_referral_auth_loss_clears_previous_manual_auth_confirmation(context):
-    worker, gateway, session, _, core, _ = context
-    core.commands = [WorkerCommand(COMMAND_ID, "finish_auth", LEASE)]
-    worker.run_once()
-    gateway.member_directory_error = AikdaAuthenticationError("status=401")
-
-    gateway.message_handler(_referral_message())
-    worker.run_once()
-    assert worker.login_state is LoginState.AUTH_REQUIRED
-
-    gateway.member_directory_error = None
-    gateway.member_directory_data["group-1"] = {
-        "新人乙": "uid-new",
-        "甲": "uid-inv",
-    }
-    gateway.authenticated = False
-    worker.run_once()
-
-    assert core.submitted_ids == []
-    assert session.stops == 2
-    assert worker.login_state is LoginState.AUTH_REQUIRED
+    assert core.submitted_messages == [message]
 
 
 @pytest.mark.parametrize(

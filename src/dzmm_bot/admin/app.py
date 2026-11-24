@@ -2724,6 +2724,13 @@ def create_app(
             lambda: core.integration_game_quota(platform_id)
         )
 
+    @app.post("/api/integration/games/rounds")
+    def api_integration_complete_game_round(
+        payload: dict,
+        _: Annotated[None, Depends(verify_integration_key)],
+    ) -> dict:
+        return forward_integration(lambda: core.integration_complete_game_round(payload))
+
     @app.post("/api/integration/coins/grant")
     def api_integration_grant(
         payload: dict,
