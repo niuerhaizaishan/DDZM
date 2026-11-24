@@ -16,7 +16,8 @@ def traditional_to_simplified(value: str) -> str:
 
 
 def canonicalize_command_name(value: str) -> str:
-    return traditional_to_simplified(value)
+    canonical = traditional_to_simplified(value)
+    return "/推荐昵称" if canonical == "/推荐暱称" else canonical
 
 
 def canonicalize_command_content(value: str) -> str:
