@@ -30,6 +30,8 @@ class AdminCorePort(Protocol):
 
     def status(self) -> dict: ...
 
+    def operations_report(self, days: str, group_chat_id: str | None) -> dict: ...
+
     def list_group_chats(self, include_deleted: bool = False) -> list[dict]: ...
 
     def create_group_chat(self, group: dict) -> dict: ...
@@ -513,6 +515,12 @@ class CoreClient:
 
     def status(self) -> dict:
         return self._get("/internal/status")
+
+    def operations_report(self, days: str, group_chat_id: str | None) -> dict:
+        params = {"days": days}
+        if group_chat_id is not None:
+            params["group_chat_id"] = group_chat_id
+        return self._get("/internal/reports/operations", params=params)
 
     def list_group_chats(self, include_deleted: bool = False) -> list[dict]:
         return self._get(

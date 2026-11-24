@@ -431,6 +431,15 @@ def create_app(
         raw = core.status()
         return {key: raw.get(key) for key in _SAFE_STATUS_FIELDS}
 
+    @app.get("/api/reports/operations")
+    def operations_report(
+        _: Annotated[None, Depends(authorize)],
+        days: Literal["7", "30"] = "30",
+        group_chat_id: UUID | None = None,
+    ) -> dict:
+        group = str(group_chat_id) if group_chat_id is not None else None
+        return _relay_core(lambda: core.operations_report(days, group))
+
     @app.get("/api/group-chats")
     def group_chats(
         _: Annotated[None, Depends(authorize)],

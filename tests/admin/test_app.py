@@ -494,6 +494,9 @@ class FakeCore:
             return self.group_chats
         return [item for item in self.group_chats if item.get("deleted_at") is None]
 
+    def operations_report(self, days, group_chat_id):
+        return {"days": days, "group_chat_id": group_chat_id}
+
     def create_group_chat(self, group):
         saved = {
             "id": f"00000000-0000-0000-0000-{len(self.group_chats) + 1:012d}",
@@ -3149,6 +3152,17 @@ def test_status_returns_only_safe_operational_fields(client, headers):
     }
     assert "cookie" not in response.text.lower()
     assert "profile" not in response.text.lower()
+
+
+def test_operations_report_requires_auth_and_relays_filters(client, headers):
+    endpoint = "/api/reports/operations"
+    group = "00000000-0000-0000-0000-000000000001"
+    assert client.get(endpoint).status_code == 401
+    response = client.get(endpoint, headers=headers, params={"days": 7, "group_chat_id": group})
+    assert response.status_code == 200
+    assert response.json() == {"days": "7", "group_chat_id": group}
+    assert client.get(endpoint, headers=headers, params={"days": 3}).status_code == 422
+    assert 'data-view="operations-reports"' in client.get("/").text
 
 
 def test_concrete_core_client_uses_aggregate_status_endpoint():

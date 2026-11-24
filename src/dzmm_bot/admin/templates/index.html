@@ -60,6 +60,7 @@
                 <div class="nav-group">
                   <p class="nav-group-label">运营概览</p>
                   <button id="nav-overview" class="nav-item active" data-view="overview" type="button">运行概览</button>
+                  <button class="nav-item" data-view="operations-reports" type="button">运营报表</button>
                 </div>
                 <div class="nav-group">
                   <p class="nav-group-label">游戏运营</p>
@@ -266,6 +267,15 @@
               <section id="estrus-view" class="dashboard-view panel" hidden><div id="estrus-panel"></div></section>
               <section id="honors-view" class="dashboard-view panel" hidden><div id="honors-panel"></div></section>
               <section id="discipline-fine-view" class="dashboard-view panel" hidden><div id="discipline-fine-panel"></div></section>
+              <section id="operations-reports-view" class="dashboard-view" hidden>
+                <div class="panel report-controls">
+                  <label>统计范围<select id="report-group"><option value="">全公司</option></select></label>
+                  <label>日期<select id="report-days"><option value="30">近 30 天</option><option value="7">近 7 天</option></select></label>
+                  <p id="report-status" class="muted" role="status"></p>
+                </div>
+                <div id="report-content" hidden></div>
+              </section>
+
               <section id="hide-and-seek-view" class="dashboard-view panel" hidden>
                 <p class="eyebrow">单人摸鱼小游戏</p>
                 <nav class="management-tabs" data-management-tabs="hide-and-seek" aria-label="躲猫猫分类"><button class="management-tab active" data-management-tab="scenes" type="button">地点库</button><button class="management-tab" data-management-tab="rules" type="button">游戏规则</button></nav>
