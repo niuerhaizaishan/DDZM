@@ -2237,6 +2237,7 @@ def test_game_management_lists_commands_employees_and_shop_items(client, headers
     assert commands.status_code == 200
     actual_commands = {record["command"] for record in commands.json()}
     assert actual_commands == {
+            "/推荐昵称",
             "/工位背包", "/工位收益表", "/升级工位", "/精修工位", "/切换工位", "/购买装备", "/升级装备", "/装备", "/卸下", "/我的工位", "/工位游戏",
             "/事件投票", "/事件投票情况", "/随机事件时间表", "/象棋", "/斗地主", "/你画我猜", "/club", "/麻将", "/q", "/ban", "/是", "/黑历史", "/删除黑历史", "/下一页",
             "/我的称号", "/佩戴称号", "/荣誉榜", "/荣誉历史", "/定义赛季称号", "/跳开",
