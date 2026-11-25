@@ -117,7 +117,6 @@ class AikdaSocketGateway:
         self._direct_chatroom_ids: set[str] = set()
         self._joined_direct_chatroom_ids: set[str] = set()
         self._next_direct_room_join_index = 0
-        self._member_directories: dict[str, tuple[datetime, dict[str, str]]] = {}
         self._member_genders: dict[str, tuple[datetime, dict[str, str]]] = {}
 
     def configure_group_rooms(
@@ -414,46 +413,13 @@ class AikdaSocketGateway:
         nickname = profile.get("nickname")
         return nickname.strip() if isinstance(nickname, str) and nickname.strip() else None
 
-    def member_directory(
-        self, chatroom_id: str, *, force_refresh: bool = False
-    ) -> dict[str, str]:
-        """fullName → platform uid（60s TTL 缓存）。入群系统消息归因用，仅主循环线程调用。"""
-        now = self._clock()
-        cached = self._member_directories.get(chatroom_id)
-        if (
-            not force_refresh
-            and cached is not None
-            and (now - cached[0]).total_seconds() < 60
-        ):
-            return cached[1]
-        data = self._request(
-            "chatroom.getMembers",
-            {"chatroomId": chatroom_id, "limit": 1000},
-        )
-        directory: dict[str, str] = {}
-        members = data.get("members") if isinstance(data, dict) else None
-        for member in members or []:
-            if not isinstance(member, dict):
-                continue
-            name = member.get("fullName")
-            uid = member.get("id")
-            if (
-                isinstance(name, str)
-                and name.strip()
-                and isinstance(uid, str)
-                and uid
-            ):
-                directory[name.strip()] = uid
-        self._member_directories[chatroom_id] = (now, directory)
-        return directory
-
     def member_genders(
         self, chatroom_id: str, *, force_refresh: bool = False
     ) -> dict[str, str]:
         """platform uid → gender（male/female，10 分钟 TTL）。
 
         平台 getMembers 的 gender 字段，用户在平台设置后才会非空；
-        空值/未知取值一律跳过。仅主循环线程调用。"""
+        空值/未知取值一律跳过。"""
         now = self._clock()
         cached = self._member_genders.get(chatroom_id)
         if (
@@ -664,7 +630,7 @@ class AikdaSocketGateway:
             image_url = image_alt = None
             image_width = image_height = None
         elif content_type == "system":
-            # 入群系统消息：文本原样透传，附纯文本解析结果（名字→uid 由主循环解析）
+            # 入群系统消息：透传邀请人昵称与平台提供的新人 ID
             text_content = content.get("text")
             if not isinstance(text_content, str):
                 return
@@ -672,6 +638,7 @@ class AikdaSocketGateway:
             image_width = image_height = None
             parsed_join = parse_join_system_message(text_content)
             if parsed_join is not None:
+                parsed_join["newcomer_id"] = sent_by
                 metadata = {"referral": parsed_join}
         elif content_type == "image":
             image_url = content.get("url")

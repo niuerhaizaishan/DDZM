@@ -367,6 +367,27 @@ def test_trpc_unauthorized_response_is_classified_as_authentication_loss(tmp_pat
         session._request("user.getMe")
 
 
+def test_platform_metadata_uses_bounded_http_without_the_page(tmp_path, monkeypatch):
+    session = BrowserSession(
+        tmp_path / "profile",
+        "https://chat.example/login",
+        chat_url="https://chat.example/chat?c=group-1",
+    )
+    session._upload_cookie_header = "session=fixture"
+    observed = {}
+
+    def get(url, **kwargs):
+        observed.update(url=url, **kwargs)
+        return httpx.Response(200, json={"result": {"data": {"json": {"nickname": "甲"}}}})
+
+    monkeypatch.setattr(httpx, "get", get)
+    assert session._request("user.getChatroomUser", {"userId": "u-1"}) == {"nickname": "甲"}
+    assert observed["url"] == "https://chat.example/api/trpc/user.getChatroomUser"
+    assert observed["timeout"] == 5
+    assert observed["headers"]["Cookie"] == "session=fixture"
+    assert json.loads(observed["params"]["input"]) == {"json": {"userId": "u-1"}}
+
+
 def test_trpc_add_bot_uses_a_post_mutation_request(tmp_path):
     context = FakeContext("https://chat.example/chat?c=group-1")
     observed = {}

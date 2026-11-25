@@ -373,7 +373,7 @@ class FakeCore:
             "submission_enabled": True,
             "submission_draft_timeout_minutes": 30,
             "submission_max_participants": 99,
-            "submission_default_target_rounds": 20,
+            "submission_default_target_rounds": 15,
             "submission_default_event_reward": 30,
             "global_completion_reward": 30,
             "submission_approval_reward": 10,
@@ -494,6 +494,9 @@ class FakeCore:
         if include_deleted:
             return self.group_chats
         return [item for item in self.group_chats if item.get("deleted_at") is None]
+
+    def operations_report(self, days, group_chat_id):
+        return {"days": days, "group_chat_id": group_chat_id}
 
     def create_group_chat(self, group):
         saved = {
@@ -1079,6 +1082,10 @@ class FakeCore:
     def integration_game_quota(self, platform_id):
         self.integration_calls.append(("quota", platform_id))
         return {"unlimited": True, "used_today_total": 0}
+
+    def integration_complete_game_round(self, payload):
+        self.integration_calls.append(("game_round", payload))
+        return {"ok": True, "allowance_amount": 1}
 
     def integration_grant(self, payload):
         self.integration_calls.append(("grant", payload))
@@ -3157,6 +3164,17 @@ def test_status_returns_only_safe_operational_fields(client, headers):
     assert "profile" not in response.text.lower()
 
 
+def test_operations_report_requires_auth_and_relays_filters(client, headers):
+    endpoint = "/api/reports/operations"
+    group = "00000000-0000-0000-0000-000000000001"
+    assert client.get(endpoint).status_code == 401
+    response = client.get(endpoint, headers=headers, params={"days": 7, "group_chat_id": group})
+    assert response.status_code == 200
+    assert response.json() == {"days": "7", "group_chat_id": group}
+    assert client.get(endpoint, headers=headers, params={"days": 3}).status_code == 422
+    assert 'data-view="operations-reports"' in client.get("/").text
+
+
 def test_concrete_core_client_uses_aggregate_status_endpoint():
     from dzmm_bot.admin.core_client import CoreClient
 
@@ -3661,7 +3679,7 @@ def test_admin_configures_random_event_settings_and_creates_scene(client, header
             "submission_enabled": True,
             "submission_draft_timeout_minutes": 45,
             "submission_max_participants": 88,
-            "submission_default_target_rounds": 20,
+            "submission_default_target_rounds": 15,
             "submission_default_event_reward": 30,
             "global_completion_reward": 30,
             "submission_approval_reward": 11,
@@ -3683,7 +3701,7 @@ def test_admin_configures_random_event_settings_and_creates_scene(client, header
             "signup_text": "今天的公司茶水间随机事件来啦，快点加入吧。",
             "openings": ["咖啡机突然发出一声巨响。"],
             "reward": 30,
-            "target_rounds": 20,
+            "target_rounds": 15,
             "seats": [{"role": "员工", "capacity": 2}],
         },
     )
@@ -3726,7 +3744,7 @@ def test_admin_random_event_submission_review_is_visible_and_actionable(
                     {"name": "档案室", "opening_text": "{调查员}开始寻找文件。"}
                 ],
             },
-            "target_rounds": 20,
+            "target_rounds": 15,
             "event_reward": 30,
             "approval_reward": 10,
             "submitter": {"display_name": "投稿人", "employee_number": 15},
@@ -4096,7 +4114,7 @@ def test_admin_updates_random_event_scene_with_named_events(client, headers):
             "signup_text": "报名",
             "events": [{"name": "咖啡事故", "opening_text": "开场"}],
             "reward": 30,
-            "target_rounds": 20,
+            "target_rounds": 15,
             "seats": [{"role": "员工", "capacity": 1}],
         },
     )
@@ -4704,7 +4722,7 @@ def test_admin_can_read_and_steer_the_random_event_vote(core, client, headers):
                 "event_name": "咖啡事故",
                 "seat_summary": "主持 × 1",
                 "reward": 30,
-                "target_rounds": 20,
+                "target_rounds": 15,
                 "votes": 2,
                 "voters": ["投票甲", "投票乙"],
             },
@@ -4834,7 +4852,7 @@ def test_integration_endpoints_disabled_without_key(core, console, websocket_con
 
     assert response.status_code == 503
 
-def test_integration_game_quota_route(core, console, websocket_connection, admin_repository):
+def test_integration_game_quota_and_round_routes(core, console, websocket_connection, admin_repository):
     from dzmm_bot.admin.app import create_app
 
     client = TestClient(
@@ -4857,7 +4875,13 @@ def test_integration_game_quota_route(core, console, websocket_connection, admin
     assert no_key.status_code == 401
     assert found.status_code == 200
     assert found.json()["unlimited"] is True
-    assert core.integration_calls == [("quota", "plat-1")]
+    path = "/api/integration/games/rounds"
+    payload = {"platform_id": "plat-1", "game_id": "game-1", "round_id": "round-1"}
+    assert client.post(path, json=payload).status_code == 401
+    recorded = client.post(path, headers={"X-Api-Key": "integration-secret"}, json=payload)
+    assert recorded.status_code == 200
+    assert recorded.json()["allowance_amount"] == 1
+    assert core.integration_calls == [("quota", "plat-1"), ("game_round", payload)]
 
 
 def test_stock_admin_auth_and_forwarding(client, core, headers):

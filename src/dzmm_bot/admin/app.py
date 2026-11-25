@@ -436,6 +436,15 @@ def create_app(
         raw = core.status()
         return {key: raw.get(key) for key in _SAFE_STATUS_FIELDS}
 
+    @app.get("/api/reports/operations")
+    def operations_report(
+        _: Annotated[None, Depends(authorize)],
+        days: Literal["7", "30"] = "30",
+        group_chat_id: UUID | None = None,
+    ) -> dict:
+        group = str(group_chat_id) if group_chat_id is not None else None
+        return _relay_core(lambda: core.operations_report(days, group))
+
     @app.get("/api/group-chats")
     def group_chats(
         _: Annotated[None, Depends(authorize)],
@@ -2816,6 +2825,13 @@ def create_app(
         return forward_integration(
             lambda: core.integration_game_quota(platform_id)
         )
+
+    @app.post("/api/integration/games/rounds")
+    def api_integration_complete_game_round(
+        payload: dict,
+        _: Annotated[None, Depends(verify_integration_key)],
+    ) -> dict:
+        return forward_integration(lambda: core.integration_complete_game_round(payload))
 
     @app.post("/api/integration/coins/grant")
     def api_integration_grant(

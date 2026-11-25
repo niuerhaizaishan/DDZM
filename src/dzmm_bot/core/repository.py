@@ -19,6 +19,7 @@ from uuid import UUID, uuid4
 
 from decimal import Decimal
 from sqlalchemy import and_, delete, exists, func, or_, select, text, union_all, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.dialects.postgresql import insert as postgresql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session, aliased, sessionmaker
@@ -268,6 +269,7 @@ from .schema import (
     BirthdaySettingsRecord,
     BirthdayTipRecord,
     EmployeeBirthdayRecord,
+    IntegrationGameRoundRecord,
     IntegrationIdempotencyRecord,
     IncomeReportDeliveryRecord,
     IncomeReportScheduleRecord,
@@ -766,7 +768,7 @@ _DEFAULT_RANDOM_EVENT_IN_PROGRESS_ALLOWED_COMMANDS = ("/退出", "/事件投票"
 _DEFAULT_RANDOM_EVENT_BLOCKED_MESSAGE = "当前有随机事件发生，监事不会处理。"
 _DEFAULT_RANDOM_EVENT_SUBMISSION_TIMEOUT_MINUTES = 30
 _DEFAULT_RANDOM_EVENT_SUBMISSION_MAX_PARTICIPANTS = 99
-_DEFAULT_RANDOM_EVENT_SUBMISSION_TARGET_ROUNDS = 20
+_DEFAULT_RANDOM_EVENT_SUBMISSION_TARGET_ROUNDS = 15
 _DEFAULT_RANDOM_EVENT_SUBMISSION_EVENT_REWARD = 30
 _DEFAULT_RANDOM_EVENT_GLOBAL_COMPLETION_REWARD = 30
 _DEFAULT_RANDOM_EVENT_SUBMISSION_APPROVAL_REWARD = 10
@@ -784,6 +786,7 @@ _RANDOM_EVENT_CONFIGURABLE_COMMANDS = frozenset(
         "/随礼",
         "/加入", "/退出", "/开始", "/跳过", "/摸鱼躲猫猫", "/记忆考核", "/继续", "/收手", "/投降",
         "/部门", "/部门人数", "/我的部门人数", "/加入部门", "/切换部门", "/部门申请列表",
+        "/推荐昵称",
         "/同意部门", "/全部同意部门", "/拒绝部门", "/全部拒绝部门",
         "/职位", "/晋升", "/晋升申请列表",
         "/同意", "/全部同意", "/拒绝", "/全部拒绝",
@@ -2803,6 +2806,7 @@ _COMMAND_DEFINITIONS = (
     ("/收手", "/收手", "结算当前单人记忆考核的奖励"),
     ("/投降", "/投降", "退出当前记忆考核对战"),
     ("/部门", "/部门", "查看可申请部门和说明"),
+    ("/推荐昵称", "/推荐昵称 昵称", "登记与平台一致的拉新昵称"),
     ("/部门人数", "/部门人数", "查看全部非空部门人数与职位分布"),
     ("/我的部门人数", "/我的部门人数", "查看自己部门人数与职位分布"),
     ("/加入部门", "/加入部门 部门名", "申请加入一个部门"),
@@ -4582,7 +4586,11 @@ class CoreRepository(RelationshipsMixin, ClubRepositoryMixin, ClubEconomyMixin, 
         if not isinstance(reminder_interval_minutes, int) or reminder_interval_minutes < 1:
             raise ValueError("提醒间隔至少为 1 分钟")
         fixed_submission_values = (
-            ("默认目标轮数", submission_default_target_rounds, 20),
+            (
+                "默认目标轮数",
+                submission_default_target_rounds,
+                _DEFAULT_RANDOM_EVENT_SUBMISSION_TARGET_ROUNDS,
+            ),
             ("默认事件奖励", submission_default_event_reward, 30),
             ("全局完成奖励", global_completion_reward, 30),
         )
@@ -29819,6 +29827,45 @@ class CoreRepository(RelationshipsMixin, ClubRepositoryMixin, ClubEconomyMixin, 
                 return None
             return self._integration_user_view(user)
 
+    def integration_record_game_round(
+        self, platform_id: str, game_id: str, round_id: str, now: datetime
+    ) -> dict | None:
+        """Commit one receipt and one effective round in the same transaction."""
+        with self.transaction(), self._session() as session:
+            user_id = session.scalar(
+                select(UserRecord.id).where(UserRecord.platform_id == platform_id)
+            )
+            if user_id is None:
+                return None
+            values = {
+                "game_id": game_id,
+                "round_id": round_id,
+                "user_id": user_id,
+                "completed_at": now,
+            }
+            dialect = session.get_bind().dialect.name
+            if dialect == "postgresql":
+                statement = postgresql_insert(IntegrationGameRoundRecord).values(**values)
+            elif dialect == "sqlite":
+                statement = sqlite_insert(IntegrationGameRoundRecord).values(**values)
+            else:
+                raise ValueError(f"unsupported database dialect: {dialect}")
+            inserted = session.scalar(
+                statement.on_conflict_do_nothing().returning(IntegrationGameRoundRecord.user_id)
+            )
+            receipt = session.get(IntegrationGameRoundRecord, (game_id, round_id, user_id))
+            if inserted is not None:
+                receipt.allowance_amount = self._bump_department_game_rounds(
+                    session, [user_id], now
+                ).get(user_id, 0)
+            return {
+                "ok": True,
+                "platform_id": platform_id,
+                "game_id": game_id,
+                "round_id": round_id,
+                "allowance_amount": receipt.allowance_amount,
+            }
+
     def integration_game_quota(self, platform_id: str, now: datetime) -> dict | None:
         """小游戏每日发起额度：职级上限 + 各游戏分桶计数 + 商店加成余量。
 
@@ -30937,10 +30984,11 @@ class CoreRepository(RelationshipsMixin, ClubRepositoryMixin, ClubEconomyMixin, 
         user_ids: Sequence[UUID],
         now: datetime,
         group_chat_id: UUID | None = None,
-    ) -> None:
+    ) -> dict[UUID, int]:
         """已完成的有效轮次立即累计；调用方必须处在唯一的轮次结算状态迁移中。"""
+        granted: dict[UUID, int] = {}
         if not user_ids:
-            return
+            return granted
         allow_date = now.astimezone(BEIJING).date()
         settings_row = self._department_allowance_settings_row(session)
         step = max(1, int(settings_row.game_play_step))
@@ -30970,13 +31018,14 @@ class CoreRepository(RelationshipsMixin, ClubRepositoryMixin, ClubEconomyMixin, 
             if new_count is not None and int(new_count) % step == 0:
                 user = session.get(UserRecord, user_id)
                 if user is not None:
-                    self._grant_department_allowance(
+                    granted[user_id] = self._grant_department_allowance(
                         session,
                         user,
                         "dept_game_play",
                         now,
                         group_chat_id=group_chat_id,
                     )
+        return granted
 
     def grant_chat_drop_allowance(
         self, platform_id: str, now: datetime, *, chatroom_id: str | None = None
@@ -31016,11 +31065,49 @@ class CoreRepository(RelationshipsMixin, ClubRepositoryMixin, ClubEconomyMixin, 
                 ).chat_drop_cooldown_seconds
             )
 
+    def set_referral_nickname(self, platform_id: str, nickname: str) -> str:
+        nickname = nickname.strip()
+        if not nickname or len(nickname) > 64 or any(
+            char in nickname for char in ("\x00", "\r", "\n")
+        ):
+            return "usage"
+        with self._session() as session:
+            user = session.scalar(
+                select(UserRecord).where(UserRecord.platform_id == platform_id)
+            )
+            if user is None:
+                return "not_joined"
+            department = (
+                session.get(DepartmentRecord, user.department_id)
+                if user.department_id is not None else None
+            )
+            if department is None or not department.enabled or department.allowance_kind != "referral":
+                return "not_allowed"
+            conflict = session.scalar(
+                select(UserRecord.id).where(
+                    UserRecord.id != user.id,
+                    or_(
+                        UserRecord.referral_nickname == nickname,
+                        UserRecord.platform_nickname == nickname,
+                        UserRecord.display_name == nickname,
+                    ),
+                ).limit(1)
+            )
+            if conflict is not None:
+                return "taken"
+            try:
+                with session.begin_nested():
+                    user.referral_nickname = nickname
+                    session.flush()
+            except IntegrityError:
+                return "taken"
+            return "saved"
+
     def record_referral_from_system(self, message: InboundMessage, now: datetime) -> None:
         """入群系统消息 → 拉新归因 + 部门津贴（dept_referral）。
 
-        worker 已完成名字→平台 uid 解析；这里负责防重（同消息/同新人）、
-        建档，并给邀请人按后台绑定（allowance_kind=referral）发币。
+        旧消息可带邀请人 ID；其他消息按员工登记或已有昵称精确匹配。
+        同消息、同新人防重，按后台绑定（allowance_kind=referral）发币。
         解析失败或邀请人非绑定部门员工：照常留痕（amount=0），不发币。
         """
         metadata = message.metadata if isinstance(message.metadata, dict) else {}
@@ -31066,6 +31153,19 @@ class CoreRepository(RelationshipsMixin, ClubRepositoryMixin, ClubEconomyMixin, 
                             UserRecord.platform_id == inviter_id
                         )
                     )
+                elif inviter_name and newcomer_id:
+                    matches = session.scalars(
+                        select(UserRecord).where(
+                            func.coalesce(
+                                UserRecord.referral_nickname,
+                                UserRecord.platform_nickname,
+                                UserRecord.display_name,
+                            ) == inviter_name
+                        ).limit(2)
+                    ).all()
+                    if len(matches) == 1:
+                        inviter_user = matches[0]
+                        inviter_id = inviter_user.platform_id
                 granted = 0
                 if inviter_user is not None:
                     group = (

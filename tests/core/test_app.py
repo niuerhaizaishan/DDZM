@@ -94,6 +94,32 @@ def test_internal_inbound_rejects_missing_core_token(client, payload):
     assert client.post("/internal/inbound", json=payload).status_code == 401
 
 
+def test_integration_game_round_uses_department_step_and_deduplicates(app_context, headers):
+    repository = app_context.repository
+    repository.create_user("player", "小游戏玩家", NOW, 0)
+    department = repository.create_department("第三方小游戏部", "", allowance_kind="game")
+    with app_context.session_factory.begin() as session:
+        session.scalar(select(UserRecord).where(UserRecord.platform_id == "player")).department_id = department.id
+    client = app_context.client
+    endpoint = "/internal/integration/games/rounds"
+    body = {"platform_id": "player", "game_id": "external-game", "round_id": "round-1"}
+    assert client.post(endpoint, json=body).status_code == 401
+    assert client.post(endpoint, headers=headers, json={**body, "round_id": " "}).status_code == 422
+    assert client.post(endpoint, headers=headers, json={**body, "platform_id": "missing"}).status_code == 404
+
+    for round_number in range(1, 6):
+        payload = {**body, "round_id": f"round-{round_number}"}
+        response = client.post(endpoint, headers=headers, json=payload)
+        assert response.status_code == 200
+        assert response.json()["allowance_amount"] == int(round_number == 5)
+        assert client.post(endpoint, headers=headers, json=payload).json() == response.json()
+    assert repository.find_user("player").balance == 1
+    assert repository.integration_record_game_round(
+        "player", "external-game", "round-5", NOW + timedelta(days=2)
+    ) == response.json()
+    assert repository.find_user("player").balance == 1
+
+
 def test_custom_command_core_api_lifecycle(client, headers):
     body = {
         "command": "/公告", "description": "群内公告", "enabled": True,
@@ -2216,6 +2242,7 @@ def test_game_management_lists_commands_employees_and_shop_items(client, headers
     assert actual_commands == {
             "/股市", "/亲密度", "/我的亲密度", "/绑定关系", "/同意绑定", "/拒绝绑定", "/撤回绑定",
             "/我的关系", "/关系详情", "/关系申请", "/修改关系", "/解除关系", "/确认解除关系",
+            "/推荐昵称",
             "/工位背包", "/工位收益表", "/升级工位", "/精修工位", "/切换工位", "/购买装备", "/升级装备", "/装备", "/卸下", "/我的工位", "/工位游戏",
             "/事件投票", "/事件投票情况", "/随机事件时间表", "/象棋", "/斗地主", "/你画我猜", "/club", "/麻将", "/q", "/ban", "/是", "/黑历史", "/删除黑历史", "/下一页",
             "/我的称号", "/佩戴称号", "/荣誉榜", "/荣誉历史", "/定义赛季称号", "/跳开",
@@ -3847,7 +3874,7 @@ def test_random_event_scene_is_created_through_internal_api(client, headers):
             "signup_text": "今天的公司茶水间随机事件来啦，快点加入吧。",
             "openings": ["咖啡机突然发出一声巨响。"],
             "reward": 30,
-            "target_rounds": 20,
+            "target_rounds": 15,
             "seats": [{"role": "员工", "capacity": 2}],
         },
     )
@@ -3864,7 +3891,7 @@ def test_random_event_scene_duplicate_name_returns_clear_validation_error(client
         "signup_text": "今天的公司茶水间随机事件来啦，快点加入吧。",
         "openings": ["咖啡机突然发出一声巨响。"],
         "reward": 30,
-        "target_rounds": 20,
+        "target_rounds": 15,
         "seats": [{"role": "员工", "capacity": 2}],
     }
     assert (
@@ -3891,7 +3918,7 @@ def test_random_event_scene_requires_a_formal_opening(client, headers):
             "signup_text": "今天的公司茶水间随机事件来啦，快点加入吧。",
             "openings": [],
             "reward": 30,
-            "target_rounds": 20,
+            "target_rounds": 15,
             "seats": [{"role": "员工", "capacity": 2}],
         },
     )
@@ -3908,7 +3935,7 @@ def test_random_event_scene_api_returns_named_events(client, headers):
             "signup_text": "报名",
             "events": [{"name": "咖啡事故", "opening_text": "开场"}],
             "reward": 30,
-            "target_rounds": 20,
+            "target_rounds": 15,
             "seats": [{"role": "员工", "capacity": 1}],
         },
     )
@@ -3928,7 +3955,7 @@ def test_today_random_event_can_be_added_and_removed_through_internal_api(
             "signup_text": "报名",
             "events": [{"name": "咖啡事故", "opening_text": "开场"}],
             "reward": 30,
-            "target_rounds": 20,
+            "target_rounds": 15,
             "seats": [{"role": "员工", "capacity": 1}],
         },
     ).json()

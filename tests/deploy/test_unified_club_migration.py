@@ -12,7 +12,16 @@ ROOT = Path(__file__).resolve().parents[2]
 
 def test_unified_club_is_joined_to_the_workstation_migration_chain():
     scripts = ScriptDirectory.from_config(Config(str(ROOT / "alembic.ini")))
-    assert scripts.get_heads() == ["20261117_117_heat_values_compat"]
+    assert len(scripts.get_heads()) == 1
+    assert scripts.get_revision("20261125_125_merge_upstream").down_revision == (
+        "20261117_117_heat_values_compat", "20261124_117_referral_rounds",
+    )
+    assert scripts.get_revision(
+        "20261124_117_referral_rounds"
+    ).down_revision == "20261123_116_random_event_15"
+    assert scripts.get_revision(
+        "20261123_116_random_event_15"
+    ).down_revision == "20261117_115_random_event_30_20"
     assert scripts.get_revision(
         "20261117_115_random_event_30_20"
     ).down_revision == "20261113_114_club_niuniu"

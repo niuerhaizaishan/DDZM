@@ -112,6 +112,7 @@ const pageContext = {
   workstation: {crumb: "游戏运营 / 工位管理", title: "工位管理", description: "管理玩家工位、价格收益规则与结算记录。"},
   honors: {crumb: "人员与系统 / 称号与荣誉", title: "称号与荣誉", description: "每周评选、限期佩戴与历史荣誉"},
   overview: {crumb: "运营概览", title: "机器人运行状态", description: "查看服务、浏览器和人工登录状态。"},
+  "operations-reports": {crumb: "运营概览", title: "运营报表", description: "查看员工活跃、拉新、游戏、摸鱼币和消息通道。"},
   events: {crumb: "游戏运营 / 随机事件", title: "随机事件运营", description: "安排今日场次，管理场景、角色席位与剧情事件。"},
   "hide-and-seek": {crumb: "游戏运营 / 躲猫猫", title: "躲猫猫运营", description: "管理单人躲猫猫的经济规则与可用躲藏地点。"},
   birthday: {crumb: "游戏运营 / 生日祝福", title: "生日祝福运营", description: "配置生日祝福、礼金、随礼与寿星特权，并查看生日名单。"},
@@ -1596,7 +1597,7 @@ function openRandomEventSceneModal(scene = null) {
   document.querySelector("#save-random-event-scene").textContent = scene ? "保存场景" : "创建场景";
   document.querySelector("#random-event-scene-name").value = scene?.name || "";
   document.querySelector("#random-event-scene-signup").value = scene?.signup_text || "";
-  document.querySelector("#random-event-scene-rounds").value = 20;
+  document.querySelector("#random-event-scene-rounds").value = 15;
   document.querySelector("#random-event-scene-reward").value = 30;
   randomEventSceneSeats.innerHTML = "";
   (scene?.seats || [{role: "", capacity: 1}]).forEach((seat) => renderRandomEventSceneSeat(seat.role, seat.capacity));
@@ -2717,6 +2718,200 @@ function ruleStatusCard(label, value, description) {
   return `<article><span>${escapeHtml(label)}</span><strong>${escapeHtml(value)}</strong><small>${escapeHtml(description)}</small></article>`;
 }
 
+const reportNumber = new Intl.NumberFormat("zh-CN");
+const reportColors = ["#5746c7", "#007d85", "#a74b17", "#2769ae", "#853b80"];
+let reportRequest;
+let reportResize;
+
+function drawReportChart(canvas, rows, series, bars) {
+  const width = canvas.clientWidth;
+  if (!width) return;
+  const height = canvas.clientHeight;
+  const ratio = window.devicePixelRatio || 1;
+  canvas.width = width * ratio;
+  canvas.height = height * ratio;
+  const ctx = canvas.getContext("2d");
+  ctx.scale(ratio, ratio);
+  ctx.font = "11px system-ui";
+  const maximum = Math.max(1, ...rows.flatMap((row) => series.map(([key]) => row[key])));
+  const step = Math.ceil(maximum / 4);
+  const left = Math.ceil(ctx.measureText(reportNumber.format(step * 4)).width) + 12;
+  const plotWidth = width - left - 21;
+  const bottom = height - 28;
+  const slot = plotWidth / rows.length;
+  const y = (value) => bottom - value / (step * 4) * (bottom - 12);
+  for (let index = 0; index <= 4; index++) {
+    const level = y(index * step);
+    ctx.strokeStyle = "#e2e5ea";
+    ctx.beginPath();
+    ctx.moveTo(left, level);
+    ctx.lineTo(left + plotWidth, level);
+    ctx.stroke();
+    ctx.textAlign = "right";
+    ctx.fillStyle = "#626978";
+    ctx.fillText(reportNumber.format(index * step), left - 6, level + 4);
+  }
+  const interval = Math.ceil((rows.length - 1) / Math.max(1, Math.floor(plotWidth / 52)));
+  ctx.textAlign = "center";
+  rows.forEach((row, index) => {
+    if (index === rows.length - 1 || (index % interval === 0 && index < rows.length - interval)) {
+      ctx.fillText(row.date.slice(5), left + (index + 0.5) * slot, height - 8);
+    }
+  });
+  series.forEach(([key], seriesIndex) => {
+    ctx.strokeStyle = ctx.fillStyle = reportColors[seriesIndex];
+    ctx.lineWidth = seriesIndex === 0 ? 2.5 : 1.5;
+    ctx.setLineDash(seriesIndex === 0 ? [] : [2 + seriesIndex, 2]);
+    ctx.beginPath();
+    rows.forEach((row, index) => {
+      if (bars) {
+        const bar = Math.min(14, slot * 0.85 / series.length);
+        const x = left + (index + 0.5) * slot + (seriesIndex - series.length / 2) * bar;
+        ctx.fillRect(x, y(row[key]), bar * 0.8, bottom - y(row[key]));
+      } else {
+        const x = left + (index + 0.5) * slot;
+        if (index === 0) ctx.moveTo(x, y(row[key]));
+        else ctx.lineTo(x, y(row[key]));
+      }
+    });
+    if (!bars) ctx.stroke();
+  });
+}
+
+function renderOperationsReport(report) {
+  const {days, company, health} = report;
+  const content = document.querySelector("#report-content");
+  const number = (value) => value == null ? "—" : reportNumber.format(value);
+  const total = (key) => days.reduce((sum, day) => sum + day[key], 0);
+  const today = days.at(-1);
+  const signup = total("event_signups");
+  const completed = total("event_completions");
+  const activity = [["active", "日活跃"], ["chat", "群发言"], ["games", "游戏"], ["events", "随机事件"]];
+  if (company) activity.push(["checkins", "打卡"]);
+  const referrals = [["linked_joins", "链接入群"], ["attributed", "识别邀请人"], ["referral_payments", "津贴到账"]];
+  if (company) referrals.push(["new_employees", "新入职"]);
+  const economy = [["issued", "系统发放"], ["recovered", "系统回收"]];
+  const chart = (id, series) => `<ul class="report-legend">${series.map(([, label], index) =>
+    `<li><i style="background:${reportColors[index]}"></i>${label}</li>`).join("")}</ul>
+    <canvas id="report-chart-${id}" class="report-chart" aria-hidden="true"></canvas>`;
+  const metric = (label, value, help) => `<article class="status-card"><span>${label}</span>
+    <strong>${value}</strong><small>${escapeHtml(help)}</small></article>`;
+  const duration = (seconds) => seconds == null ? "—" : seconds < 60 ? `${number(seconds)} 秒` :
+    `${number(Math.floor(seconds / 60))} 分 ${seconds % 60} 秒`;
+  const gameMax = Math.max(1, ...report.games.map((game) => game.players));
+  const allowanceLabels = {
+    dept_checkin: "打卡", dept_event: "演出", dept_game_host: "开局",
+    dept_game_play: "游戏参与", dept_chat: "群聊", dept_referral: "拉新",
+    dept_dark_market: "暗网成交", dept_submission: "投稿",
+    dept_fine: "罚款抽成",
+  };
+  const deliveryLabels = {ready: "正常", captcha_required: "需要验证", unconfigured: "未配置"};
+  const workerLabels = {ready: "已登录", auth_required: "待验证", auth_in_progress: "验证中"};
+  const columns = [...activity, ...referrals, ["referral_coins", "拉新津贴"], ["event_signups", "报名人次"],
+    ["event_qualified", "达标人次"], ["event_completions", "领奖人次"], ...(company ? economy : [])];
+  content.innerHTML = `
+    <section class="status-grid" aria-label="运营摘要">
+      ${metric("今日日活", number(today.active), "按员工去重 · 今日统计至当前")}
+      ${metric("链接入群", number(total("linked_joins")), "所选日期内记录的邀请链接入群")}
+      ${metric("拉新津贴", number(total("referral_coins")), `摸鱼币 · ${number(total("referral_payments"))} 笔`)}
+      ${metric("随机事件领奖率", signup ? `${(100 * completed / signup).toFixed(1)}%` : "—",
+        `${number(signup)} 人次报名 · ${number(total("event_qualified"))} 达标 · ${number(completed)} 领奖`)}
+    </section>
+    <section class="panel report-panel">
+      <h2>活跃趋势</h2>
+      <p class="muted">按北京时间统计。日活按员工去重，一人参与多个活动仍计一人。</p>
+      ${chart("activity", activity)}
+    </section>
+    <div class="report-pair">
+      <section class="panel report-panel">
+        <h2>入职与拉新</h2>
+        ${report.referral_coverage_gap ? '<p class="report-note">11 月 20–24 日的链接入群记录可能不完整。</p>' : ""}
+        <dl class="report-totals">${referrals.map(([key, label]) =>
+          `<div><dt>${label}</dt><dd>${number(total(key))}</dd></div>`).join("")}</dl>
+        ${chart("referrals", referrals)}
+      </section>
+      <section class="panel report-panel">
+        <h2>游戏热度</h2>
+        <p class="muted">按参与人数排序，统计已记录的内置对局和第三方轮次。</p>
+        ${report.games.length ? `<ul class="report-ranking">${report.games.map((game) =>
+          `<li><span>${escapeHtml(game.name)}</span><small>${number(game.players)} 人 · ${number(game.completed)} ${escapeHtml(game.unit)}</small>
+          <progress aria-label="${escapeHtml(game.name)}参与人数" value="${game.players}" max="${gameMax}"></progress></li>`).join("")}</ul>` :
+          '<p class="muted">这段时间没有已完成的游戏。</p>'}
+      </section>
+    </div>
+    ${company ? `<div class="report-pair">
+      <section class="panel report-panel">
+        <h2>摸鱼币流向</h2>
+        <dl class="report-totals">
+          <div><dt>系统发放</dt><dd>${number(total("issued"))}</dd></div>
+          <div><dt>系统回收</dt><dd>${number(total("recovered"))}</dd></div>
+          <div><dt>系统净发放</dt><dd>${number(total("issued") - total("recovered"))}</dd></div>
+        </dl>
+        ${chart("economy", economy)}
+        <p class="muted">其他入账 ${number(total("other_in"))} · 其他出账 ${number(total("other_out"))}，含转账、托管和未分类流水。</p>
+      </section>
+      <section class="panel report-panel">
+        <h2>部门津贴</h2>
+        ${report.allowances.length ? `<dl class="report-ranking">${report.allowances.map(({kind, amount}) =>
+          `<div><dt>${escapeHtml(allowanceLabels[kind] || kind)}</dt><dd>${number(amount)} 摸鱼币</dd></div>`).join("")}</dl>` :
+          '<p class="muted">这段时间没有津贴发放记录。</p>'}
+      </section>
+    </div>` : '<p class="muted report-note">打卡、入职、第三方游戏与摸鱼币流水按公司统计。</p>'}
+    <section class="panel report-panel">
+      <h2>消息通道快照</h2>
+      <dl class="report-totals">
+        <div><dt>待发送</dt><dd>${number(health.pending)}</dd></div>
+        <div><dt>发送中</dt><dd>${number(health.in_flight)}</dd></div>
+        <div><dt>最久已等待</dt><dd>${duration(health.oldest_wait_seconds)}</dd></div>
+        <div><dt>近 24 小时失败</dt><dd>${number(health.failed_24h)}</dd></div>
+        <div><dt>最近 Worker 心跳</dt><dd>${duration(health.heartbeat_age_seconds)}${health.heartbeat_age_seconds == null ? "" : "前"}</dd></div>
+        <div><dt>浏览器登录</dt><dd>${workerLabels[health.worker_state] || "未知"}</dd></div>
+        <div><dt>公司监听</dt><dd>${health.listening == null ? "未知" : health.listening ? "已开启" : "已停止"}</dd></div>
+        <div><dt>Bot 长消息</dt><dd>${deliveryLabels[health.bot_delivery_state] || "待检测"}</dd></div>
+      </dl>
+    </section>
+    <details class="panel report-panel"><summary>逐日明细</summary><div class="report-table">
+      <table><thead><tr><th scope="col">北京时间</th>${columns.map(([, label]) => `<th scope="col">${label}</th>`).join("")}</tr></thead>
+      <tbody>${[...days].reverse().map((row) => `<tr><th scope="row">${escapeHtml(row.date)}</th>${columns.map(([key]) =>
+        `<td>${number(row[key])}</td>`).join("")}</tr>`).join("")}</tbody></table></div>
+    </details>`;
+  content.hidden = false;
+  const charts = new Map([
+    ["report-chart-activity", [activity, false]],
+    ["report-chart-referrals", [referrals, true]],
+    ["report-chart-economy", [economy, true]],
+  ]);
+  reportResize?.disconnect();
+  reportResize = new ResizeObserver((entries) => {
+    for (const {target} of entries) drawReportChart(target, days, ...charts.get(target.id));
+  });
+  content.querySelectorAll("canvas").forEach((canvas) => reportResize.observe(canvas));
+}
+
+async function loadOperationsReport() {
+  reportRequest?.abort();
+  const controller = new AbortController();
+  reportRequest = controller;
+  const group = document.querySelector("#report-group");
+  const message = document.querySelector("#report-status");
+  const content = document.querySelector("#report-content");
+  const selected = group.value;
+  const params = new URLSearchParams({days: document.querySelector("#report-days").value});
+  if (selected) params.set("group_chat_id", selected);
+  message.textContent = "正在读取报表…";
+  content.hidden = true;
+  try {
+    const report = await requestGame(`/api/reports/operations?${params}`, {signal: controller.signal});
+    if (controller.signal.aborted) return;
+    group.replaceChildren(new Option("全公司", ""), ...report.groups.map(({id, name}) => new Option(name, id)));
+    group.value = selected;
+    renderOperationsReport(report);
+    message.textContent = `${report.days[0].date} 至 ${report.days.at(-1).date} · 更新于 ${formatHeartbeat(report.generated_at)}`;
+  } catch (error) {
+    if (!controller.signal.aborted) message.textContent = `报表读取失败（${error.message}）。可点击刷新重试。`;
+  }
+}
+
 function ruleOverview(key, title, description, cards) {
   return `<div class="panel-heading"><div><h2>${escapeHtml(title)}</h2><p class="muted">${escapeHtml(description)}</p></div><button id="edit-${key}-settings" class="primary" type="button">编辑${escapeHtml(title)}规则</button></div><div id="${key}-settings-card" class="settings-card" aria-live="polite">${cards}</div>`;
 }
@@ -3351,6 +3546,7 @@ async function loadGameView(view) {
       return;
     }
     if (view === "overview") return refresh();
+    if (view === "operations-reports") return loadOperationsReport();
     if (view === "settings") {
       await Promise.all([loadSettings(), loadProfileSettings(), loadClubEconomySettings(), loadActivitySettings(), loadNumberBombSettings(), loadNeverHaveIEverSettings(), loadNeverHaveIEverHistory(), loadKingGameSettings(), loadRedPacketSettings()]);
       return;
@@ -3620,8 +3816,14 @@ document.querySelector("#logout").addEventListener("click", async () => {
   accountLoginForm.reset();
 });
 document.querySelector("#refresh").addEventListener("click", async (event) => {
-  await runMutation(event.currentTarget, "刷新中…", () => document.querySelector("#workstation-view")?.hidden === false ? workstationAttempt(loadWorkstationAdmin) : refresh());
+  await runMutation(event.currentTarget, "刷新中…", () => {
+    if (!document.querySelector("#operations-reports-view").hidden) return loadOperationsReport();
+    if (!document.querySelector("#workstation-view").hidden) return workstationAttempt(loadWorkstationAdmin);
+    return refresh();
+  });
 });
+document.querySelector("#report-days").addEventListener("change", () => void loadOperationsReport());
+document.querySelector("#report-group").addEventListener("change", () => void loadOperationsReport());
 document.querySelector("#open-login-console").addEventListener("click", openConsole);
 document.querySelector("#cancel-login").addEventListener("click", async (event) => {
   try {

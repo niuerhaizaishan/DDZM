@@ -159,7 +159,11 @@ def test_gateway_accepts_system_message_with_metadata():
     message = gateway._pending[0]
     assert message.content_type == "system"
     assert message.metadata == {
-        "referral": {"newcomer": "困乏", "inviter": "ROI"}
+        "referral": {
+            "newcomer": "困乏",
+            "newcomer_id": SYSTEM_SENDER,
+            "inviter": "ROI",
+        }
     }
 
     # 其他 system 文本照放行，但无归因 metadata
@@ -260,6 +264,70 @@ def test_referral_newcomer_only_attributed_once():
     )
     assert _balance(factory, "user-0") == before + 1
     assert len(_referral_rows(factory)) == 1
+
+
+def test_recommendation_nickname_binds_inviter_without_member_lookup():
+    service, repository, factory = _service()
+    now = datetime(2026, 10, 3, 9, 0, tzinfo=BEIJING)
+    repository.bootstrap_primary_group("https://www.aikda.com/chat?c=group-main", now)
+    repository.create_user("inviter", "甲", now, 0)
+    repository.create_user("other", "乙", now, 0)
+    assert repository.complete_platform_nickname_refresh("inviter", "旧平台昵称", now)
+    department = _bind_department(factory, "次元外联部", "referral")
+
+    _receive(service, "no-department", "inviter", "/推荐昵称 平台昵称", now)
+    assert "拉新津贴" in _outbound_texts(factory)[-1]
+    _assign_department(factory, "inviter", department)
+    _assign_department(factory, "other", department)
+    _receive(
+        service, "bind", "inviter", "/推荐昵称 平台昵称", now,
+        source_type="direct", chatroom_id="private-inviter",
+    )
+    assert "已登记" in _outbound_texts(factory)[-1]
+    _receive(service, "conflict", "other", "/推荐昵称 平台昵称", now)
+    assert "已被占用" in _outbound_texts(factory)[-1]
+
+    metadata = {"referral": {
+        "newcomer": "新人", "newcomer_id": "newcomer", "inviter": "平台昵称",
+    }}
+    for message_id in ("sys-1", "sys-2"):
+        _receive(
+            service, message_id, "newcomer", "新人 通过 平台昵称 的链接加入了群聊",
+            now, content_type="system", metadata=metadata,
+        )
+    assert _balance(factory, "inviter") == 1
+    assert _balance(factory, "other") == 0
+    [row] = _referral_rows(factory)
+    assert row["inviter_id"] == "inviter"
+    assert row["amount"] == 1
+    _receive(
+        service, "old-name", "newcomer-2", "另一新人 通过 旧平台昵称 的链接加入了群聊",
+        now, content_type="system", metadata={"referral": {
+            "newcomer": "另一新人", "newcomer_id": "newcomer-2", "inviter": "旧平台昵称",
+        }},
+    )
+    assert _balance(factory, "inviter") == 1
+
+
+def test_referral_nickname_no_match_when_local_names_are_ambiguous():
+    service, repository, factory = _service()
+    now = datetime(2026, 10, 3, 9, 0, tzinfo=BEIJING)
+    repository.bootstrap_primary_group("https://www.aikda.com/chat?c=group-main", now)
+    repository.create_user("inviter", "甲", now, 0)
+    repository.create_user("other", "乙", now, 0)
+    _assign_department(factory, "inviter", _bind_department(factory, "次元外联部", "referral"))
+    assert repository.set_referral_nickname("inviter", "平台昵称") == "saved"
+    assert repository.complete_platform_nickname_refresh("other", "平台昵称", now)
+
+    _receive(
+        service, "ambiguous", "newcomer", "新人 通过 平台昵称 的链接加入了群聊",
+        now, content_type="system", metadata={"referral": {
+            "newcomer": "新人", "newcomer_id": "newcomer", "inviter": "平台昵称",
+        }},
+    )
+    [row] = _referral_rows(factory)
+    assert row["inviter_id"] is None
+    assert row["amount"] == 0
 
 
 def test_referral_unbound_department_records_but_pays_nothing():

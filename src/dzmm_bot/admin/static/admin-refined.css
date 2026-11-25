@@ -396,3 +396,69 @@ body:has(#login-screen:not([hidden])) .login-card :is(input, button):focus-visib
   #dashboard[data-design="refined"] #blame-bomb-session-card article:nth-child(odd) { border-right: 0; }
   #dashboard[data-design="refined"] #blame-bomb-session-card article + article { margin-top: 0; padding-top: 16px; border-top: 1px solid var(--line); }
 }
+.report-controls {
+  display: flex;
+  align-items: end;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.report-controls label { display: grid; gap: 6px; min-width: 116px; max-width: 100%; }
+.report-controls select { max-width: 100%; }
+.report-controls p { margin: 0 0 8px; }
+#report-content { display: grid; gap: 16px; margin-top: 16px; }
+#report-content[hidden] { display: none; }
+#report-content .status-grid { margin: 0; }
+.report-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+.report-panel { min-width: 0; margin: 0; }
+.report-panel h2 { margin: 0 0 8px; }
+.report-panel p { font-size: 13px; }
+.report-note { margin: 4px 0; }
+.report-panel .report-note { color: #8a580a; }
+.report-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  list-style: none;
+  padding: 0;
+  margin: 12px 0 6px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.report-legend li { display: flex; gap: 5px; align-items: center; }
+.report-legend i { width: 10px; height: 3px; border-radius: 2px; }
+.report-chart { display: block; width: 100%; height: 200px; }
+#report-chart-activity { height: 260px; }
+.report-totals {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 20px;
+  margin: 14px 0;
+}
+.report-totals dt, .report-ranking small { color: var(--muted); font-size: 12px; }
+.report-totals dd { margin: 4px 0 0; font-weight: 650; font-variant-numeric: tabular-nums; }
+.report-ranking { list-style: none; padding: 0; margin: 12px 0 0; }
+.report-ranking > * {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: 5px 10px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--line);
+}
+.report-ranking span { overflow-wrap: anywhere; }
+.report-ranking dd { margin: 0; }
+.report-ranking progress { grid-column: 1 / -1; width: 100%; height: 8px; accent-color: var(--accent); }
+.report-panel summary { cursor: pointer; font-weight: 650; }
+.report-table { overflow-x: auto; margin-top: 12px; }
+.report-table table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.report-table :is(th, td) {
+  white-space: nowrap;
+  text-align: right;
+  padding: 9px 12px;
+  border-bottom: 1px solid var(--line);
+  font-variant-numeric: tabular-nums;
+}
+.report-table tr > :first-child { text-align: left; }
+@media (max-width: 850px) {
+  .report-pair { grid-template-columns: minmax(0, 1fr); }
+}

@@ -124,7 +124,7 @@ def test_submission_confirmation_locks_configured_numeric_values(repository):
     submitted = repository.confirm_random_event_submission("employee-1", NOW)
 
     assert submitted.status == "pending"
-    assert submitted.target_rounds == 20
+    assert submitted.target_rounds == 15
     assert submitted.event_reward == 30
     assert submitted.approval_reward == 10
     assert repository.start_random_event_submission(
@@ -380,7 +380,7 @@ def test_submission_wizard_collects_complete_scene_one_field_at_a_time(repositor
     assert "调查员 × 1" in preview.text
     assert "嫌疑人 × 1" in preview.text
     assert "目击者 × 1" in preview.text
-    assert "目标轮数：20" in preview.text
+    assert "目标轮数：15" in preview.text
     assert "完成奖励：30 摸鱼币" in preview.text
     assert "/确认投稿" in preview.text
     confirmed = handler.handle(_direct("/确认投稿"))

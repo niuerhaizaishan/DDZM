@@ -8,6 +8,7 @@ from alembic.script import ScriptDirectory
 
 
 ROOT = Path(__file__).resolve().parents[2]
+HEAT_VALUES_REVISION = "20261117_117_heat_values_compat"
 
 
 @pytest.mark.parametrize("previous_bonus, expected_bonus", [(10, 20), (37, 37)])
@@ -29,7 +30,7 @@ def test_heat_values_migration_upgrades_without_equipment(
 
         config = Config(str(ROOT / "alembic.ini"))
         command.stamp(config, "20261117_116_merge_relationship")
-        command.upgrade(config, "head")
+        command.upgrade(config, HEAT_VALUES_REVISION)
 
         with engine.connect() as connection:
             row = connection.execute(sa.text(
@@ -45,7 +46,7 @@ def test_heat_values_migration_upgrades_without_equipment(
             "id", "g_spot_heat_bonus", "heat_p0"
         }
 
-        command.upgrade(config, "head")
+        command.upgrade(config, HEAT_VALUES_REVISION)
         with engine.connect() as connection:
             assert connection.scalar(sa.text(
                 "SELECT g_spot_heat_bonus FROM estrus_settings"
@@ -57,8 +58,7 @@ def test_heat_values_migration_upgrades_without_equipment(
 def test_heat_values_migration_follows_the_upstream_relationship_merge():
     script = ScriptDirectory.from_config(Config(str(ROOT / "alembic.ini")))
 
-    assert script.get_heads() == ["20261117_117_heat_values_compat"]
-    assert script.get_revision("head").down_revision == "20261117_116_merge_relationship"
+    assert script.get_revision(HEAT_VALUES_REVISION).down_revision == "20261117_116_merge_relationship"
     assert script.get_revision("20261117_116_merge_relationship").down_revision == (
         "20261116_110", "20261117_115_random_event_30_20",
     )

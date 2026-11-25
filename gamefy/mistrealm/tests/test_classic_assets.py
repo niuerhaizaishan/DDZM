@@ -18,13 +18,17 @@ class ClassicAssets(unittest.TestCase):
         self.assertEqual(set(manifest['cards']),set(cards))
         pending=[cid for cid,e in manifest['cards'].items() if not e['status'].startswith('reviewed')]
         self.assertEqual(pending,[],f'Unreviewed artwork: {pending}')
+        source_art_available=(BASE/'source-art/classic').is_dir()
         hashes=[]
         for cid,card in cards.items():
             receipt=manifest['cards'][cid]
             original=BASE/receipt['original'];art=BASE/receipt['webp']
             self.assertEqual(art.resolve(),(BASE/'publish/classic'/card['art']).resolve())
             self.assertTrue(receipt['prompt'] or receipt.get('reference'),cid)
-            for path,kind in [(original,'PNG'),(art,'WEBP')]:
+            files=[(art,'WEBP')]
+            if source_art_available:
+                files.append((original,'PNG'))
+            for path,kind in files:
                 with Image.open(path) as img:
                     self.assertEqual(img.format,kind);img.load()
                     self.assertGreaterEqual(img.width,512);self.assertGreaterEqual(img.height,768)

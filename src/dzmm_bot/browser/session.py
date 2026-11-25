@@ -26,6 +26,7 @@ from .aikda_socket import (
 
 
 _TRPC_REQUEST_TIMEOUT_MS = 5_000
+_PLATFORM_METADATA_PROCEDURES = {"user.getChatroomUser", "chatroom.getMembers"}
 
 
 class ImageUploadRejectedError(RuntimeError):
@@ -236,6 +237,8 @@ class BrowserSession:
             raise classified from error
 
     def _request(self, procedure: str, payload: dict | None = None) -> dict:
+        if procedure in _PLATFORM_METADATA_PROCEDURES:
+            return self._request_platform_metadata(procedure, payload)
         try:
             return self._active_page().evaluate(
                 _TRPC_SCRIPT,
@@ -258,6 +261,28 @@ class BrowserSession:
                 if isinstance(user, dict) and isinstance(user.get("id"), str):
                     return user
             raise classified from error
+
+    def _request_platform_metadata(
+        self, procedure: str, payload: dict | None
+    ) -> dict:
+        origin = _origin(self.chat_url)
+        try:
+            response = httpx.get(
+                f"{origin}/api/trpc/{procedure}",
+                params={"input": json.dumps({"json": payload})},
+                headers={
+                    "Cookie": self._upload_cookie_header,
+                    "Origin": origin,
+                    "Referer": self.chat_url,
+                },
+                timeout=_TRPC_REQUEST_TIMEOUT_MS / 1000,
+            )
+            if not response.is_success:
+                raise RuntimeError(f"Aikda {procedure} request failed status={response.status_code}")
+            body = response.json()
+        except (httpx.HTTPError, RuntimeError, ValueError) as error:
+            raise _platform_request_error(error) from error
+        return body.get("result", {}).get("data", {}).get("json", body)
 
     def _stored_auth_session(self) -> dict | None:
         if self._context is None:

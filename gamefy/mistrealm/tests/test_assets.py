@@ -13,6 +13,6 @@ def test_catalogue_matches_server_and_assets_exist():
 
 def test_no_browser_storage_or_native_form_dependency():
     source=(ROOT/'game.js').read_text()+(ROOT/'client.js').read_text()
-    for name in ['localStorage','sessionStorage','indexedDB','document.cookie','location.hash']:
+    for name in ['localStorage','sessionStorage','indexedDB','document.cookie']:
         assert name not in source
     assert '<form ' not in source

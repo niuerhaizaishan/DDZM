@@ -41,28 +41,28 @@ def _scene_payload(**overrides):
         "signup_text": "来参加随机事件。",
         "events": [{"name": "咖啡事故", "opening_text": "咖啡洒了。"}],
         "reward": 30,
-        "target_rounds": 20,
+        "target_rounds": 15,
         "seats": [{"role": "员工", "capacity": 2}],
     }
     payload.update(overrides)
     return payload
 
 
-def test_random_event_fixed_rule_defaults_are_20_rounds_and_30_coins():
-    assert repository_module._DEFAULT_RANDOM_EVENT_SUBMISSION_TARGET_ROUNDS == 20
+def test_random_event_fixed_rule_defaults_are_15_rounds_and_30_coins():
+    assert repository_module._DEFAULT_RANDOM_EVENT_SUBMISSION_TARGET_ROUNDS == 15
     assert repository_module._DEFAULT_RANDOM_EVENT_SUBMISSION_EVENT_REWARD == 30
     assert repository_module._DEFAULT_RANDOM_EVENT_GLOBAL_COMPLETION_REWARD == 30
 
     table = RandomEventSettingsRecord.__table__.c
-    assert table.submission_default_target_rounds.default.arg == 20
-    assert str(table.submission_default_target_rounds.server_default.arg) == "20"
+    assert table.submission_default_target_rounds.default.arg == 15
+    assert str(table.submission_default_target_rounds.server_default.arg) == "15"
     assert table.submission_default_event_reward.default.arg == 30
     assert str(table.submission_default_event_reward.server_default.arg) == "30"
     assert table.global_completion_reward.default.arg == 30
     assert str(table.global_completion_reward.server_default.arg) == "30"
 
     fields = RandomEventSettingsResponse.model_fields
-    assert fields["submission_default_target_rounds"].default == 20
+    assert fields["submission_default_target_rounds"].default == 15
     assert fields["submission_default_event_reward"].default == 30
     assert fields["global_completion_reward"].default == 30
 
@@ -70,7 +70,7 @@ def test_random_event_fixed_rule_defaults_are_20_rounds_and_30_coins():
 @pytest.mark.parametrize(
     ("field", "invalid_value"),
     (
-        ("submission_default_target_rounds", 10),
+        ("submission_default_target_rounds", 20),
         ("submission_default_event_reward", 6),
         ("global_completion_reward", 6),
     ),
@@ -85,20 +85,20 @@ def test_random_event_settings_api_rejects_non_fixed_rules(field, invalid_value)
 def test_random_event_settings_api_accepts_fixed_rules():
     request = SetRandomEventSettingsRequest(
         **_settings_payload(
-            submission_default_target_rounds=20,
+            submission_default_target_rounds=15,
             submission_default_event_reward=30,
             global_completion_reward=30,
         )
     )
 
-    assert request.submission_default_target_rounds == 20
+    assert request.submission_default_target_rounds == 15
     assert request.submission_default_event_reward == 30
     assert request.global_completion_reward == 30
 
 
 @pytest.mark.parametrize(
     ("field", "invalid_value"),
-    (("reward", 29), ("target_rounds", 10)),
+    (("reward", 29), ("target_rounds", 20)),
 )
 def test_random_event_scene_api_rejects_non_fixed_rules(field, invalid_value):
     with pytest.raises(ValidationError):
@@ -111,14 +111,14 @@ def test_random_event_scene_create_and_update_accept_fixed_rules():
     created = CreateRandomEventSceneRequest(**_scene_payload())
     updated = UpdateRandomEventSceneRequest(**_scene_payload(), enabled=True)
 
-    assert (created.target_rounds, created.reward) == (20, 30)
-    assert (updated.target_rounds, updated.reward) == (20, 30)
+    assert (created.target_rounds, created.reward) == (15, 30)
+    assert (updated.target_rounds, updated.reward) == (15, 30)
 
 
 @pytest.mark.parametrize(
     ("field", "invalid_value"),
     (
-        ("submission_default_target_rounds", 10),
+        ("submission_default_target_rounds", 20),
         ("submission_default_event_reward", 15),
         ("global_completion_reward", 15),
     ),

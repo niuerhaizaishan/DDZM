@@ -75,6 +75,7 @@ from .api_models import (
     GroupChatTargetResponse,
     IntegrationMatchRequest,
     IntegrationCoinRequest,
+    IntegrationGameRoundRequest,
     PersonalProfileResponse,
     PlatformGenderSyncRequest,
     ProfileImageCleanupClaimResponse,
@@ -248,6 +249,7 @@ from .honors import (
 )
 from .commands import GroupCommandHandler, is_reserved_command_name
 from .company_lottery import PrizeTier
+from .operations_reports import build_operations_report
 from .repository import (
     ActivityLevelRule,
     CoreRepository,
@@ -1387,6 +1389,18 @@ def create_app(
             bot_delivery_error=None if record is None else record.bot_delivery_error,
             queue_counts=QueueCountsResponse(**repository.queue_counts()),
         )
+
+    @app.get("/internal/reports/operations")
+    def operations_report(
+        _: Annotated[None, Depends(authorize)],
+        days: Literal["7", "30"] = "30",
+        group_chat_id: UUID | None = None,
+    ) -> dict:
+        with repository._session() as session:
+            report = build_operations_report(session, clock(), int(days), group_chat_id)
+        if report is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "group chat not found")
+        return report
 
     @app.get(
         "/internal/game/commands", response_model=list[CommandDefinitionResponse]
@@ -3515,6 +3529,18 @@ def create_app(
                 f"没找到员工（platform_id={platform_id}）",
             )
         return quota
+
+    @app.post("/internal/integration/games/rounds")
+    def integration_complete_game_round(
+        request: IntegrationGameRoundRequest,
+        _: Annotated[None, Depends(authorize)],
+    ) -> dict:
+        result = repository.integration_record_game_round(
+            request.platform_id, request.game_id, request.round_id, clock()
+        )
+        if result is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "没找到员工")
+        return result
 
     def _integration_coin(
         request: IntegrationCoinRequest, action: str

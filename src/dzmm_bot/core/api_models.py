@@ -1543,7 +1543,7 @@ class RandomEventSettingsResponse(ApiModel):
     submission_enabled: bool = True
     submission_draft_timeout_minutes: int = Field(default=30, ge=1, le=1440)
     submission_max_participants: int = Field(default=99, ge=1, le=999)
-    submission_default_target_rounds: Literal[20] = 20
+    submission_default_target_rounds: Literal[15] = 15
     submission_default_event_reward: Literal[30] = 30
     global_completion_reward: Literal[30] = 30
     submission_approval_reward: int = Field(default=10, ge=0, le=999)
@@ -1561,7 +1561,7 @@ class SetRandomEventSettingsRequest(RandomEventSettingsResponse):
     submission_enabled: bool | None = None
     submission_draft_timeout_minutes: int | None = Field(default=None, ge=1, le=1440)
     submission_max_participants: int | None = Field(default=None, ge=1, le=999)
-    submission_default_target_rounds: Literal[20] | None = None
+    submission_default_target_rounds: Literal[15] | None = None
     submission_default_event_reward: Literal[30] | None = None
     global_completion_reward: Literal[30] | None = None
     submission_approval_reward: int | None = Field(default=None, ge=0, le=999)
@@ -1821,7 +1821,7 @@ class CreateRandomEventSceneRequest(ApiModel):
     openings: list[Annotated[str, Field(min_length=1, max_length=2000)]] = Field(default_factory=list, max_length=20)
     events: list[RandomEventTemplateModel] = Field(default_factory=list, max_length=20)
     reward: Literal[30]
-    target_rounds: Literal[20]
+    target_rounds: Literal[15]
     seats: list[RandomEventSeatModel] = Field(min_length=1, max_length=20)
 
 
@@ -2074,6 +2074,14 @@ class IntegrationMatchRequest(ApiModel):
     employee_number: str | None = Field(
         default=None, min_length=1, max_length=16
     )
+
+
+class IntegrationGameRoundRequest(ApiModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    platform_id: str = Field(min_length=1, max_length=255)
+    game_id: str = Field(min_length=1, max_length=64)
+    round_id: str = Field(min_length=1, max_length=128)
 
 
 class IntegrationCoinRequest(ApiModel):

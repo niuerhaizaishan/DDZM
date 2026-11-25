@@ -30,6 +30,8 @@ class AdminCorePort(Protocol):
 
     def status(self) -> dict: ...
 
+    def operations_report(self, days: str, group_chat_id: str | None) -> dict: ...
+
     def list_group_chats(self, include_deleted: bool = False) -> list[dict]: ...
 
     def create_group_chat(self, group: dict) -> dict: ...
@@ -315,6 +317,8 @@ class AdminCorePort(Protocol):
 
     def integration_game_quota(self, platform_id: str) -> dict: ...
 
+    def integration_complete_game_round(self, payload: dict) -> dict: ...
+
     def integration_grant(self, payload: dict) -> dict: ...
 
     def integration_deduct(self, payload: dict) -> dict: ...
@@ -516,6 +520,12 @@ class CoreClient:
 
     def status(self) -> dict:
         return self._get("/internal/status")
+
+    def operations_report(self, days: str, group_chat_id: str | None) -> dict:
+        params = {"days": days}
+        if group_chat_id is not None:
+            params["group_chat_id"] = group_chat_id
+        return self._get("/internal/reports/operations", params=params)
 
     def list_group_chats(self, include_deleted: bool = False) -> list[dict]:
         return self._get(
@@ -1202,6 +1212,9 @@ class CoreClient:
         return self._get(
             f"/internal/integration/users/{platform_id}/game-quota"
         )
+
+    def integration_complete_game_round(self, payload: dict) -> dict:
+        return self._post("/internal/integration/games/rounds", payload)
 
     def integration_grant(self, payload: dict) -> dict:
         return self._post("/internal/integration/coins/grant", payload)
