@@ -9,8 +9,9 @@ depends_on = None
 
 
 def upgrade():
-    op.add_column('dark_market_settings', sa.Column('push_enabled', sa.Boolean(), nullable=False, server_default=sa.false()))
-    op.add_column('dark_market_settings', sa.Column('push_times', sa.JSON(), nullable=False, server_default='[]'))
+    op.add_column('dark_market_settings', sa.Column('push_enabled', sa.Boolean(), nullable=False, server_default=sa.true()))
+    op.add_column('dark_market_settings', sa.Column('push_times', sa.JSON(), nullable=False,
+        server_default='["00:00","08:00","12:00","16:00","20:00"]'))
     op.add_column('dark_market_settings', sa.Column('last_push_at', sa.DateTime(timezone=True), nullable=True))
 
 
