@@ -159,6 +159,9 @@ class WorkstationProgressionMixin:
                 if holding is not None:
                     holding.active_level = min(c['highest_level'], room * 2)
             session.flush()
+        if number >= 6:
+            from .newcomer import record_task
+            record_task(session, user.id, "4-2", now, f"workstation:{number}:{level + 1}:{now.isoformat()}")
         return {'status': 'upgraded', 'number': number, 'name': item['next_name'],
                 'level': level + 1, 'price': item['price'], 'cash_paid': item['cash_required'],
                 'credit_used': 0, 'balance': user.balance, 'daily_income': item['next_daily_income']}

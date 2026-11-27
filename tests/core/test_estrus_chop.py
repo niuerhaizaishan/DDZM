@@ -123,6 +123,61 @@ def test_chop_by_name_with_probabilistic_gains():
     assert _balance(factory, "user-1") == _balance(factory, "user-0") + 2
 
 
+def test_shareholder_crit_keeps_activated_potion_and_rechecks_refusal():
+    from dzmm_bot.core.schema import UserItemRecord
+    from dzmm_bot.core.stock_catalog import DEFAULT_SYMBOLS
+
+    service, repository, factory = _service()
+    _configure_estrus_settings(repository, chop_cooldown_seconds=1)
+    friday = datetime(2026, 11, 20, 10, tzinfo=BEIJING)
+    monday = friday + timedelta(days=3)
+    for account, name in (("first", "甲"), ("second", "乙"), ("owner", "彻")):
+        _join(service, f"join-{account}", account, name, friday)
+        repository.record_balance_change(repository.find_user(account).id, 300, "test", friday)
+    repository.set_stock_settings({
+        "enabled": True, "group_ids": [str(PRIMARY_GROUP_CHAT_ID)],
+    })
+    symbol = DEFAULT_SYMBOLS[0]
+
+    def buy(account, amount, at):
+        quotes = {symbol: {"price": "20", "previous": "20", "name": "测试",
+                           "volume": 1, "time": at.isoformat(), "change": "0"}}
+        return repository.stock_request(
+            account, ["买入", "001", str(amount)], at, quotes, group_id=PRIMARY_GROUP_CHAT_ID
+        )
+
+    assert "获得「" in buy("first", 20, friday)
+    # Equal quantities keep the incumbent. Monday's second fill changes the
+    # collectible's owner, while the Friday close still grants Monday's crit.
+    assert "成为" not in buy("second", 20, friday)
+    assert "获得「" in buy("second", 20, monday)
+    _receive(service, "first-inventory", "first", "/我的物品", monday)
+    _receive(service, "second-inventory", "second", "/我的物品", monday)
+    assert _joined_text(factory, "彻的大股东纪念章｜001 彻夜长硬 · 最大股东")
+    assert not repository.list_user_stock_collectibles(repository.find_user("first").id)
+
+    potion = repository.add_item("春药", "下一次凿必定暴击", 10, 20)
+    with factory.begin() as session:
+        session.add(UserItemRecord(user_id=repository.find_user("first").id, item_id=potion.id, quantity=1))
+    _receive(service, "activate-potion", "first", "/使用 1", monday)
+    _receive(service, "refuse", "owner", "/拒绝被凿", monday)
+    _receive(service, "rejected-chop", "first", "/凿 彻", monday)
+    assert _joined_text(factory, "彻 拒绝了 甲 的凿")
+    _receive(service, "allow", "owner", "/允许被凿", monday)
+    _receive(service, "first-chop", "first", "/凿 彻", monday)
+    _receive(service, "duplicate-chop", "first", "/凿 彻", monday)
+    _receive(service, "second-chop", "first", "/凿 彻", monday + timedelta(seconds=2))
+    _receive(service, "third-chop", "first", "/凿 彻", monday + timedelta(seconds=4))
+    replies = [line for line in _replies(factory) if line.startswith("【凿】")]
+    assert len(replies) == 3
+    assert "「彻夜长硬」股东权益生效" in replies[0]
+    assert "亲密度 +2" in replies[0]
+    assert "凿中G点 1 次" in replies[1]
+    assert "股东权益" not in replies[1]
+    assert "凿中G点" not in replies[2]
+    assert "亲密度 +1" in replies[2]
+
+
 def _configure_estrus_settings(repository, **changes):
     return repository.set_estrus_settings(
         **{**asdict(repository.get_estrus_settings()), **changes}

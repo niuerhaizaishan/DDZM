@@ -61,7 +61,7 @@ function renderHonorConfiguration(config, groups) {
     <button class="primary" type="submit">保存，下个统计周生效</button></fieldset></form>
     <section class="panel"><h2>周期预览与补结算</h2><div class="command-actions"><label>统计周周一<input id="honor-week" type="date" value="${escapeHtml(initialWeek)}"></label><button id="honor-preview-button" class="secondary" type="button">预览</button><button id="honor-backfill-preview-button" class="secondary" type="button"${disabled}>预览上周补发</button><button id="honor-settle-button" class="primary" type="button" disabled>确认结算</button><button id="honor-backfill-button" class="secondary" type="button"${disabled}>补结算全部缺失周期</button></div><label id="honor-backfill-reason-field" hidden>补发原因<input id="honor-backfill-reason" maxlength="300" placeholder="例如：上周评选未开启，补发遗漏荣誉"></label><div id="honor-preview-results" aria-live="polite"></div></section>
     <section class="panel"><h2>结算与纠错</h2><div id="honor-periods"></div><nav id="honor-period-pagination" class="pagination"></nav><div id="honor-corrections"></div></section>
-    <section class="panel"><h2>荣誉历史</h2><form id="honor-history-filters" class="event-input-grid"><label>员工 ID（可从员工档案复制）<input id="honor-history-user" placeholder="留空查全部"></label><label>来源<select id="honor-history-source"><option value="">全部</option><option value="weekly">周榜</option><option value="season">赛季</option><option value="manual">管理员授予</option></select></label><label>周榜称号<select id="honor-history-title"><option value="">全部</option>${values.rules.map((rule) => `<option value="${escapeHtml(rule.key)}">${escapeHtml(rule.name)}</option>`).join("")}</select></label><label>统计周周一<input id="honor-history-week" type="date"></label><button class="secondary" type="submit">查询</button></form><div id="honor-history"></div><nav id="honor-history-pagination" class="pagination"></nav></section>`;
+    <section class="panel"><h2>荣誉历史</h2><form id="honor-history-filters" class="event-input-grid"><label>员工 ID（可从员工档案复制）<input id="honor-history-user" placeholder="留空查全部"></label><label>来源<select id="honor-history-source"><option value="">全部</option><option value="weekly">周榜</option><option value="season">赛季</option><option value="manual">管理员授予</option><option value="newcomer">新手毕业</option></select></label><label>周榜称号<select id="honor-history-title"><option value="">全部</option>${values.rules.map((rule) => `<option value="${escapeHtml(rule.key)}">${escapeHtml(rule.name)}</option>`).join("")}</select></label><label>统计周周一<input id="honor-history-week" type="date"></label><button class="secondary" type="submit">查询</button></form><div id="honor-history"></div><nav id="honor-history-pagination" class="pagination"></nav></section>`;
   bindPermanentHonorGrant();
   document.querySelector("#honor-config-form").addEventListener("submit", saveHonorConfiguration);
   document.querySelector("#honor-week").addEventListener("change", () => {
@@ -297,8 +297,15 @@ function honorHistoryContext(item) {
     return `统计周 ${item.week_start} · 成绩 ${item.score} · ${item.active ? "当前有效" : "历史荣誉"}`;
   }
   const details = item.source_details || {};
-  const source = item.source === "season" ? `${item.season_code} 赛季` : "管理员授予";
-  const context = [source, item.revoked_at ? "已撤回" : "永久", `授予于 ${formatHeartbeat(item.valid_from)}`];
+  const source = item.source === "season" ? `${item.season_code} 赛季`
+    : item.source === "newcomer" ? "新手毕业" : "管理员授予";
+  let status = "永久";
+  if (item.revoked_at) {
+    status = "已撤回";
+  } else if (item.expires_at) {
+    status = `${item.active ? "有效至" : "到期于"} ${formatHeartbeat(item.expires_at)}`;
+  }
+  const context = [source, status, `授予于 ${formatHeartbeat(item.valid_from)}`];
   if (details.actor) context.push(`授予人 ${details.actor}`);
   if (details.reason) context.push(`授予原因 ${details.reason}`);
   if (item.source === "season") {
@@ -317,13 +324,13 @@ async function revokePermanentHonor(event) {
   const form = event.currentTarget;
   const reason = form.elements.reason.value.trim();
   if (!reason) return setResult("请填写撤回原因", "error");
-  if (!window.confirm("确认撤回该永久称号？正在佩戴的称号将同步卸下。")) return;
+  if (!window.confirm("确认撤回该称号？正在佩戴的称号将同步卸下。")) return;
   try {
     await runMutation(event.submitter, "撤回中…", async () => {
       await requestGame(`/api/game/honors/permanent/${form.dataset.honorRevoke}/revoke`, {
         method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({reason}),
       });
-      setResult("永久称号已撤回");
+      setResult("称号已撤回");
       if (form.isConnected) await loadHonorHistory();
     });
   } catch (error) {

@@ -28,6 +28,8 @@ def _pair_key(a, b):
 def _add_game_intimacy(session: Session, game_type: str, game_id: UUID, user_ids: Sequence[UUID], completed_at: datetime) -> None:
     control = session.get(RelationshipControlRecord, 1)
     settings = (control.settings if control is not None else {})
+    if not settings.get('growth_enabled', True):
+        return
     amount = int(settings.get('game_intimacy_gain', 1))
     ids = sorted(set(user_ids), key=str)
     for index, left in enumerate(ids):

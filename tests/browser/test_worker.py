@@ -688,13 +688,14 @@ def test_worker_reads_only_core_selected_direct_rooms(context):
     assert core.submitted_ids == ["dm-1"]
 
 
-def test_worker_maps_but_does_not_dispatch_an_ordinary_unknown_direct_message(context):
+@pytest.mark.parametrize("content", ["你好", "新人报到", "/已知悉"])
+def test_worker_maps_but_does_not_dispatch_an_ordinary_unknown_direct_message(context, content):
     worker, gateway, _, _, core, _ = context
     worker.run_once()
 
     assert gateway.message_handler is not None
     gateway.message_handler(InboundMessage(
-        "new-dm", "new-user", "你好", NOW,
+        "new-dm", "new-user", content, NOW,
         source_type="direct", chatroom_id="new-direct",
     ))
 
@@ -703,6 +704,19 @@ def test_worker_maps_but_does_not_dispatch_an_ordinary_unknown_direct_message(co
         [DirectChatRoom("new-user", "new-direct")], NOW
     )
     assert core.submitted_ids == []
+
+
+@pytest.mark.parametrize('content', ['/新手', '/新手模拟 3-3 开始'])
+def test_worker_dispatches_newcomer_entry_from_unseen_private_room(context, content):
+    worker, gateway, _, _, core, _ = context
+    worker.run_once()
+    gateway.message_handler(InboundMessage(
+        'newcomer-dm', 'newcomer', content, NOW,
+        source_type='direct', chatroom_id='newcomer-room',
+    ))
+    assert core.submitted_event.wait(timeout=1)
+    assert core.submitted_ids == ['newcomer-dm']
+    assert core.direct_chat_syncs[-1] == ([DirectChatRoom('newcomer', 'newcomer-room')], NOW)
 
 
 def test_worker_dispatches_the_random_event_submission_entry_from_a_new_direct_room(

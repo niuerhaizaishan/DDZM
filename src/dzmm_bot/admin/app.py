@@ -51,6 +51,7 @@ from .shop_excel import (
 )
 from .workstation import install_workstation_routes
 from .workstation_management import install_workstation_management
+from .star_disk_management import install_star_disk_management
 from dzmm_bot.core.honors import (
     HonorConfigInput, HonorSettleInput, HonorBackfillInput, HonorCorrectionInput, HonorGrantInput,
     HonorRevokeInput,
@@ -250,6 +251,12 @@ def create_app(
 
     install_workstation_management(app, core, repository, authorize, require_super_admin,
                                   idempotent_response, versioned_configuration_response, forward_integration)
+    install_star_disk_management(app, core, authorize, forward_integration, idempotent_response)
+    from .newcomer_management import install_newcomer_management
+    install_newcomer_management(app, core, authorize, require_super_admin,
+                                idempotent_response, forward_integration)
+    from .intimacy_integration import install_intimacy_integration
+    install_intimacy_integration(app, core, verify_integration_key, forward_integration)
 
     @app.get("/static/workstation-admin.js")
     def workstation_admin_script() -> FileResponse:
@@ -1106,7 +1113,7 @@ def create_app(
     @app.get("/api/game/honors/history")
     def honor_history(_: Annotated[AdminIdentity, Depends(authorize)], user_id: UUID | None = None,
                       title_key: str | None = None, week_start: str | None = None,
-                      source: Literal["weekly", "season", "manual"] | None = None,
+                      source: Literal["weekly", "season", "manual", "newcomer"] | None = None,
                       page: int = Query(1, ge=1), page_size: int = Query(20, ge=1, le=100)) -> dict:
         params = {"page": page, "page_size": page_size}
         params.update({key: str(value) for key, value in {
@@ -1239,11 +1246,15 @@ def create_app(
 
     @app.get("/relationships", response_class=HTMLResponse)
     def relationships_page():
-        return FileResponse(_ROOT / "templates" / "relationships.html", media_type="text/html")
+        from hashlib import sha256
+        version = sha256((_ROOT / "static" / "relationships.js").read_bytes()).hexdigest()[:16]
+        return FileResponse(_ROOT / "templates" / "relationships.html", media_type="text/html",
+                            headers={"Cache-Control": "no-store", "X-Relationships-Version": version})
 
     @app.get("/static/relationships.js")
     def relationships_script():
-        return FileResponse(_ROOT / "static" / "relationships.js", media_type="text/javascript")
+        return FileResponse(_ROOT / "static" / "relationships.js", media_type="text/javascript",
+                            headers={"Cache-Control": "no-store"})
 
     @app.get("/api/relationships/dashboard")
     def relationships_dashboard(_: Annotated[None, Depends(authorize)]):
@@ -1270,8 +1281,35 @@ def create_app(
 
     @app.get("/stocks", response_class=HTMLResponse)
     def stock_page():
+        from hashlib import sha256
+        version = sha256((_ROOT / "static" / "stocks.js").read_bytes()).hexdigest()[:16]
         return FileResponse(_ROOT / "templates" / "stocks.html", media_type="text/html",
-                            headers={"Cache-Control": "no-store"})
+                            headers={"Cache-Control": "no-store", "X-Stocks-Version": version})
+
+    def stock_card_restock_payload(settings):
+        return {
+            "daily_quantity": settings.get("stock_naming_daily_restock_quantity", 20),
+            "restock_time": settings.get("stock_naming_restock_time", settings.get("restock_time", "08:00")),
+        }
+
+    @app.get("/api/stocks/naming/restock")
+    def stock_card_restock(_: Annotated[None, Depends(authorize)]):
+        settings = _relay_core(core.get_relationship_dashboard)["settings"]
+        return {**stock_card_restock_payload(settings), "version": repository.config_version()}
+
+    @app.patch("/api/stocks/naming/restock")
+    def update_stock_card_restock(
+        request: dict, identity: Annotated[AdminIdentity, Depends(authorize)],
+        idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
+        if_match: Annotated[str | None, Header(alias="If-Match")] = None,
+    ):
+        names = {"daily_quantity": "stock_naming_daily_restock_quantity", "restock_time": "stock_naming_restock_time"}
+        if not request or request.keys() - names.keys():
+            raise HTTPException(422, "仅可修改冠名卡每日补货数量和时间")
+        changes = {names[key]: value for key, value in request.items()}
+        return versioned_configuration_response(identity, idempotency_key, if_match,
+            lambda: stock_card_restock_payload(_relay_core(lambda: core.set_relationship_settings(
+                {**changes, "_actor": identity.username}))), scope="stock-card-restock")
 
     @app.get("/api/stocks/lookup")
     def stock_lookup(symbol: str, _: Annotated[None, Depends(authorize)]):
@@ -1280,6 +1318,22 @@ def create_app(
     @app.get("/api/stocks/dashboard")
     def stock_dashboard(_: Annotated[None, Depends(authorize)]):
         return {**_relay_core(core.get_stock_dashboard), "version": repository.config_version()}
+
+    @app.get("/api/stocks/naming")
+    def stock_naming(_: Annotated[None, Depends(authorize)]):
+        return _relay_core(core.get_stock_naming)
+
+    @app.patch("/api/stocks/naming/profiles/{code}")
+    def edit_stock_naming(
+        code: str, request: dict, identity: Annotated[AdminIdentity, Depends(authorize)],
+        idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
+        if_match: Annotated[str | None, Header(alias="If-Match")] = None,
+    ):
+        if len(code) != 3 or not code.isascii() or not code.isdigit():
+            raise HTTPException(422, "股票编号须为三位数字")
+        return versioned_configuration_response(identity, idempotency_key, if_match,
+            lambda: _relay_core(lambda: core.edit_stock_naming(code, {**request, "_actor": identity.username})),
+            scope=f"stock-naming-profile:{code}")
 
     @app.post("/api/stocks/reports/send")
     def send_stock_report(
@@ -1807,7 +1861,7 @@ def create_app(
             "disclosure_duration_unit",
             "rank_limits",
         }
-        if set(request) != required:
+        if not required.issubset(request) or set(request) - required - {"push_enabled", "push_times"}:
             raise HTTPException(
                 status.HTTP_422_UNPROCESSABLE_ENTITY, "invalid settings"
             )
@@ -1829,6 +1883,16 @@ def create_app(
             == len(rank_limits)
         )
         group_id = request["announcement_group_id"]
+        if 'push_enabled' in request and not isinstance(request['push_enabled'], bool):
+            raise HTTPException(422, '定时推送开关须为布尔值')
+        if 'push_times' in request:
+            from dzmm_bot.core.dark_market import normalized_push_times
+            try:
+                request['push_times'] = normalized_push_times(request['push_times'])
+            except ValueError as error:
+                raise HTTPException(422, str(error)) from error
+        if request.get('push_enabled') and (not group_id or ('push_times' in request and not request['push_times'])):
+            raise HTTPException(422, '开启定时推送须配置播报群和推送时间')
         disclosure_unit_minutes = {
             "minute": 1,
             "hour": 60,
@@ -2483,6 +2547,8 @@ def create_app(
             "vote_ad_slot_limit",
             "vote_fallback_minutes",
             "vote_allow_change",
+            "signup_notice_group_ids",
+            "signup_invite_urls",
         )
         if not all(key in request for key in required):
             raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "invalid settings")
@@ -3596,9 +3662,11 @@ def create_app(
         idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
         if_match: Annotated[str | None, Header(alias="If-Match")] = None,
     ) -> JSONResponse:
-        required = ("scene_id", "event_name", "scheduled_at")
+        required = ("group_chat_id", "scene_id", "event_name", "scheduled_at")
         if not all(isinstance(request.get(key), str) and request[key] for key in required):
-            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "invalid schedule")
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_ENTITY, "请选择活动群并填写完整场次信息"
+            )
         return versioned_configuration_response(
             identity,
             idempotency_key,

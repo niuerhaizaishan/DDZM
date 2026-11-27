@@ -9,6 +9,10 @@ from sqlalchemy.orm import sessionmaker
 from dzmm_bot.core.repository import CoreRepository
 from dzmm_bot.core.schema import StockExchangeRecord, Base, BEIJING, BalanceTransactionRecord, GroupChatRecord, UserRecord
 from dzmm_bot.core.stocks import StockSettings, parse_quotes, tradable
+from dzmm_bot.core.stock_catalog import DEFAULT_SYMBOLS
+
+
+ACTIVE_SYMBOL = DEFAULT_SYMBOLS[0]
 
 
 @pytest.fixture
@@ -22,7 +26,7 @@ def pilot():
         session.add(GroupChatRecord(id=gid, name="试点", chatroom_id="group-1", listening_enabled=True, games_enabled=True, random_events_enabled=False, announcements_enabled=True, created_at=now, updated_at=now))
         session.add(UserRecord(id=uid, platform_id="player", display_name="小明", employee_number=1, balance=500, joined_at=now))
     repo = CoreRepository(factory)
-    config = StockSettings(enabled=True, symbols=["sh600519"], group_ids=[gid], employee_ids=[uid]).model_dump(mode="json")
+    config = StockSettings(enabled=True, group_ids=[gid], employee_ids=[uid]).model_dump(mode="json")
     with factory.begin() as session:
         session.add(StockExchangeRecord(id=1, settings=config, state={"pool": 0, "orders": {}, "positions": {}, "reports": {}}))
     repo.set_stock_settings(config)
@@ -31,11 +35,37 @@ def pilot():
 
 
 def quote(now, price="20"):
-    return {"sh600519": {"name": "测试股票", "price": price, "previous": "20", "time": now.isoformat(), "volume": 100, "change": "0"}}
+    return {ACTIVE_SYMBOL: {"name": "测试股票", "price": price, "previous": "20", "time": now.isoformat(), "volume": 100, "change": "0"}}
+
+
+def test_weekly_returns_skip_values_older_than_known_closing_sessions():
+    from datetime import date
+    from dzmm_bot.core.stocks import weekly_stock_performance
+
+    state = {
+        "positions": {
+            "carried": {"user": "carried", "date": "2026-11-17"},
+            "new": {"user": "new", "date": "2026-11-24"},
+        },
+        "orders": {"buy": {"user": "new", "action": "买入", "paid": -40, "done": "2026-11-24"}},
+        "reports": {
+            "2026-11-17": {"values": {"carried": 100}},
+            "2026-11-27": {"values": {"carried": 140, "new": 45}},
+        },
+        "stock_close_holders": {
+            "2026-11-20": {ACTIVE_SYMBOL: "carried"},
+            "2026-11-27": {ACTIVE_SYMBOL: "new"},
+        },
+    }
+    week = (date(2026, 11, 23), date(2026, 11, 30))
+    assert weekly_stock_performance(state, *week) == ({"new": 5}, {"new": 1})
+    state["stock_close_holders"]["2026-11-27"] = {ACTIVE_SYMBOL: "carried"}
+    state["reports"]["2026-11-26"] = state["reports"].pop("2026-11-27")
+    assert weekly_stock_performance(state, *week) == ({}, {"carried": 1})
 
 
 def buy(repo, now):
-    reply = repo.stock_request("player", ["买入", "600519", "40"], now, quote(now), direct=True, message_id="buy-1")
+    reply = repo.stock_request("player", ["买入", "001", "40"], now, quote(now), direct=True, message_id="buy-1")
     return "buy:player:buy-1", reply
 
 
@@ -57,15 +87,15 @@ def test_wallet_t1_sale_and_replay(pilot):
 def test_buy_replay_and_removed_commands(pilot):
     repo, factory, now, uid, gid = pilot
     _, reply = buy(repo,now)
-    assert repo.stock_request("player", ["买入","600519","40"],now,quote(now),direct=True,message_id="buy-1") == reply
+    assert repo.stock_request("player", ["买入","001","40"],now,quote(now),direct=True,message_id="buy-1") == reply
     assert "帮助" in repo.stock_request("player",["流水"],now,{},direct=True)
     assert "帮助" in repo.stock_request("player",["确认","old"],now,{},direct=True)
 
 
 def test_stale_and_invalid_quotes():
     now = datetime(2026, 11, 11, 10, 0, tzinfo=BEIJING)
-    assert tradable(quote(now)["sh600519"], now, 15)
-    assert not tradable(quote(now)["sh600519"], now + timedelta(seconds=16), 15)
+    assert tradable(quote(now)[ACTIVE_SYMBOL], now, 15)
+    assert not tradable(quote(now)[ACTIVE_SYMBOL], now + timedelta(seconds=16), 15)
     assert parse_quotes('v_sh600519="bad";') == {}
     with pytest.raises(ValueError):
         StockSettings(symbols=["sh000001"])
@@ -93,13 +123,13 @@ def test_normal_command_entry(pilot, monkeypatch):
     repo, factory, now, uid, gid = pilot
     monkeypatch.setattr("dzmm_bot.core.stocks.TencentStockFeed.quotes", lambda self, symbols, timestamp: quote(now))
     handler = GroupCommandHandler(repo)
-    message = InboundMessage("stock-message", "player", "/股市 行情 600519", now, source_type="direct")
-    assert "测*票" in handler.handle(message)
+    message = InboundMessage("stock-message", "player", "/股市 行情 001", now, source_type="direct")
+    assert "彻夜长硬（001）" in handler.handle(message)
 
 
 def test_group_buy_confirm_and_sell(pilot):
     repo, factory, now, uid, gid = pilot
-    reply = repo.stock_request("player", ["买入", "600519", "40"], now, quote(now), group_id=gid, message_id="group-buy")
+    reply = repo.stock_request("player", ["买入", "001", "40"], now, quote(now), group_id=gid, message_id="group-buy")
     assert "花费 40" in reply
     position = next(iter(repo_state(factory)["positions"]))
     holdings = repo.stock_request("player", ["持仓"], now, quote(now), group_id=gid)
@@ -124,24 +154,23 @@ def test_stock_help(pilot):
     message = InboundMessage("help-stock", "player", "/帮助 股市", now, source_type="direct")
     result = handler.handle(message)
     assert "/股市 买入 001 20" in result
-    assert "花 20 币买入" in result
+    assert "买入20币" in result
     assert "/股市 战报" not in result
-    assert "【📈 摸鱼交易所】\n" in result
+    assert "📈 摸鱼股市\n" in result
     assert "/股市 流水" not in result
     assert "/股市 确认" not in result
     assert "3% 手续费" in result
 
 
-def test_quote_list_format_and_mask():
-    from dzmm_bot.core.stocks import quote_line, stock_display_name
-    now = datetime(2026,11,12,10,0,tzinfo=BEIJING)
-    q = quote(now)["sh600519"]
-    q["name"] = "五 粮 液"
+def test_quote_list_uses_full_public_name():
+    from dzmm_bot.core.stocks import quote_line
+
+    now = datetime(2026, 11, 12, 10, 0, tzinfo=BEIJING)
+    q = quote(now)[ACTIVE_SYMBOL]
     q["change"] = "-2.51"
-    assert quote_line("002",q) == "🟢五*液（002） · ¥20 · -2.51% ↓"
+    assert quote_line("002", "深V反弹", q) == "🟢深V反弹（002） · ¥20 · -2.51% ↓"
     q["change"] = "1.2"
-    assert "🔴五*液（001） · ¥20 · +1.20% ↑" in quote_line("001",q)
-    assert stock_display_name("贵州茅台") == "贵*台"
+    assert quote_line("001", "彻夜长硬", q) == "🔴彻夜长硬（001） · ¥20 · +1.20% ↑"
 
 
 def test_ten_yuan_conversion_and_legacy():
@@ -176,21 +205,100 @@ def test_holdings_summary(pilot):
     assert "小明，你的摸鱼持仓如下：" in result
     assert "-总持仓: 44.00摸鱼币" in result
     assert "-持仓盈亏: +4.00摸鱼币（+10.00%）" in result
-    assert "[1] 测*票（001）持股 2.0000 · 本金 40 · 现值 44.00（+10.00%）" in result
+    assert "[1] 彻夜长硬（001）持股 2.0000 · 本金 40 · 现值 44.00（+10.00%）" in result
     missing = repo.stock_request("player", ["持仓"], now, {}, direct=True)
     assert "-总持仓: 待补齐" in missing
 
 
-def test_stock_short_code_survives_reorder(pilot):
+def test_frozen_pool_preserves_existing_positions_and_rejects_admin_reorder(pilot):
     repo, factory, now, uid, gid = pilot
-    assert "（001）" in repo.stock_request("player", ["行情","001"], now, quote(now), direct=True)
-    result = repo.stock_request("player", ["买入","001","20"], now, quote(now), direct=True, message_id="short-buy")
-    assert "花费 20" in result
+    old_symbol = "sh600519"
+    past = now - timedelta(days=1)
+    with factory.begin() as session:
+        row = session.get(StockExchangeRecord, 1)
+        row.settings = {**row.settings, "symbols": [old_symbol]}
+        state = {key: value for key, value in row.state.items() if key != "crowned_pool_version"}
+        state["stock_codes"] = {old_symbol: "001"}
+        state["positions"] = {"legacy": {
+            "symbol": old_symbol, "user": str(uid), "amount": 40, "price": "20",
+            "date": past.date().isoformat(), "name": "贵州茅台",
+        }}
+        row.state = state
+    quotes = {**quote(now), old_symbol: {**quote(now, "22")[ACTIVE_SYMBOL], "name": "贵州茅台"}}
+    assert "彻夜长硬（001）" in repo.stock_request("player", ["行情", "001"], now, quotes, direct=True)
+    assert "贵州茅台（旧001）持股 2.0000 · 本金 40 · 现值 44.00" in repo.stock_request(
+        "player", ["持仓"], now, quotes, direct=True
+    )
+    assert "未找到" not in repo.stock_request("player", ["行情", "旧001"], now, quotes, direct=True)
+    assert "请选择股票池中的股票" in repo.stock_request(
+        "player", ["买入", "旧001", "20"], now, quotes, direct=True
+    )
+    assert "到账 42" in repo.stock_request("player", ["卖出", "旧001", "全部"], now, quotes, direct=True)
     settings = repo.get_stock_settings()
     settings.pop("pool_balance")
-    settings["symbols"] = ["sz000858","sh600519"]
-    repo.set_stock_settings(settings)
-    assert "（001）" in repo.stock_request("player", ["行情","001"], now, quote(now), direct=True)
+    settings["symbols"] = list(reversed(DEFAULT_SYMBOLS))
+    with pytest.raises(ValueError, match="编号已固定"):
+        repo.set_stock_settings(settings)
+    assert repo_state(factory)["stock_codes"][ACTIVE_SYMBOL] == "001"
+
+
+def test_twenty_stock_pool_expands_without_changing_existing_records(pilot):
+    from dzmm_bot.core.stock_catalog import ORIGINAL_CROWNED_SYMBOLS, PUBLIC_CODES
+
+    repo, factory, now, uid, gid = pilot
+    buy(repo, now)
+    restored_symbol = DEFAULT_SYMBOLS[-1]
+    with factory.begin() as session:
+        row = session.get(StockExchangeRecord, 1)
+        row.settings = {**row.settings, "symbols": ORIGINAL_CROWNED_SYMBOLS,
+                        "paused_symbols": [ORIGINAL_CROWNED_SYMBOLS[1]]}
+        holdings = {**row.state["positions"], "restored": {
+            "symbol": restored_symbol, "user": str(uid), "amount": 20, "price": "20",
+            "date": now.date().isoformat(), "name": "历史持仓",
+        }}
+        profiles = {"005": {"name": "猫猫科技", "gift": "纪念章", "owner_user_id": str(uid)},
+                    "006": {"name": "待冠名"}}
+        orders = row.state["orders"]
+        row.state = {**row.state, "crowned_pool_version": 1, "positions": holdings,
+                     "stock_profiles": profiles, "stock_codes": {
+                         **{s: PUBLIC_CODES[s] for s in ORIGINAL_CROWNED_SYMBOLS}, restored_symbol: "旧040",
+                     }}
+
+    for _ in range(2):
+        settings = repo.get_stock_settings()
+        state = repo_state(factory)
+        assert settings["symbols"] == DEFAULT_SYMBOLS
+        assert settings["paused_symbols"] == [ORIGINAL_CROWNED_SYMBOLS[1]]
+        assert state["stock_codes"] == PUBLIC_CODES
+        assert state["positions"] == holdings and state["orders"] == orders
+        assert state["stock_profiles"] == profiles
+    assert "未冠名（006）" in repo.stock_request("player", ["行情", "006"], now, {}, direct=True)
+    quotes = {restored_symbol: quote(now)[ACTIVE_SYMBOL]}
+    assert "未冠名（040）· 花费 20 币" in repo.stock_request(
+        "player", ["买入", "040", "20"], now, quotes, direct=True, message_id="restored-buy",
+    )
+
+
+def test_unnamed_stock_can_trade_and_relabels_existing_holdings(pilot):
+    repo, factory, now, uid, gid = pilot
+    symbol = DEFAULT_SYMBOLS[4]
+    quotes = {symbol: quote(now)[ACTIVE_SYMBOL]}
+    receipt = repo.stock_request("player", ["买入", "005", "40"], now, quotes, group_id=gid, message_id="unnamed-buy")
+    assert "未冠名（005）· 花费 40 币" in receipt
+    with factory.begin() as session:
+        row = session.get(StockExchangeRecord, 1)
+        row.state = {**row.state, "stock_profiles": {**row.state.get("stock_profiles", {}), "005": {
+            "name": "月下涨停", "owner_name": "小明", "owner_user_id": str(uid), "gift": "月亮纪念章",
+        }}}
+    reply = repo.stock_request("player", ["持仓"], now, quotes, group_id=gid)
+    assert "月下涨停（005）持股 2.0000 · 本金 40" in reply
+    assert repo.stock_request("player", ["买入", "005", "40"], now, {}, group_id=gid, message_id="unnamed-buy") == receipt
+    tomorrow = now + timedelta(days=1)
+    sale = repo.stock_request("player", ["卖出", "005", "全部"], tomorrow, {
+        symbol: quote(tomorrow, "22")[ACTIVE_SYMBOL],
+    }, group_id=gid)
+    assert "月下涨停（005）· 卖出 44 币" in sale
+    assert "到账 42 币" in sale
 
 
 def test_partial_sale_and_holding_cap(pilot):
@@ -222,7 +330,10 @@ def test_holdings_preserve_fractional_profit(pilot):
 def test_compact_market_display(pilot):
     repo, factory, now, uid, gid = pilot
     result = repo.stock_request("player", [], now, quote(now), direct=True)
-    assert result == "📈 第1/1页 · 查询11-11 10:00:00 · 摸鱼交易所\n行情更新：2026-11-11T10:00:00\n大盘 · 沪深300：行情待补齐\n--板块：未分类--\n⚪测*票（001） · ¥20 · +0.00% ➖\n第1/1页 · 本页1支 · 共1支 · 首页：/股市 1"
+    assert result.startswith("📈 第1/4页 · 查询11-11 10:00:00 · 摸鱼交易所\n行情更新：2026-11-11T10:00:00")
+    assert "⚪彻夜长硬（001） · ¥20 · +0.00% ➖" in result
+    assert "未冠名（005）行情待补齐" in result
+    assert "板块" not in result
 
 
 def test_scheduled_report_without_trades_and_no_duplicates(pilot, monkeypatch):
@@ -261,7 +372,7 @@ def test_daily_buy_limit_and_total_principal_limit(pilot):
         row = session.get(StockExchangeRecord, 1)
         state = dict(row.state)
         positions = dict(state["positions"])
-        positions["cap"] = {"user": str(uid), "amount": 1801, "price": "20", "symbol": "sh600519", "name": "测试", "date": now.date().isoformat()}
+        positions["cap"] = {"user": str(uid), "amount": 1801, "price": "20", "symbol": ACTIVE_SYMBOL, "name": "测试", "date": now.date().isoformat()}
         state["positions"] = positions
         row.state = state
     later = now + timedelta(days=2)
@@ -317,18 +428,20 @@ def test_ten_stock_pages_are_complete_two_messages_and_personal(pilot):
     settings = repo.get_stock_settings(); settings.pop("pool_balance")
     settings["symbols"] = DEFAULT_SYMBOLS
     repo.set_stock_settings(settings)
-    quotes = {symbol: dict(quote(now)["sh600519"]) for symbol in DEFAULT_SYMBOLS}
+    quotes = {symbol: dict(quote(now)[ACTIVE_SYMBOL]) for symbol in DEFAULT_SYMBOLS}
     first = repo.stock_request("player", [], now, quotes, direct=True)
     assert "大盘 · 沪深300：行情待补齐" in first
     assert "第1/4页 · 本页10支 · 共40支" in first
-    assert first.splitlines()[3] == '--板块：医药生物--'
+    assert first.splitlines()[3].startswith("⚪彻夜长硬（001）")
     assert first.startswith('📈 第1/4页 · 查询11-11 10:00:00 · 摸鱼交易所\n行情更新：')
     refreshed = repo.stock_request("player", [], now + timedelta(seconds=1), quotes, direct=True)
     assert refreshed.startswith('📈 第1/4页 · 查询11-11 10:00:01')
     assert refreshed.splitlines()[1:] == first.splitlines()[1:]
-    assert first.count('--板块：医药生物--') == 1
-    assert '--板块：金融（银行 / 证券）--' in first
-    assert " · 板块：" not in first
+    assert "板块" not in first
+    assert [name for name in ("彻夜长硬", "深V反弹", "紫薇盛开", "G点熔断") if name in first] == [
+        "彻夜长硬", "深V反弹", "紫薇盛开", "G点熔断",
+    ]
+    assert first.count("未冠名（") == 6
     pages = int(re.search(r'第1/(\d+)页', first).group(1))
     second = repo.stock_request("player", ["下一页"], now, quotes, direct=True)
     assert f"第2/{pages}页" in second
@@ -347,7 +460,7 @@ def test_ten_stock_pages_are_complete_two_messages_and_personal(pilot):
         assert '\n'.join(chunks) == message
         assert all(group_message_chunks(chunk) == [chunk] for chunk in chunks)
         messages.extend(chunks)
-        assert message.splitlines()[3].startswith('--板块：')
+        assert '板块' not in message
         found.extend(re.findall(r'（(\d{3})）', message))
     codes = repo_state(factory)['stock_codes']
     assert found == [codes[s] for s in DEFAULT_SYMBOLS]
@@ -358,15 +471,15 @@ def test_ten_stock_pages_are_complete_two_messages_and_personal(pilot):
 
 
 @pytest.mark.parametrize('missing', [False, True])
-@pytest.mark.parametrize('total', [1, 10, 11, 40])
+@pytest.mark.parametrize('total', [1, 10, 11, 20])
 def test_stock_pagination_keeps_ten_stocks_with_long_or_missing_quotes(missing, total):
     import re
     from dzmm_bot.core.stocks import DEFAULT_SYMBOLS, stock_quote_pages
     now = datetime(2026, 11, 17, 10, 0, tzinfo=BEIJING)
     symbols = DEFAULT_SYMBOLS[:total]
     codes = {s: f'{i:03d}' for i, s in enumerate(symbols, 1)}
-    quotes = {} if missing else {s:dict(quote(now, '9' * 150)['sh600519']) for s in symbols}
-    messages = stock_quote_pages(symbols, codes, quotes, 2, ['行情', '大盘'], '11-17 10:00:00')
+    quotes = {} if missing else {s:dict(quote(now, '9' * 150)[ACTIVE_SYMBOL]) for s in symbols}
+    messages = stock_quote_pages(symbols, {'stock_codes': codes}, quotes, 2, ['行情', '大盘'], '11-17 10:00:00')
     assert len(messages) == (total + 9) // 10
     for page, message in enumerate(messages):
         count = min(10, total - page * 10)
@@ -387,7 +500,7 @@ def test_admin_snapshot_and_paused_stock(pilot, monkeypatch):
     assert dashboard["summary"]["value"] == "40.2"
     assert dashboard["holdings"][0]["employee"] == "小明"
     settings = repo.get_stock_settings(); settings.pop("pool_balance")
-    settings["paused_symbols"] = ["sh600519"]
+    settings["paused_symbols"] = [ACTIVE_SYMBOL]
     repo.set_stock_settings(settings)
     assert "未开放" in repo.stock_request("player", ["买入", "001", "1"], now, quote(now), direct=True)
     tomorrow = now + timedelta(days=1)
@@ -449,8 +562,8 @@ def test_multiplier_display_uses_raw_prices_and_adjusted_returns(pilot, monkeypa
     buy(repo, now)
     set_multiplier(repo, 2)
     quotes = quote(now, "21")
-    quotes["sh600519"]["change"] = "5"
-    quotes["sh000300"] = {**quotes["sh600519"], "name": "沪深300", "price": "4123.456", "change": "-1.25"}
+    quotes[ACTIVE_SYMBOL]["change"] = "5"
+    quotes["sh000300"] = {**quotes[ACTIVE_SYMBOL], "name": "沪深300", "price": "4123.456", "change": "-1.25"}
     overview = repo.stock_request("player", [], now, quotes, direct=True)
     assert "大盘 · 沪深300：4123.46 点 · -1.25%" in overview
     market = repo.stock_request("player", ["行情", "001"], now, quotes, direct=True)
@@ -529,8 +642,8 @@ def test_multiplier_report_uses_snapshot_and_keeps_benchmark_raw(pilot, monkeypa
     set_multiplier(repo, 2)
     close = now.replace(hour=15, minute=15)
     quotes = quote(close, "22")
-    quotes["sh600519"]["change"] = "10"
-    quotes["sh000300"] = {**quotes["sh600519"], "change": "1.5"}
+    quotes[ACTIVE_SYMBOL]["change"] = "10"
+    quotes["sh000300"] = {**quotes[ACTIVE_SYMBOL], "change": "1.5"}
     monkeypatch.setattr("dzmm_bot.core.stocks.TencentStockFeed.quotes", lambda self, symbols, timestamp: quotes)
     repo.run_stock_jobs(close)
     personal = repo.stock_request("player", ["战报"], close, {}, direct=True)
@@ -587,7 +700,9 @@ def test_amplified_sale_keeps_holdings_if_pool_is_insufficient(pilot):
     tomorrow = now + timedelta(days=1)
     result = repo.stock_request("player", ["卖出", "001", "全部"], tomorrow, quote(tomorrow, "22"), direct=True)
     assert "结算资金暂不足" in result
-    assert repo_state(factory) == before
+    after = repo_state(factory)
+    for key in ("pool", "positions", "orders"):
+        assert after[key] == before[key]
     with factory() as session:
         assert session.get(UserRecord, uid).balance == 460
 
@@ -696,7 +811,7 @@ def test_help_and_holdings_use_current_sell_fee(pilot):
     set_sell_fee(repo, 12.5)
     handler = GroupCommandHandler(repo)
     message = InboundMessage("fee-help", "player", "/帮助 股市", now, source_type="direct")
-    assert "卖出总额收取 12.5% 手续费" in handler.handle(message)
+    assert "卖出收取 12.5% 手续费" in handler.handle(message)
     assert "卖出收取 12.5% 手续费" in repo.stock_request("player", ["持仓"], now, quote(now), direct=True)
 
 

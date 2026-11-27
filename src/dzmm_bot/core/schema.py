@@ -284,6 +284,12 @@ class RandomEventSettingsRecord(Base):
     minimum_interval_minutes: Mapped[int] = mapped_column(Integer, nullable=False)
     schedule_times: Mapped[list[str]] = mapped_column(JSON, nullable=False)
     signup_notice_template: Mapped[str] = mapped_column(Text, nullable=False)
+    signup_notice_group_ids: Mapped[list[str]] = mapped_column(
+        JSON, nullable=False, default=list, server_default="[]"
+    )
+    signup_invite_urls: Mapped[dict[str, str]] = mapped_column(
+        JSON, nullable=False, default=dict, server_default="{}"
+    )
     signup_timeout_minutes: Mapped[int] = mapped_column(Integer, nullable=False)
     reminder_interval_minutes: Mapped[int] = mapped_column(Integer, nullable=False)
     signup_allowed_commands: Mapped[list[str]] = mapped_column(JSON, nullable=False)
@@ -1520,6 +1526,9 @@ class DarkMarketSettingsRecord(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, default=1)
     enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    push_enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    push_times: Mapped[list] = mapped_column(JSON, default=list, nullable=False)
+    last_push_at: Mapped[datetime | None] = mapped_column(BeijingDateTime)
     announcement_group_id: Mapped[UUID | None] = mapped_column(
         ForeignKey("group_chats.id")
     )
@@ -2692,7 +2701,9 @@ class HonorAwardRecord(Base):
             "AND season_code IS NULL AND revoked_at IS NULL) OR "
             "(source IN ('season', 'manual') AND period_id IS NULL AND expires_at IS NULL "
             "AND user_id IS NOT NULL AND ((source = 'season' AND season_code IS NOT NULL) "
-            "OR (source = 'manual' AND season_code IS NULL)))",
+            "OR (source = 'manual' AND season_code IS NULL))) OR "
+            "(source = 'newcomer' AND period_id IS NULL AND season_code IS NULL "
+            "AND user_id IS NOT NULL AND expires_at IS NOT NULL AND expires_at > valid_from)",
             name="ck_honor_award_source",
         ),
     )
@@ -5215,3 +5226,8 @@ class RelationshipConfirmationRecord(Base):
     user_id: Mapped[UUID] = mapped_column(ForeignKey("users.id"), primary_key=True)
     relationship_id: Mapped[int] = mapped_column(ForeignKey("relationships.id"), nullable=False)
     expires_at: Mapped[datetime] = mapped_column(BeijingDateTime, nullable=False)
+
+
+# Register the newcomer tables for both Alembic and Base.metadata.create_all.
+from . import newcomer_models as _newcomer_models  # noqa: E402,F401
+from . import star_disk_models as _star_disk_models  # noqa: E402,F401

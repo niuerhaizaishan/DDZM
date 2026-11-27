@@ -81,6 +81,7 @@ const groupGameOptions = [
   ["king_game", "国王游戏", "king-game"],
   ["texas_holdem", "德州扑克", "texas-holdem"],
   ["liar_dice", "大话骰子", "liar-dice"],
+  ["star_disk", "色色星盘", "star-disk"],
   ["truth_trade", "真心换真心", "truth-trade"],
 ];
 
@@ -107,7 +108,8 @@ const randomEventCommandOptions = [
   ["/设置生日", "/设置生日"], ["/我的生日", "/我的生日"], ["/本月生日", "/本月生日"],
 ];
 const pageContext = {
-  stocks: {crumb: "游戏运营 / 摸鱼交易所", title: "摸鱼交易所", description: "管理股票池、交易额度、员工持仓和每日战报。"},
+  stocks: {crumb: "游戏运营 / 股市管理", title: "股市管理", description: "管理股票交易、冠名与冠名卡补货、员工持仓和每日战报。"},
+  newcomer: {crumb: "游戏运营 / 新手任务", title: "新手任务", description: "配置入门任务、查看新人进度、核对奖励与统一停机补时。"},
   relationships: {crumb: "游戏运营 / 亲密关系", title: "亲密关系", description: "设置增长规则、管理关系与申请、调整亲密度。"},
   workstation: {crumb: "游戏运营 / 工位管理", title: "工位管理", description: "管理玩家工位、价格收益规则与结算记录。"},
   honors: {crumb: "人员与系统 / 称号与荣誉", title: "称号与荣誉", description: "每周评选、限期佩戴与历史荣誉"},
@@ -117,6 +119,7 @@ const pageContext = {
   "hide-and-seek": {crumb: "游戏运营 / 躲猫猫", title: "躲猫猫运营", description: "管理单人躲猫猫的经济规则与可用躲藏地点。"},
   birthday: {crumb: "游戏运营 / 生日祝福", title: "生日祝福运营", description: "配置生日祝福、礼金、随礼与寿星特权，并查看生日名单。"},
   "liar-dice": {crumb: "游戏运营 / 大话骰子", title: "大话骰子运营", description: "配置玩法开关、开局人数和回合时限，查看并管理当前对局。"},
+  "star-disk": {crumb: "游戏运营 / 色色星盘", title: "色色星盘", description: "管理投票通过公告、四象、二十八星宿与灯色文案。"},
   "truth-trade": {crumb: "游戏运营 / 真心换真心", title: "真心换真心运营", description: "配置玩法开关、开局人数和提问回答时限，查看并管理当前对局。"},
   estrus: {crumb: "游戏运营 / 凿与发情值", title: "凿与发情值运营", description: "查看玩法状态、额度与摸鱼币模式，并维护概率和限制。"},
   "memory-assessment": {crumb: "游戏运营 / 记忆考核", title: "记忆考核运营", description: "配置单人挑战与双人对战的难度、奖池和限制。"},
@@ -671,6 +674,7 @@ function renderDarkMarketSettings(settings) {
   const disclosureUnit = {minute: "分钟", hour: "小时", day: "天"}[settings.disclosure_duration_unit] || settings.disclosure_duration_unit;
   document.querySelector("#dark-market-settings-card").innerHTML = `
     <article><span>交易所状态</span><strong>${settings.enabled ? "已启用" : "已停用"}</strong><small>停用不影响既有商品</small></article>
+    <article><span>定时推送</span><strong>${settings.push_enabled ? escapeHtml((settings.push_times || []).join('、')) : '未开启'}</strong><small>北京时间 · 发送到暗网播报群 · 无商品也推送 · 活动期间延后</small></article>
     <article><span>暗网播报群</span><strong>${escapeHtml(group?.name || "未配置")}</strong><small>仅此群可查询并接收公告</small></article>
     <article><span>交易时长</span><strong>${settings.duration_hours} 小时</strong><small>玩家端不显示精确截止时间</small></article>
     <article><span>成交手续费</span><strong>${settings.fee_percent}%</strong><small>从卖家成交款中向上取整扣除</small></article>
@@ -767,10 +771,11 @@ function renderTexasHoldemSession(gameplay) {
   }).join("");
 }
 
-function renderDiceTruthSessions(gameplay, gameType, key, title) {
+function renderTurnGameSessions(gameplay, gameType, key, title) {
   const card = document.querySelector(`#${key}-session-card`);
   const games = (gameplay.items || []).filter((game) => game.game_type === gameType);
-  const states = {signup: "报名中", dealing: "发骰中", calling: "叫骰中", round_end: "本轮结束", asking: "提问中", answering: "回答中", round_complete: "本轮结束"};
+  const states = {signup: "报名中", dealing: "发骰中", calling: "叫骰中", round_end: "本轮结束", asking: "提问中", answering: "回答中", round_complete: "本轮结束",
+    awaiting_spin: "等待转盘", awaiting_pick: "等待选人", awaiting_continue: "等待继续", penalty_paused: "投票暂停中", timed_out: "超时待继续"};
   const playerStates = {signup: "报名", active: "参与中"};
   card.innerHTML = games.map((game) => {
     const players = game.participants.map((player) => `${player.number == null ? "" : `${player.number}号 `}${player.display_name}（${playerStates[player.state] || player.state || "等待"}）`).join("、");
@@ -781,7 +786,7 @@ function renderDiceTruthSessions(gameplay, gameType, key, title) {
     const deadline = game.state === "signup" ? game.signup_deadline : game.action_deadline;
     return `<section class="game-session-summary"><div class="panel-heading"><div><h3>${escapeHtml(game.group_name || "群聊")}</h3><p class="muted">对局 ${escapeHtml(game.game_id)} · ${escapeHtml(states[game.state] || game.state || "未知状态")}</p></div><button class="danger-button" type="button" data-force-end-game data-group-chat-id="${escapeHtml(game.group_chat_id)}" data-game-type="${gameType}" data-game-id="${escapeHtml(game.game_id)}">强制结束</button></div><div class="settings-card">
       ${ruleStatusCard("当前轮次", game.round_number ? `第 ${game.round_number} 轮` : "尚未开始", deadline ? `截止 ${formatHeartbeat(deadline)}` : "当前阶段无截止时间")}
-      ${ruleStatusCard(gameType === "liar_dice" ? "行动玩家" : "提问玩家", current, "按当前对局的玩家编号操作")}
+      ${ruleStatusCard(gameType === "truth_trade" ? "提问玩家" : "行动玩家", current, "按当前对局的玩家编号操作")}
       ${ruleStatusCard(gameType === "liar_dice" ? "当前叫骰" : "当前进度", progress, "公开对局信息")}
       ${ruleStatusCard("参与者", `${game.participants.length} 人`, players)}
     </div></section>`;
@@ -798,8 +803,9 @@ function renderCurrentGameplay(gameplay) {
   currentGameplay = gameplay;
   gameplayVersion = gameplay.version;
   renderTexasHoldemSession(gameplay);
-  renderDiceTruthSessions(gameplay, "liar_dice", "liar-dice", "大话骰子");
-  renderDiceTruthSessions(gameplay, "truth_trade", "truth-trade", "真心换真心");
+  renderTurnGameSessions(gameplay, "liar_dice", "liar-dice", "大话骰子");
+  renderTurnGameSessions(gameplay, "truth_trade", "truth-trade", "真心换真心");
+  renderTurnGameSessions(gameplay, "star_disk", "star-disk", "色色星盘");
   const card = document.querySelector("#gameplay-current-card");
   const items = gameplay.items || [];
   if (!items.length) {
@@ -808,10 +814,12 @@ function renderCurrentGameplay(gameplay) {
     return;
   }
   const names = {
+    star_disk: "色色星盘",
     number_bomb: "蹦蹦数字炸弹", blame_bomb: "甩锅游戏", undercover: "谁是卧底",
     memory_duel: "记忆考核对战", memory_guild: "记忆考核公会赛", random_event: "随机事件", texas_holdem: "德州扑克", never_have_i_ever: "我有你没有", king_game: "国王游戏", liar_dice: "大话骰子", truth_trade: "真心换真心", conflict: "玩法状态冲突",
   };
   const states = {
+    awaiting_spin: "等待转盘", awaiting_pick: "等待选人", awaiting_continue: "等待继续", penalty_paused: "投票暂停中", timed_out: "超时待继续",
     signup: "报名中", collecting: "报数中", waiting_continue: "等待继续",
     awaiting_continue: "等待继续", active: "进行中", in_progress: "进行中",
     waiting_opponent: "等待对手", configuring: "配置队伍中", waiting_lineup: "等待选手", ready: "等待开题", showing: "题目展示中", awaiting_answer: "等待作答", answering: "作答中", waiting_round_start: "等待下一小局", waiting_series: "等待下一场", awaiting_statement: "等待发言", awaiting_responses: "等待回应", free_punishment: "自由惩罚", tipping: "打赏中", conflict: "状态冲突",
@@ -861,10 +869,12 @@ function formatBeijingInput(value) {
 }
 
 function renderRandomEventSettings(settings) {
+  const noticeGroupCount = (settings.signup_notice_group_ids || []).length;
   document.querySelector("#random-event-settings-card").innerHTML = `
     <article><span>每日固定场次</span><strong>${settings.schedule_times.length} 场</strong><small>${escapeHtml(settings.schedule_times.join(" · "))}（北京时间）</small></article>
     <article><span>报名补充说明</span><strong>已配置</strong><small>${escapeHtml(settings.signup_notice_template)}</small></article>
     <article><span>报名与提醒</span><strong>${settings.signup_timeout_minutes} / ${settings.reminder_interval_minutes} 分钟</strong><small>报名超时 / 未满员提醒</small></article>
+    <article><span>跨群提醒</span><strong>${noticeGroupCount ? `已选 ${noticeGroupCount} 个群` : "未开启"}</strong></article>
     <article><span>打赏环节</span><strong>${settings.tipping_duration_seconds} 秒</strong><small>最后一名参与者退出后开始</small></article>
     <article><span>期间指令放行</span><strong>${settings.signup_allowed_commands.length} / ${settings.in_progress_allowed_commands.length}</strong><small>报名中 / 进行中</small></article>
     <article><span>完成奖励</span><strong>${settings.global_completion_reward} 摸鱼币</strong><small>所有随机事件统一按此金额结算</small></article>
@@ -1527,8 +1537,22 @@ function closeRandomEventSubmissionModal() {
 }
 
 async function openRandomEventSettingsModal() {
-  const settings = randomEventSettings || await requestGame("/api/game/random-events/settings");
+  const [settings, groups] = await Promise.all([
+    requestGame("/api/game/random-events/settings", {cache: "no-store"}),
+    requestGame("/api/group-chats", {cache: "no-store"}),
+  ]);
   randomEventSettings = settings;
+  configurationVersion = settings.version;
+  const noticeGroups = new Set(settings.signup_notice_group_ids || []);
+  const inviteUrls = settings.signup_invite_urls || {};
+  document.querySelector("#random-event-signup-notice-groups").innerHTML = groups.items.map((group) => {
+    const available = group.listening_enabled && group.announcements_enabled && group.chatroom_id;
+    return `<label><input type="checkbox" data-random-event-signup-notice-group value="${escapeHtml(group.id)}"${noticeGroups.has(group.id) ? " checked" : ""}><span>${escapeHtml(group.name)}${available ? "" : "（当前不可发送）"}</span></label>`;
+  }).join("") || '<span class="muted">暂无可配置的群聊。</span>';
+  document.querySelector("#random-event-signup-invite-urls").innerHTML = groups.items
+    .filter((group) => group.random_events_enabled || inviteUrls[group.id])
+    .map((group) => `<label>${escapeHtml(group.name)}的邀请链接<input type="url" data-random-event-signup-invite-url="${escapeHtml(group.id)}" value="${escapeHtml(inviteUrls[group.id] || "")}" placeholder="https://…/invite/…" maxlength="2048"></label>`)
+    .join("") || '<span class="muted">暂无开启随机事件的群聊。</span>';
   randomEventTimeInputs.innerHTML = "";
   settings.schedule_times.forEach((value) => renderRandomEventTime(value));
   document.querySelector("#random-event-signup-notice").value = settings.signup_notice_template;
@@ -1578,10 +1602,13 @@ async function openRandomEventAddModal() {
     requestGame("/api/game/random-events/scenes?page=1&page_size=100"),
     requestGame("/api/group-chats", {cache: "no-store"}),
   ]);
-  document.querySelector("#random-event-add-group").innerHTML = groups.items
+  const eligibleGroups = groups.items
     .filter((group) => group.listening_enabled && group.random_events_enabled)
     .map((group) => `<option value="${group.id}">${escapeHtml(group.name)}</option>`)
     .join("");
+  const groupPlaceholder = eligibleGroups ? "请选择活动群" : "没有开启随机事件的群聊";
+  document.querySelector("#random-event-add-group").innerHTML =
+    `<option value="" selected disabled>${groupPlaceholder}</option>${eligibleGroups}`;
   randomEventAddScenes = scenes.items.filter((scene) => scene.enabled && scene.events.length);
   const sceneInput = document.querySelector("#random-event-add-scene");
   sceneInput.innerHTML = randomEventAddScenes.map((scene) => `<option value="${scene.id}">${escapeHtml(scene.name)}</option>`).join("");
@@ -1892,10 +1919,40 @@ async function openClubEconomySettingsModal(game) {
   document.querySelector("#club-economy-stakes").focus();
 }
 
+const DARK_MARKET_DEFAULT_PUSH_TIMES = ['00:00', '08:00', '12:00', '16:00', '20:00'];
+
+function parseDarkMarketPushTimes(value) {
+  const tokens = value.normalize('NFKC').trim().split(/[,，、;；\s]+/).filter(Boolean);
+  if (!tokens.length) return [...DARK_MARKET_DEFAULT_PUSH_TIMES];
+  if (tokens.length > 24) throw new Error('每天最多设置24个推送时间。');
+  return [...new Set(tokens.map(token => {
+    const match = token.match(/^(\d{1,2})(?::(\d{1,2})|[点时](?:(\d{1,2})分?)?)?$/);
+    if (!match || Number(match[1]) > 23 || Number(match[2] || match[3] || 0) > 59) {
+      throw new Error(`推送时间「${token}」无效，请填写00:00至23:59之间的时间。`);
+    }
+    return `${match[1].padStart(2, '0')}:${String(Number(match[2] || match[3] || 0)).padStart(2, '0')}`;
+  }))].sort();
+}
+
+function darkMarketSettingsError(payload) {
+  if ((payload.enabled || payload.push_enabled) && !payload.announcement_group_id) return '请选择暗网播报群。';
+  if (payload.push_enabled && !payload.push_times.length) return '请至少设置一个推送时间。';
+  if (!Number.isInteger(payload.duration_hours) || payload.duration_hours < 1 || payload.duration_hours > 24) return '交易时长必须为1至24小时。';
+  if (!Number.isInteger(payload.fee_percent) || payload.fee_percent < 1 || payload.fee_percent > 100) return '成交手续费必须为1至100的整数。';
+  const units = {minute: 1, hour: 60, day: 1440};
+  if (!Number.isInteger(payload.disclosure_duration_value) || payload.disclosure_duration_value < 1
+      || !Object.hasOwn(units, payload.disclosure_duration_unit)
+      || payload.disclosure_duration_value * units[payload.disclosure_duration_unit] > 43200) return '身份公开确认时长必须在1分钟至30天之间。';
+  if (!payload.rank_limits.length || payload.rank_limits.some(item => !Number.isInteger(item.daily_limit) || item.daily_limit < -1)) return '各职位每日上架额度必须为-1或非负整数。';
+  return '';
+}
+
 async function openDarkMarketSettingsModal() {
   const settings = darkMarketSettings || await loadDarkMarketSettings();
   const availableGroups = groupChats.filter((group) => group.listening_enabled && !group.deleted_at && group.chatroom_id);
   document.querySelector("#dark-market-enabled").checked = settings.enabled;
+  document.querySelector("#dark-market-push-enabled").checked = Boolean(settings.push_enabled);
+  document.querySelector("#dark-market-push-times").value = (settings.push_times?.length ? settings.push_times : DARK_MARKET_DEFAULT_PUSH_TIMES).join(', ');
   document.querySelector("#dark-market-group").innerHTML = '<option value="">请选择群聊</option>' + availableGroups.map((group) => `<option value="${escapeHtml(group.id)}">${escapeHtml(group.name)}</option>`).join("");
   document.querySelector("#dark-market-group").value = settings.announcement_group_id || "";
   document.querySelector("#dark-market-duration").value = settings.duration_hours;
@@ -3519,29 +3576,47 @@ async function loadGameView(view) {
   setPageContext(view);
   showView(view);
   try {
+    if (view === "newcomer") {
+      const host = document.querySelector("#newcomer-admin-host");
+      if (host.dataset.newcomerMounted !== "true") {
+        const response = await fetch("/newcomer", {cache: "no-store"});
+        if (!response.ok) throw new Error("新手任务页面加载失败");
+        const page = new DOMParser().parseFromString(await response.text(), "text/html");
+        const root = host.shadowRoot || host.attachShadow({mode: "open"});
+        root.innerHTML = `<style>${page.querySelector("style").textContent}</style>${page.querySelector("main").outerHTML}`;
+        const module = await import("/static/newcomer.js");
+        await module.mountNewcomer(root);
+        host.dataset.newcomerMounted = "true";
+      }
+      return;
+    }
     if (view === "relationships") {
       const host = document.querySelector("#relationships-admin-host");
-      if (!host.shadowRoot) {
-        const response = await fetch("/relationships", {cache: "no-store"});
-        if (!response.ok) throw new Error("关系管理页面加载失败");
+      const response = await fetch("/relationships", {cache: "no-store"});
+      if (!response.ok) throw new Error("关系管理页面加载失败");
+      const version = response.headers.get("X-Relationships-Version") || String(Date.now());
+      if (host.dataset.relationshipsVersion !== version) {
         const page = new DOMParser().parseFromString(await response.text(), "text/html");
-        const root = host.attachShadow({mode: "open"});
+        const root = host.shadowRoot || host.attachShadow({mode: "open"});
         root.innerHTML = `<style>${page.querySelector("style").textContent}</style>${page.querySelector("main").outerHTML}`;
-        const module = await import("/static/relationships.js");
+        const module = await import(`/static/relationships.js?v=${encodeURIComponent(version)}`);
         await module.mountRelationships(root);
+        host.dataset.relationshipsVersion = version;
       }
       return;
     }
     if (view === "stocks") {
       const host = document.querySelector("#stocks-admin-host");
-      if (!host.shadowRoot) {
-        const response = await fetch("/stocks", {cache: "no-store"});
-        if (!response.ok) throw new Error("交易所页面加载失败，请重试");
+      const response = await fetch("/stocks", {cache: "no-store"});
+      if (!response.ok) throw new Error("交易所页面加载失败，请重试");
+      const version = response.headers.get("X-Stocks-Version") || String(Date.now());
+      if (host.dataset.stocksVersion !== version) {
         const page = new DOMParser().parseFromString(await response.text(), "text/html");
-        const root = host.attachShadow({mode: "open"});
+        const root = host.shadowRoot || host.attachShadow({mode: "open"});
         root.innerHTML = `<style>${page.querySelector("style").textContent}</style>${page.querySelector("main").outerHTML}`;
-        const module = await import("/static/stocks.js");
-        await module.mountStocks(root);
+        const module = await import(`/static/stocks.js?v=${encodeURIComponent(version)}`);
+        await module.mountStocks(root.querySelector("main"));
+        host.dataset.stocksVersion = version;
       }
       return;
     }
@@ -3558,6 +3633,11 @@ async function loadGameView(view) {
     if (view === "discipline-fine") return loadDisciplineFine();
     if (view === "department-allowance") return loadDepartmentAllowances();
     if (view === "liar-dice") return loadLiarDiceSettings();
+    if (view === "star-disk") {
+      const {loadStarDisk} = await import("/static/star-disk.js");
+      await Promise.all([loadStarDisk({requestGame, headers, responseError, downloadBlob: downloadShopBlob, setResult}), loadCurrentGameplay()]);
+      return;
+    }
     if (view === "truth-trade") return loadTruthTradeSettings();
     if (view === "estrus") return loadEstrusSettings();
     if (view === "honors") return loadHonors();
@@ -3899,7 +3979,13 @@ document.querySelector("#company-lottery-pool-deposit").addEventListener("click"
   }
 });
 document.querySelector("#edit-red-packet-settings").addEventListener("click", () => void openRedPacketSettingsModal());
-document.querySelector("#edit-random-event-settings").addEventListener("click", () => void openRandomEventSettingsModal());
+document.querySelector("#edit-random-event-settings").addEventListener("click", async () => {
+  try {
+    await openRandomEventSettingsModal();
+  } catch (error) {
+    setResult(`加载随机事件规则失败（${error.message}）`, "error");
+  }
+});
 document.querySelector("#create-random-event-scene").addEventListener("click", () => openRandomEventSceneModal());
 document.querySelector("#edit-hide-and-seek-settings").addEventListener("click", () => void openHideAndSeekSettingsModal());
 document.querySelector("#create-hide-and-seek-scene").addEventListener("click", () => openHideAndSeekSceneModal());
@@ -4755,12 +4841,21 @@ darkMarketSettingsModal.addEventListener("click", async (event) => {
     return;
   }
   if (event.target.id !== "save-dark-market-settings") return;
+  let pushTimes;
+  try {
+    pushTimes = parseDarkMarketPushTimes(document.querySelector("#dark-market-push-times").value);
+  } catch (error) {
+    setResult(error.message, 'error');
+    return;
+  }
   const rankLimits = [...document.querySelectorAll("[data-dark-market-rank-id]")].map((input) => ({
     rank_id: input.dataset.darkMarketRankId,
     daily_limit: Number(input.value),
   }));
   const payload = {
     enabled: document.querySelector("#dark-market-enabled").checked,
+    push_enabled: document.querySelector("#dark-market-push-enabled").checked,
+    push_times: pushTimes,
     announcement_group_id: document.querySelector("#dark-market-group").value || null,
     duration_hours: Number(document.querySelector("#dark-market-duration").value),
     fee_percent: Number(document.querySelector("#dark-market-fee").value),
@@ -4768,16 +4863,9 @@ darkMarketSettingsModal.addEventListener("click", async (event) => {
     disclosure_duration_unit: document.querySelector("#dark-market-disclosure-duration-unit").value,
     rank_limits: rankLimits,
   };
-  const disclosureUnitMinutes = {minute: 1, hour: 60, day: 24 * 60};
-  const valid = (!payload.enabled || payload.announcement_group_id)
-    && Number.isInteger(payload.duration_hours) && payload.duration_hours >= 1 && payload.duration_hours <= 24
-    && Number.isInteger(payload.fee_percent) && payload.fee_percent >= 1 && payload.fee_percent <= 100
-    && Number.isInteger(payload.disclosure_duration_value) && payload.disclosure_duration_value >= 1
-    && Object.hasOwn(disclosureUnitMinutes, payload.disclosure_duration_unit)
-    && payload.disclosure_duration_value * (disclosureUnitMinutes[payload.disclosure_duration_unit] || 0) <= 30 * 24 * 60
-    && rankLimits.length && rankLimits.every((item) => Number.isInteger(item.daily_limit) && item.daily_limit >= -1);
-  if (!valid) {
-    setResult("暗网交易所设置无效，请检查群聊、交易时长、手续费、公开确认时长和职位额度", "error");
+  const validationError = darkMarketSettingsError(payload);
+  if (validationError) {
+    setResult(validationError, "error");
     return;
   }
   try {
@@ -4965,11 +5053,11 @@ redPacketSettingsModal.addEventListener("click", async (event) => {
     setResult(`保存失败（${error.message}）`, "error");
   }
 });
-for (const gameplayCard of document.querySelectorAll("#gameplay-current-card, #texas-holdem-session-card, #memory-guild-current-card, #liar-dice-session-card, #truth-trade-session-card")) gameplayCard.addEventListener("click", async (event) => {
+for (const gameplayCard of document.querySelectorAll("#gameplay-current-card, #texas-holdem-session-card, #memory-guild-current-card, #liar-dice-session-card, #truth-trade-session-card, #star-disk-session-card")) gameplayCard.addEventListener("click", async (event) => {
   const button = event.target.closest("[data-force-end-game]");
   if (!button) return;
   const {groupChatId, gameType, gameId} = button.dataset;
-  const gameName = {number_bomb: "蹦蹦数字炸弹", texas_holdem: "德州扑克", liar_dice: "大话骰子", truth_trade: "真心换真心"}[gameType] || "当前游戏";
+  const gameName = {number_bomb: "蹦蹦数字炸弹", texas_holdem: "德州扑克", liar_dice: "大话骰子", truth_trade: "真心换真心", star_disk: "色色星盘"}[gameType] || "当前游戏";
   if (!window.confirm(`确认强制结束${gameName}？`)) return;
   try {
     await runMutation(button, "结束中…", async () => {
@@ -5021,6 +5109,10 @@ randomEventSettingsModal.addEventListener("click", async (event) => {
   const settings = {
     schedule_times: [...randomEventTimeInputs.querySelectorAll("[data-random-event-time]")].map((input) => input.value).filter(Boolean),
     signup_notice_template: document.querySelector("#random-event-signup-notice").value.trim(),
+    signup_notice_group_ids: [...randomEventSettingsModal.querySelectorAll("[data-random-event-signup-notice-group]:checked")].map((input) => input.value),
+    signup_invite_urls: Object.fromEntries([...randomEventSettingsModal.querySelectorAll("[data-random-event-signup-invite-url]")]
+      .filter((input) => input.value.trim())
+      .map((input) => [input.dataset.randomEventSignupInviteUrl, input.value.trim()])),
     signup_timeout_minutes: Number(document.querySelector("#random-event-signup-timeout").value),
     reminder_interval_minutes: Number(document.querySelector("#random-event-reminder-interval").value),
     tipping_duration_seconds: Number(document.querySelector("#random-event-tipping-duration").value),
@@ -5180,6 +5272,13 @@ randomEventAddModal.addEventListener("click", async (event) => {
     return;
   }
   if (event.target.id !== "save-random-event-add") return;
+  const groupInput = document.querySelector("#random-event-add-group");
+  const groupId = groupInput.value;
+  if (!groupId) {
+    setResult("请选择活动群", "error");
+    return;
+  }
+  const groupName = groupInput.selectedOptions[0].textContent;
   const scheduledAt = document.querySelector("#random-event-add-scheduled-at").value;
   if (!scheduledAt) {
     setResult("请选择今日未来的开始时间", "error");
@@ -5191,7 +5290,7 @@ randomEventAddModal.addEventListener("click", async (event) => {
       const created = await requestGame("/api/game/random-events/today", {
         method: "POST", headers: {"Content-Type": "application/json", ...configurationHeaders()},
         body: JSON.stringify({
-          group_chat_id: document.querySelector("#random-event-add-group").value,
+          group_chat_id: groupId,
           scene_id: document.querySelector("#random-event-add-scene").value,
           event_name: document.querySelector("#random-event-add-template").value,
           scheduled_at: `${scheduledAt}:00+08:00`,
@@ -5201,7 +5300,7 @@ randomEventAddModal.addEventListener("click", async (event) => {
       closeRandomEventAddModal();
       await loadRandomEvents();
     });
-    setResult("今日随机事件已补充", "success");
+    setResult(`今日随机事件已补充到「${groupName}」`, "success");
   } catch (error) {
     setResult(`补充失败（${error.message}）`, "error");
   }

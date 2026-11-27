@@ -1194,6 +1194,7 @@ class FakeCore:
     def create_today_random_event(self, event):
         created = {
             "id": f"schedule-{len(self.today_random_events) + 1}",
+            "group_chat_id": event["group_chat_id"],
             "event_date": "2026-08-04",
             "scheduled_at": event["scheduled_at"],
             "status": "pending",
@@ -3665,6 +3666,8 @@ def test_index_contains_status_fields_and_only_declared_actions(client):
 
 
 def test_admin_configures_random_event_settings_and_creates_scene(client, headers, core):
+    notice_groups = ["3f80687e-6cfc-4323-a5ed-18ef2e603ec3"]
+    invite_urls = {notice_groups[0]: "https://www.aikda.com/invite/event-code"}
     settings = client.patch(
         "/api/game/random-events/settings",
         headers=headers,
@@ -3691,6 +3694,8 @@ def test_admin_configures_random_event_settings_and_creates_scene(client, header
             "vote_ad_slot_limit": 2,
             "vote_fallback_minutes": 20,
             "vote_allow_change": False,
+            "signup_notice_group_ids": notice_groups,
+            "signup_invite_urls": invite_urls,
         },
     )
     scene = client.post(
@@ -3718,6 +3723,8 @@ def test_admin_configures_random_event_settings_and_creates_scene(client, header
     assert core.random_event_settings["vote_ad_slot_limit"] == 2
     assert core.random_event_settings["vote_fallback_minutes"] == 20
     assert core.random_event_settings["vote_allow_change"] is False
+    assert core.random_event_settings["signup_notice_group_ids"] == notice_groups
+    assert core.random_event_settings["signup_invite_urls"] == invite_urls
     assert scene.status_code == 201
     assert scene.json()["name"] == "茶水间"
     assert scene.json()["openings"] == ["咖啡机突然发出一声巨响。"]
@@ -3805,18 +3812,24 @@ def test_random_event_scene_validation_identifies_missing_fields(client, headers
 
 
 def test_admin_can_add_and_remove_today_random_event(client, headers):
+    group_id = "3f80687e-6cfc-4323-a5ed-18ef2e603ec3"
+    payload = {
+        "scene_id": "scene-1",
+        "event_name": "咖啡事故",
+        "scheduled_at": "2026-08-04T21:00:00+08:00",
+    }
+    missing_group = client.post("/api/game/random-events/today", headers=headers, json=payload)
+    assert missing_group.status_code == 422
+
     created = client.post(
         "/api/game/random-events/today",
         headers={**headers, "Idempotency-Key": "event-create", "If-Match": "0"},
-        json={
-            "scene_id": "scene-1",
-            "event_name": "咖啡事故",
-            "scheduled_at": "2026-08-04T21:00:00+08:00",
-        },
+        json={**payload, "group_chat_id": group_id},
     )
 
     assert created.status_code == 200
     assert created.json()["status"] == "pending"
+    assert created.json()["group_chat_id"] == group_id
     deleted = client.delete(
         f"/api/game/random-events/today/{created.json()['id']}",
         headers={
@@ -3876,6 +3889,9 @@ def test_random_event_settings_modal_exposes_command_permissions(client):
 
     assert 'id="random-event-blocked-message"' in page
     assert 'id="random-event-tipping-duration"' in page
+    assert 'id="random-event-signup-notice-groups"' in page
+    assert "开放报名、正式开演和开放打赏时，各向所选群聊发送一次提醒。" in page
+    assert 'id="random-event-signup-invite-urls"' in page
     assert 'id="random-event-signup-command-permissions"' in page
     assert 'id="random-event-progress-command-permissions"' in page
     assert "tipping_duration_seconds" in script
@@ -4268,6 +4284,8 @@ def test_admin_proxies_dark_market_settings_history_and_force_delist(
         "fee_percent": 8,
         "disclosure_duration_value": 2,
         "disclosure_duration_unit": "day",
+        "push_enabled": True,
+        "push_times": ["20:00", "10:00", "10:00"],
         "rank_limits": [
             {"rank_id": item["rank_id"], "daily_limit": 2}
             for item in initial.json()["rank_limits"]
@@ -4284,6 +4302,8 @@ def test_admin_proxies_dark_market_settings_history_and_force_delist(
     )
     assert updated.status_code == 200
     assert updated.json()["fee_percent"] == 8
+    assert core.dark_market_settings["push_times"] == ["10:00", "20:00"]
+    assert core.dark_market_settings["push_enabled"] is True
     assert core.dark_market_settings["duration_hours"] == 4
     assert core.dark_market_settings["disclosure_duration_value"] == 2
     assert core.dark_market_settings["disclosure_duration_unit"] == "day"
@@ -4904,6 +4924,30 @@ def test_stock_admin_auth_and_forwarding(client, core, headers):
     assert "textarea" not in page.text
 
 
+def test_stock_naming_admin_history_and_profile_update(client, core, headers):
+    edited = []
+    core.get_stock_dashboard = lambda: {}
+    core.get_stock_naming = lambda: {"available_count": 15, "applications": [], "profiles": []}
+    core.edit_stock_naming = lambda code, request: (
+        edited.append((code, request)) or {"code": code, **request}
+    )
+    application_id = "3fc702a0-edbb-4f42-badf-6d264830dd12"
+    review_url = f"/api/stocks/naming/applications/{application_id}"
+    assert client.get("/api/stocks/naming").status_code == 401
+    assert client.get("/api/stocks/naming", headers=headers).json()["available_count"] == 15
+    assert client.post(review_url, headers=headers, json={"approve": True}).status_code == 404
+    page = client.get("/stocks")
+    assert "冠名记录" in page.text
+    assert "review-approve" not in page.text
+    version = client.get("/api/stocks/dashboard", headers=headers).json()["version"]
+    edit = client.patch("/api/stocks/naming/profiles/001",
+                        headers={**headers, "Idempotency-Key": "edit", "If-Match": str(version)},
+                        json={"name": "彻夜长硬", "gift": "专属纪念章", "description": "介绍"})
+    assert edit.status_code == 200
+    assert edited[0][0] == "001"
+    assert edited[0][1]["_actor"] == "超级管理员"
+
+
 def test_relationship_admin_routes_permissions_versioning_and_replay(client, core, headers):
     core.get_relationship_dashboard = lambda: {'settings': {'growth_amount': 1, 'relationship_limit': None}, 'relationships': []}
     saved = []
@@ -4921,5 +4965,11 @@ def test_relationship_admin_routes_permissions_versioning_and_replay(client, cor
         assert client.post('/api/relationships/actions', headers=action_headers,
             json={'action': 'close', 'id': 1, 'reason': '测试'}).status_code == 200
     assert len(saved) == 2
-    assert client.get('/relationships').status_code == 200
-    assert 'growth_amount' in client.get('/static/relationships.js').text
+    page = client.get('/relationships')
+    assert page.status_code == 200
+    assert page.headers['cache-control'] == 'no-store'
+    script = client.get('/static/relationships.js')
+    assert script.headers['cache-control'] == 'no-store'
+    from hashlib import sha256
+    assert page.headers['x-relationships-version'] == sha256(script.content).hexdigest()[:16]
+    assert 'growth_amount' in script.text

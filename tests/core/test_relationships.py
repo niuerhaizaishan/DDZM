@@ -6,6 +6,59 @@ from tests.core.test_estrus_chop import _service, _join, _receive, _balance, NOW
 from dzmm_bot.core.schema import UserRecord, IntimacyRecord, RelationshipRecord, RelationshipApplicationRecord, OutboundRecord
 
 
+def test_completed_game_respects_growth_switch_and_preserves_participation():
+    from dzmm_bot.core.schema import (
+        GameParticipationRecord, KingGameRecord, KingGameRoundRecord,
+        RelationshipIntimacyEventRecord,
+    )
+
+    service, repo, factory = setup_people()
+    with factory.begin() as session:
+        users = list(session.scalars(select(UserRecord).order_by(UserRecord.platform_id)))
+        pair = repo._relationship_intimacy(session, users[0].id, users[1].id)
+        pair.value = 12
+        pair.last_growth_at = NOW - timedelta(days=1)
+        pair_key = pair.pair
+
+    def complete_game(prefix):
+        _receive(service, prefix + '-create', '0', '/国王游戏', NOW)
+        _receive(service, prefix + '-join1', '1', '/加入', NOW)
+        _receive(service, prefix + '-join2', '2', '/加入', NOW)
+        _receive(service, prefix + '-begin', '0', '/开始', NOW)
+        with factory() as session:
+            game = session.scalar(select(KingGameRecord).where(KingGameRecord.active_key.is_not(None)))
+            turn = session.scalar(
+                select(KingGameRoundRecord).where(KingGameRoundRecord.game_id == game.id))
+            king = session.get(UserRecord, game.current_king_user_id)
+            choices = [number for uid, number in turn.number_map.items() if uid != str(king.id)]
+            platform_id = king.platform_id
+            game_id = game.id
+        _receive(service, prefix + '-reveal', platform_id, '/公开 ' + ' '.join(map(str, choices)), NOW)
+        _receive(service, prefix + '-end', '0', '/结束游戏', NOW)
+        _receive(service, prefix + '-end', '0', '/结束游戏', NOW)
+        return game_id
+
+    repo.set_relationship_settings({'growth_enabled': False, 'game_intimacy_gain': 4})
+    disabled_game = complete_game('disabled-growth')
+    with factory() as session:
+        pair = session.get(IntimacyRecord, pair_key)
+        assert pair.value == 12 and pair.last_growth_at == NOW - timedelta(days=1)
+        assert len(session.scalars(select(GameParticipationRecord).where(
+            GameParticipationRecord.game_id == disabled_game)).all()) == 3
+        assert not session.scalars(select(RelationshipIntimacyEventRecord).where(
+            RelationshipIntimacyEventRecord.source == 'game')).all()
+        assert len(session.scalars(select(IntimacyRecord)).all()) == 2
+
+    repo.set_relationship_settings({'growth_enabled': True})
+    enabled_game = complete_game('enabled-growth')
+    with factory() as session:
+        assert session.get(IntimacyRecord, pair_key).value == 16
+        assert len(session.scalars(select(GameParticipationRecord).where(
+            GameParticipationRecord.game_id == enabled_game)).all()) == 3
+        assert len(session.scalars(select(RelationshipIntimacyEventRecord).where(
+            RelationshipIntimacyEventRecord.source == 'game')).all()) == 3
+
+
 def setup_people():
     service, repo, factory = _service()
     for i, name in enumerate(('甲', '乙', '丙')):
@@ -89,16 +142,159 @@ def test_reverse_title_change_and_confirmed_end():
     _, repo, factory = setup_people()
     command(repo, 0, '/绑定关系 乙 主人 小母狗')
     command(repo, 1, '/同意绑定 1')
-    assert '称谓变更' in command(repo, 1, '/修改关系 R1 饲养员 小猫')
+    assert '100 币，已冻结' in command(repo, 1, '/修改关系 R1 饲养员 小猫')
+    assert _balance(factory, '1') == 1900
     assert '主人' in command(repo, 0, '/我的关系')
-    command(repo, 0, '/同意绑定 2')
+    assert '关系变更成功' in command(repo, 0, '/同意绑定 2')
+    assert '已处理' in command(repo, 0, '/同意绑定 2')
+    assert _balance(factory, '1') == 1900
     assert '你是乙的小猫' in command(repo, 0, '/我的关系')
     assert '你是甲的饲养员' in command(repo, 1, '/我的关系')
     assert '请先' in command(repo, 1, '/确认解除关系 R1')
-    command(repo, 1, '/解除关系 R1')
-    assert '已解除' in command(repo, 1, '/确认解除关系 R1')
+    assert '确认解除需支付 100 摸鱼币' in command(repo, 1, '/解除关系 R1')
+    assert _balance(factory, '1') == 1900
+    assert '已扣除 100 摸鱼币' in command(repo, 1, '/确认解除关系 R1')
+    assert '不存在' in command(repo, 1, '/确认解除关系 R1')
+    assert _balance(factory, '1') == 1800
     assert '冷却' in command(repo, 0, '/绑定关系 乙 爱人 爱人')
     assert _balance(factory, '0') == 1500
+
+
+def test_relationship_fees_reject_insufficient_balance_and_refund_declined_change():
+    _, repo, factory = setup_people()
+    command(repo, 0, '/绑定关系 乙 爱人 爱人')
+    command(repo, 1, '/同意绑定 1')
+    with factory() as session:
+        user_id = session.scalar(select(UserRecord.id).where(UserRecord.platform_id == '1'))
+    repo.record_balance_change(user_id, -1950, 'test', NOW)
+    assert '不足' in command(repo, 1, '/修改关系 1 饲养员 小猫')
+    command(repo, 1, '/解除关系 1')
+    assert '不足' in command(repo, 1, '/确认解除关系 1')
+    assert '爱人' in command(repo, 1, '/我的关系')
+    assert _balance(factory, '1') == 50
+    command(repo, 0, '/修改关系 1 小猫 饲养员')
+    assert _balance(factory, '0') == 1400
+    assert '已退回' in command(repo, 1, '/拒绝绑定 2')
+    assert '已处理' in command(repo, 1, '/拒绝绑定 2')
+    assert _balance(factory, '0') == 1500
+
+
+def test_reset_card_command_ends_binding_refunds_change_and_consumes_once():
+    from dzmm_bot.core.schema import PRIMARY_GROUP_CHAT_ID, RelationshipIntimacyEventRecord, ShopItemUseRecord
+    from dzmm_bot.core.shop_cards import INTIMACY_RESET_KEY
+    from dzmm_bot.runtime.contracts import MessageReference
+
+    service, repo, factory = setup_people()
+    command(repo, 0, '/绑定关系 乙 爱人 爱人')
+    command(repo, 1, '/同意绑定 1')
+    command(repo, 1, '/修改关系 1 饲养员 小猫')
+    card = next(item for item in repo.list_shop_items() if item.system_key == INTIMACY_RESET_KEY)
+    assert card.price == 100
+    for serial in (1, 2):
+        _receive(service, f'buy-reset-{serial}', '0', f'/购买 {card.public_number}', NOW)
+    assert _balance(factory, '0') == 1300
+    use = f'/使用 {card.public_number}'
+    guide = _receive(service, 'reset-no-target', '0', use, NOW)
+    with factory() as session:
+        text = session.scalar(select(OutboundRecord.text).where(OutboundRecord.inbound_message_id == guide.message_id))
+        assert '【亲密度清零卡】' in text
+        assert f'{use} #123' in text and '已有关系立即解除' in text
+        assert '查看指引不会消耗卡片' in text
+        assert session.scalar(select(ShopItemUseRecord.id)) is None
+    _receive(service, 'reset-self', '0', use, NOW, reference=MessageReference('join-0', '0', 'text'))
+    reference = MessageReference('join-1', '1', 'text')
+    received = _receive(service, 'reset-bound', '0', use, NOW, reference=reference)
+    _receive(service, 'reset-bound', '0', use, NOW, reference=reference)
+    replay = repo.use_ordinary_shop_item('reset-bound', '0', card.public_number, PRIMARY_GROUP_CHAT_ID,
+                                         NOW, target_platform_id='1')
+    assert '亲密度已清零。双方关系已解除。' in replay.public_message
+    _receive(service, 'reset-again', '0', use, NOW, reference=reference)
+    assert '乙的亲密度：0/100' in command(repo, 0, '/亲密度 乙')
+    assert '丙的亲密度：100/100' in command(repo, 0, '/亲密度 丙')
+    assert '暂无关系' in command(repo, 0, '/我的关系')
+    assert 'relationship_ended' in command(repo, 0, '/同意绑定 2')
+    assert _balance(factory, '0') == 1300
+    assert _balance(factory, '1') == 2000
+    with factory() as session:
+        user_id = session.scalar(select(UserRecord.id).where(UserRecord.platform_id == '0'))
+        assert ('亲密度清零卡', 1) in repo.list_user_items(user_id)
+        assert session.scalars(select(ShopItemUseRecord)).one().result['public_message'] == replay.public_message
+        assert session.scalars(select(RelationshipIntimacyEventRecord).where(
+            RelationshipIntimacyEventRecord.source == 'intimacy_reset')).one().gain == -100
+        replies = list(session.scalars(select(OutboundRecord.text).where(OutboundRecord.inbound_message_id == received.message_id)))
+        assert replies == [replay.public_message]
+        notices = list(session.scalars(select(OutboundRecord.text).where(OutboundRecord.text.like('【关系解除】%'))))
+        assert len(notices) == 1 and '清零卡' in notices[0]
+
+
+def test_reset_card_selects_target_by_nickname_or_employee_number():
+    from dzmm_bot.core.shop_cards import INTIMACY_RESET_KEY
+
+    service, repo, factory = setup_people()
+    card = next(item for item in repo.list_shop_items() if item.system_key == INTIMACY_RESET_KEY)
+    with factory() as session:
+        buyer, _, target = list(session.scalars(select(UserRecord).order_by(UserRecord.platform_id)))
+    for index in range(2):
+        _receive(service, f'reset-card-buy-{index}', '0', f'/购买 {card.public_number}', NOW)
+
+    use = f'/使用 {card.public_number}'
+    unknown = _receive(service, 'reset-unknown-target', '0', f'{use} 不存在的昵称', NOW)
+    with factory() as session:
+        text = session.scalar(select(OutboundRecord.text).where(OutboundRecord.inbound_message_id == unknown.message_id))
+        assert '找不到唯一员工' in text and '清零卡已保留' in text
+    assert ('亲密度清零卡', 2) in repo.list_user_items(buyer.id)
+
+    _receive(service, 'reset-named-target', '0', f'{use} 乙', NOW)
+    assert '乙的亲密度：0/100' in command(repo, 0, '/亲密度 乙')
+    assert '丙的亲密度：100/100' in command(repo, 0, '/亲密度 丙')
+    _receive(service, 'reset-numbered-target', '0', f'{use} #{target.employee_number}', NOW)
+    assert '丙的亲密度：0/100' in command(repo, 0, '/亲密度 丙')
+    assert not repo.list_user_items(buyer.id)
+
+
+def test_daily_decay_continues_after_automatic_end_and_stops_at_zero():
+    from dzmm_bot.core.schema import RelationshipIntimacyEventRecord
+
+    _, repo, factory = setup_people()
+    command(repo, 0, '/绑定关系 乙 爱人 爱人')
+    assert '成功' in command(repo, 1, '/同意绑定 1')
+
+    for day, expected in enumerate((90, 75, 55, 30, 0), start=1):
+        now = NOW + timedelta(days=day)
+        repo.run_relationship_daily_jobs(now)
+        repo.run_relationship_daily_jobs(now + timedelta(minutes=1))
+        assert f'{expected}/100' in command(repo, 0, '/亲密度 乙', now)
+        assert '100/100' in command(repo, 0, '/亲密度 丙', now)
+    repo.run_relationship_daily_jobs(NOW + timedelta(days=6))
+
+    with factory() as session:
+        relationship = session.get(RelationshipRecord, 1)
+        assert relationship.ended_at == NOW + timedelta(days=3)
+        assert list(session.scalars(select(RelationshipIntimacyEventRecord.gain).where(
+            RelationshipIntimacyEventRecord.source == 'daily_decay',
+        ).order_by(RelationshipIntimacyEventRecord.created_at))) == [-10, -15, -20, -25, -30]
+
+
+def test_daily_decay_counts_a_rebound_pair_once_and_only_ends_current_binding():
+    _, repo, factory = setup_people()
+    repo.set_relationship_settings({'rebind_cooldown_hours': 0, 'auto_end_threshold': 95})
+    command(repo, 0, '/绑定关系 乙 爱人 爱人')
+    command(repo, 1, '/同意绑定 1')
+    command(repo, 0, '/解除关系 1')
+    assert '剩余亲密度仍按日衰减' in command(repo, 0, '/确认解除关系 1')
+    assert '申请 #2' in command(repo, 1, '/绑定关系 甲 爱人 爱人')
+    assert '成功' in command(repo, 0, '/同意绑定 2')
+
+    now = NOW + timedelta(days=1)
+    repo.run_relationship_daily_jobs(now)
+    assert '90/100' in command(repo, 0, '/亲密度 乙', now)
+    repo.run_relationship_daily_jobs(now + timedelta(days=1))
+    assert '75/100' in command(repo, 0, '/亲密度 乙', now)
+    with factory() as session:
+        original = session.get(RelationshipRecord, 1)
+        current = session.get(RelationshipRecord, 2)
+        assert original.reason == '用户主动解除' and original.ended_at == NOW
+        assert current.reason == '亲密度衰减低于自动解除阈值' and current.ended_at == now
 
 
 def test_limit_rechecked_and_snapshot_fee_threshold():

@@ -1,6 +1,6 @@
 # DDZM 第三方员工与摸鱼币 API 接入文档
 
-本文供获得授权的第三方服务端开发者使用。接口连接 DDZM 的正式员工、余额、游戏额度和余额流水数据。
+本文供获得授权的第三方服务端开发者使用。接口连接 DDZM 的正式员工、余额、游戏额度、余额流水和双方亲密度数据。
 
 ## 1. 接入信息
 
@@ -419,3 +419,50 @@ idempotency_key = str(uuid4())
 10. 确认生产环境没有使用 `curl -k`、`verify=False` 等关闭证书验证的设置。
 
 联调遇到问题时，请提供请求时间、接口路径、HTTP 状态、错误正文和 `idempotency_key`，不要发送 API Key。
+
+## 11. 查询和增加亲密度
+
+沿用本指南的集成 HTTPS 地址、`X-Api-Key` 鉴权与每分钟60次限流。仅供第三方服务端调用，双方都必须已经入职。先通过员工匹配取得真实平台 UID；接口不按昵称猜测员工身份。
+
+### 查询
+
+`GET /api/integration/intimacy?platform_id_a=<甲UID>&platform_id_b=<乙UID>`
+
+```json
+{"ok":true,"platform_id_a":"uid-a","platform_id_b":"uid-b","intimacy":20,"maximum":100,"bound":false}
+```
+
+没有亲密度记录时返回0，查询不会创建记录。`bound` 表示双方目前是否存在有效绑定，不包含双方称谓或其他人的资料。
+
+### 增加
+
+`POST /api/integration/intimacy/add`
+
+```json
+{
+  "platform_id_a":"uid-a",
+  "platform_id_b":"uid-b",
+  "amount":1,
+  "reason":"game-001 round-028 共同完成一局",
+  "idempotency_key":"game-001:round-028:uid-a:uid-b"
+}
+```
+
+`amount` 必须是1～100的整数；`reason` 为1～200字；`idempotency_key` 为8～128字符，必须由服务端按同一业务事实稳定生成。同一事件重试时原样复用请求，不要生成新键。
+
+```json
+{"ok":true,"platform_id_a":"uid-a","platform_id_b":"uid-b","requested_amount":1,"applied_amount":1,"intimacy_before":20,"intimacy_after":21,"maximum":100,"growth_enabled":true}
+```
+
+- 这是明确数值的奖励接口，不进行凿玩法的随机概率抽取；遵守后台的亲密度增长总开关。
+- 亲密度最高100，实际增加值见 `applied_amount`。达到上限或增长暂停时可能为0；暂停期间的原样重试也返回首次结果，不会在开启后补加。
+- 同键同请求（包含双方UID顺序、数值和原因）返回首次结果，进程重启或超过24小时后也不会再次增加。同键不同请求返回409 `idempotency_conflict`。币接口的24小时清理不会删除亲密度凭据。
+- 不能对自己操作（422 `same_user`）；任一员工不存在返回404 `user_not_found`；错误正文与现有接口一致，可在公网入口的 `detail.error.code` 中读取业务错误。
+- 奖励会记录亲密度流水和操作审计；不扣摸鱼币、不扣游戏次数、不自动绑定关系、不向群里发送消息。
+
+```bash
+curl --get "$DZMM_INTEGRATION_BASE_URL/intimacy" \
+  -H "X-Api-Key: $DZMM_INTEGRATION_API_KEY" \
+  --data-urlencode 'platform_id_a=uid-a' \
+  --data-urlencode 'platform_id_b=uid-b'
+```

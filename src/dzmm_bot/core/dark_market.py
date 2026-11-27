@@ -1,4 +1,23 @@
 from dataclasses import dataclass
+import re
+import unicodedata
+
+DEFAULT_PUSH_TIMES = ('00:00', '08:00', '12:00', '16:00', '20:00')
+
+
+def normalized_push_times(values):
+    if not isinstance(values, list) or len(values) > 24:
+        raise ValueError('每天最多设置24个推送时间')
+    result = []
+    for value in values:
+        if not isinstance(value, str):
+            raise ValueError('推送时间须为时间字符串')
+        token = unicodedata.normalize('NFKC', value).strip()
+        match = re.fullmatch(r'(\d{1,2})(?::(\d{1,2})|[点时](?:(\d{1,2})分?)?)?', token)
+        if not match or int(match[1]) > 23 or int(match[2] or match[3] or 0) > 59:
+            raise ValueError(f'推送时间「{value}」无效，请填写00:00至23:59之间的时间')
+        result.append(f'{int(match[1]):02d}:{int(match[2] or match[3] or 0):02d}')
+    return sorted(set(result))
 
 
 _GENDER_LABELS = {

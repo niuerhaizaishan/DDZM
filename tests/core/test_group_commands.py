@@ -1624,13 +1624,38 @@ def test_texas_holdem_group_commands_create_join_start_and_deal_privately():
     )
     action_replies = _replies_for(factory, acted.message_id)
     assert len(action_replies) == 1
-    action_reply = action_replies[0]
-    assert f"{actor.seat_number}号 {actor.display_name} 跟注 1" in action_reply
-    assert "剩余筹码 18" in action_reply
-    assert "当前底池 4 摸鱼币" in action_reply
-    assert "下一位" in action_reply
-    assert "【轮到行动｜翻牌前】" in action_reply
-    assert "/过牌 —— 不投入筹码，轮到下一位" in action_reply
+    after_call = repository.texas_holdem_summary(now, group.id)
+    next_player = next(
+        player for player in after_call.players
+        if player.seat_number == after_call.current_seat
+    )
+    assert action_replies[0].splitlines() == [
+        f"{actor.seat_number}号 {actor.display_name} 跟注 1，剩余筹码 18。",
+        f"下一位：{next_player.seat_number}号 {next_player.display_name}",
+        "底池：4摸鱼币",
+        "已投入：2 | 需补齐：0",
+        "/过牌 —— 不投入筹码",
+        "/加注 4 —— 最低加到本轮总额4",
+        "/全下 —— 投入剩余18",
+        "/退出 —— 放弃本手，已投入筹码不退",
+        "请在120秒内行动；超时将自动过牌。",
+    ]
+
+    all_in = _group_receive(
+        service, "texas-all-in", next_player.platform_id, "/全下", now, group.chatroom_id
+    )
+    all_in_replies = _replies_for(factory, all_in.message_id)
+    assert len(all_in_replies) == 1
+    assert all_in_replies[0].splitlines() == [
+        f"{next_player.seat_number}号 {next_player.display_name} 全下并投入 18，剩余筹码 0。",
+        f"下一位：{actor.seat_number}号 {actor.display_name}",
+        "底池：22摸鱼币",
+        "已投入：2 | 需补齐：18",
+        "/跟注 —— 投入18并全下",
+        "/全下 —— 投入剩余18",
+        "/退出 —— 放弃本手，已投入筹码不退",
+        "请在120秒内行动；超时将自动弃牌。",
+    ]
 
 
 def test_texas_holdem_look_cards_is_private_only():
@@ -2767,12 +2792,13 @@ def test_balance_inventory_and_shop_require_employee_and_return_persisted_data()
     _receive(service, "message-3", "platform-xiaoming", "/我的物品", received_at)
     assert _latest_reply(factory) == "小明的物品：\n暂时空空如也。"
 
-    repository.add_item("工位午睡券", "允许正大光明眯十分钟。", 5, 3)
+    nap_coupon = repository.add_item("工位午睡券", "允许正大光明眯十分钟。", 5, 3)
+    gift = next(item for item in repository.list_shop_items() if item.system_key == "gift_basic")
     _receive(service, "message-4", "platform-xiaoming", "/商店", received_at)
     reply = _latest_reply(factory)
-    assert "#3 初级赠送卡（3 摸鱼币，库存 不限，需 LV2）" in reply
+    assert f"#{gift.public_number} 初级赠送卡（3 摸鱼币，库存 不限，需 LV2）" in reply
     assert (
-        "#26 工位午睡券（5 摸鱼币，库存 3）\n"
+        f"#{nap_coupon.public_number} 工位午睡券（5 摸鱼币，库存 3）\n"
         "说明：允许正大光明眯十分钟。"
     ) in reply
 
@@ -4104,11 +4130,100 @@ def test_help_shows_category_entrypoints_instead_of_all_commands():
     reply = _latest_reply(factory)
     assert "发送 /帮助 分类，查看详细用法：" in reply
     assert "/帮助 基础" in reply
+    assert "/帮助 亲密度" in reply
+    assert "/帮助 新手" in reply
     assert "/帮助 游戏" in reply
     assert "/帮助 随机事件" in reply
     assert "/帮助 职位" in reply
     assert "/帮助 部门" in reply
     assert "/同意部门" not in reply
+
+
+@pytest.mark.parametrize("topic", ["亲密度", "亲密关系", "親密度"])
+def test_intimacy_help_documents_current_relationship_flow_and_personal_numbers(topic):
+    service, _, factory = _service()
+    _receive(service, "help-intimacy", "reader", f"/帮助 {topic}",
+             datetime(2026, 11, 27, 12, tzinfo=BEIJING))
+    reply = _latest_reply(factory)
+    assert "💗 亲密度与关系" in reply
+    for text in ("/我的亲密度", "前5名", "互动、小游戏和随机事件", "达到 100", "冻结 500",
+                 "/绑定关系 名字 我的称谓 对方称谓", "/同意绑定 申请编号",
+                 "/拒绝绑定 申请编号", "/修改关系 序号", "修改称谓 100 币", "主动解绑 100 币",
+                 "个人序号", "每日亲密度 -10", "断凿额外扣除", "低于 60", "解除后仍继续衰减",
+                 "亲密度清零卡", "/购买", "/使用", "已有关系同时解除", "查看引导"):
+        assert text in reply
+
+
+@pytest.mark.parametrize("topic", ["新手", "新手任务", "新手任務"])
+def test_newcomer_help_describes_stock_task_rewards_and_group_receipts(topic):
+    service, _, factory = _service()
+    _receive(service, "help-newcomer", "reader", f"/帮助 {topic}",
+             datetime(2026, 11, 27, 12, tzinfo=BEIJING))
+    reply = _latest_reply(factory)
+    assert "【新手任务】" in reply
+    for text in ("72 小时", "20 项任务", "4 个阶段", "入职报到 → 了解公司 → 升职加薪 → 真正摸鱼",
+                 "/新手 全部", "/新手替换 2-2", "奈宝总监事", "/已知悉", "认识股市",
+                 "不要求买入", "每项奖励 5", "再得 10", "另得 30", "合计 170",
+                 "有效期一个月", "对应阶段解锁后到账", "私聊完成发回入职群", "正常结算后提醒",
+                 "/新手 提醒关闭", "下一步指引始终显示"):
+        assert text in reply
+    assert "记忆考核" not in reply
+
+
+def test_new_help_reads_configured_fees_growth_and_newcomer_rewards():
+    from dzmm_bot.core import newcomer
+
+    service, repository, factory = _service()
+    now = datetime(2026, 11, 27, 12, tzinfo=BEIJING)
+    repository.set_relationship_settings({"threshold": 80, "fee": 650, "chop_intimacy_gain": 3,
+        "critical_intimacy_gain": 4, "climax_intimacy_gain": 8, "game_intimacy_gain": 2,
+        "random_event_intimacy_gain": 15, "daily_decay": 7, "break_decay_step": 3,
+        "auto_end_threshold": 50, "expiry_hours": 12, "growth_percent": 75, "growth_enabled": False})
+    _receive(service, "dynamic-intimacy", "reader", "/帮助 亲密度", now)
+    reply = _latest_reply(factory)
+    for text in ("达到 80", "冻结 650", "每日亲密度 -7", "低于 50"):
+        assert text in reply
+    with factory.begin() as session:
+        newcomer.save_settings(session, {"hours": 48, "task_reward": 8, "stage_reward": 12,
+            "graduation_reward": 40, "title": "新人达人"}, actor="test", at=now, expected_version=0)
+    _receive(service, "dynamic-newcomer", "reader", "/帮助 新手", now)
+    reply = _latest_reply(factory)
+    for text in ("48 小时", "每项奖励 8", "再得 12", "另得 40", "新人达人", "合计 248"):
+        assert text in reply
+
+
+def test_intimacy_help_uses_current_reset_card_number_and_price():
+    from dzmm_bot.core.schema import ItemRecord
+    from dzmm_bot.core.shop_cards import INTIMACY_RESET_KEY
+
+    service, repo, factory = _service()
+    with repo._session() as session:
+        repo._ensure_shop_catalog(session)
+        card = session.scalar(select(ItemRecord).where(ItemRecord.system_key == INTIMACY_RESET_KEY))
+        card.price = 170
+        number = card.public_number
+    _receive(service, "reset-card-help", "reader", "/帮助 亲密度",
+             datetime(2026, 11, 27, 12, tzinfo=BEIJING))
+    reply = _latest_reply(factory)
+    assert f"/购买 {number}（170 币）" in reply
+    assert f"/使用 {number} 名字" in reply
+    assert f"单独 /使用 {number} 查看引导" in reply
+
+
+def test_new_help_categories_follow_command_switches():
+    from dzmm_bot.core.relationships import RELATIONSHIP_COMMANDS
+
+    service, repository, factory = _service()
+    now = datetime(2026, 11, 27, 12, tzinfo=BEIJING)
+    repository.set_command_enabled("/新手", False)
+    for command in RELATIONSHIP_COMMANDS:
+        repository.set_command_enabled(command, False)
+    _receive(service, "disabled-category-index", "reader", "/帮助", now)
+    reply = _latest_reply(factory)
+    assert "/帮助 新手" not in reply and "/帮助 亲密度" not in reply
+    for topic in ("新手", "亲密度"):
+        _receive(service, f"disabled-{topic}", "reader", f"/帮助 {topic}", now)
+        assert "该分类暂未开放" in _latest_reply(factory)
 
 
 def test_traditional_help_routes_with_fixed_topic_and_keeps_original_inbound():

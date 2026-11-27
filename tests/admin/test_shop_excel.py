@@ -18,10 +18,12 @@ from dzmm_bot.admin.shop_excel import COLUMNS, export_workbook, parse_workbook
 from dzmm_bot.core.app import create_app as create_core_app
 from dzmm_bot.core.repository import CoreRepository
 from dzmm_bot.core.schema import Base, ItemRecord, ShopChangeBatchRecord
+from dzmm_bot.core.shop_cards import SYSTEM_SHOP_ITEMS
 
 
 NOW = datetime(2026, 10, 4, 4, tzinfo=UTC)
 HEADERS = {"X-Admin-Token": "admin-secret"}
+SYSTEM_ITEM_COUNT = len(SYSTEM_SHOP_ITEMS) + 3
 
 
 @pytest.fixture
@@ -50,6 +52,21 @@ def rewrite(data, changes):
     return output.getvalue()
 
 
+def item_line(exported, public_number):
+    workbook = load_workbook(BytesIO(exported), read_only=True)
+    try:
+        return next(
+            line for line, values in enumerate(workbook["商品列表"].values, 1)
+            if str(values[COLUMNS.index("public_number")]) == str(public_number)
+        )
+    finally:
+        workbook.close()
+
+
+def basic_gift(repository):
+    return next(item for item in repository.get_shop_catalog(True)["items"] if item["system_key"] == "gift_basic")
+
+
 def upload(client, data, filename="products.xlsx", headers=HEADERS, sync=False):
     return client.post("/api/game/shop/excel/preview", headers=headers,
         files={"file": (filename, data)}, data={"synchronize_stock": str(sync).lower()})
@@ -66,11 +83,11 @@ def test_export_roundtrip_and_template_have_three_sheets(context):
     assert response.status_code == 200
     workbook = load_workbook(BytesIO(response.content))
     assert workbook.sheetnames == ["商品列表", "填写说明", "效果字典"]
-    assert workbook["商品列表"].max_row == 24
+    assert workbook["商品列表"].max_row == SYSTEM_ITEM_COUNT + 1
     workbook.close()
     preview = upload(client, response.content)
     assert preview.status_code == 200, preview.text
-    assert preview.json()["summary"]["unchanged"] == 23
+    assert preview.json()["summary"]["unchanged"] == SYSTEM_ITEM_COUNT
     assert not preview.json()["errors"]
     assert confirm(client, preview.json()).json()["count"] == 0
     template = client.get("/api/game/shop/excel/template", headers=HEADERS)
@@ -81,49 +98,52 @@ def test_export_roundtrip_and_template_have_three_sheets(context):
 def test_excel_updates_name_and_effect_only_after_confirmation(context):
     client, repository, _, _ = context
     exported = client.get("/api/game/shop/excel/export", headers=HEADERS).content
-    edited = rewrite(exported, {(2, "name"): "新名称", (2, "reward"): 11})
-    before = repository.get_shop_catalog()["items"][0]
+    before = basic_gift(repository)
+    line = item_line(exported, before["public_number"])
+    edited = rewrite(exported, {(line, "name"): "新名称", (line, "reward"): 11})
     response = upload(client, edited)
     assert response.status_code == 200, response.text
     preview = response.json()
     assert not preview["errors"] and preview["warnings"]
-    assert repository.get_shop_catalog()["items"][0] == before
+    assert basic_gift(repository) == before
     assert confirm(client, preview).status_code == 200
-    current = repository.get_shop_catalog()["items"][0]
+    current = basic_gift(repository)
     assert current["name"] == "新名称" and current["effect_config"] == {"reward": 11}
     assert current["id"] == before["id"]
     assert confirm(client, preview).json()["count"] == 1
 
 
 def test_upload_returns_all_errors_suggestions_and_reuploadable_marked_report(context):
-    client, _, factory, _ = context
+    client, repository, factory, _ = context
     exported = client.get("/api/game/shop/excel/export", headers=HEADERS).content
-    edited = rewrite(exported, {(2, "price"): "十币", (3, "description"): "x" * 201, (4, "name"): "=1+1"})
+    number = basic_gift(repository)["public_number"]
+    line = item_line(exported, number)
+    edited = rewrite(exported, {(line, "price"): "十币", (3, "description"): "x" * 201, (line, "name"): "=1+1"})
     preview = upload(client, edited).json()
     assert preview["batch_id"] is None and preview["summary"]["errors"] >= 3
-    assert {issue["row"] for issue in preview["errors"]} >= {2, 3, 4}
+    assert {issue["row"] for issue in preview["errors"]} >= {line, 3}
     assert all(issue["suggestion"] for issue in preview["errors"])
     report = load_workbook(BytesIO(b64decode(preview["error_report"])))
     worksheet = report["商品列表"]
-    assert worksheet.cell(4, COLUMNS.index("name") + 1).data_type == "s"
-    assert worksheet.cell(2, len(COLUMNS) + 1).value == "错误"
-    assert worksheet.cell(2, COLUMNS.index("price") + 1).fill.fgColor.rgb.endswith("FFE1E1")
-    worksheet.cell(2, COLUMNS.index("price") + 1, 3)
+    assert worksheet.cell(line, COLUMNS.index("name") + 1).data_type == "s"
+    assert worksheet.cell(line, len(COLUMNS) + 1).value == "错误"
+    assert worksheet.cell(line, COLUMNS.index("price") + 1).fill.fgColor.rgb.endswith("FFE1E1")
+    worksheet.cell(line, COLUMNS.index("price") + 1, 7)
     worksheet.cell(3, COLUMNS.index("description") + 1, "修正描述")
-    worksheet.cell(4, COLUMNS.index("name") + 1, "修正名称")
+    worksheet.cell(line, COLUMNS.index("name") + 1, "修正名称")
     output = BytesIO()
     report.save(output)
     report.close()
     corrected = upload(client, output.getvalue()).json()
     assert not corrected["errors"]
     with factory() as session:
-        assert session.scalar(select(ItemRecord.price).where(ItemRecord.public_number == 1)) == 3
+        assert session.scalar(select(ItemRecord.price).where(ItemRecord.public_number == number)) == 3
         assert len(list(session.scalars(select(ShopChangeBatchRecord)))) == 1
 
 
 def test_archived_export_is_skipped_by_default(context):
     client, repository, _, _ = context
-    item = repository.get_shop_catalog()["items"][0]
+    item = basic_gift(repository)
     preview = client.post("/api/game/shop/changes/preview", headers=HEADERS, json={"rows": [
         {"row": 2, "operation": "delete", "public_number": item["public_number"], "values": {}}
     ]}).json()
@@ -132,15 +152,16 @@ def test_archived_export_is_skipped_by_default(context):
     preview = upload(client, exported).json()
     assert not preview["errors"] and preview["summary"]["restore"] == 0
     assert confirm(client, preview).json()["count"] == 0
-    assert repository.get_shop_catalog(True)["items"][0]["deleted_at"]
+    assert basic_gift(repository)["deleted_at"]
 
 
 def test_regular_admin_cannot_change_effect_and_cannot_spoof_role(context):
-    client, _, _, admin_repository = context
+    client, repository, _, admin_repository = context
     account = admin_repository.create_account("operator", "test-password")
     headers = {"X-Admin-Session": admin_repository.create_session(account.id, datetime.now(UTC))}
     exported = client.get("/api/game/shop/excel/export", headers=headers).content
-    preview = upload(client, rewrite(exported, {(2, "reward"): 99}), headers=headers).json()
+    line = item_line(exported, basic_gift(repository)["public_number"])
+    preview = upload(client, rewrite(exported, {(line, "reward"): 99}), headers=headers).json()
     assert any("超级管理员" in issue["message"] for issue in preview["errors"])
     assert client.post("/api/game/shop/changes/preview", headers=headers,
         json={"rows": [], "super_admin": True}).status_code == 422
@@ -209,14 +230,16 @@ def test_transport_limit_also_checks_chunked_uploads(context):
 def test_conflict_is_actionable_and_not_double_json_encoded(context):
     client, repository, factory, _ = context
     exported = client.get("/api/game/shop/excel/export", headers=HEADERS).content
-    preview = upload(client, rewrite(exported, {(2, "name"): "准备改名"})).json()
+    number = basic_gift(repository)["public_number"]
+    line = item_line(exported, number)
+    preview = upload(client, rewrite(exported, {(line, "name"): "准备改名"})).json()
     with factory.begin() as session:
-        session.scalar(select(ItemRecord).where(ItemRecord.public_number == 1)).configuration_version += 1
+        session.scalar(select(ItemRecord).where(ItemRecord.public_number == number)).configuration_version += 1
     response = confirm(client, preview)
     assert response.status_code == 409
-    assert response.json()["detail"].startswith("商品 #1")
+    assert response.json()["detail"].startswith(f"商品 #{number}")
     assert "重新预览" in response.json()["detail"]
-    assert repository.get_shop_catalog()["items"][0]["name"] != "准备改名"
+    assert basic_gift(repository)["name"] != "准备改名"
 
 
 def test_export_does_not_turn_untrusted_text_into_formulas():

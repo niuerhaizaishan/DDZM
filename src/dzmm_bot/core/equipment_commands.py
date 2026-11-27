@@ -76,6 +76,8 @@ def handle_equipment_command(repository, message, command, group_chat_id, *, wor
     if command == '/工位收益表':
         if len(parts) != 1:
             return '用法：/工位收益表；发送 /帮助 工位 查看玩法。'
+        from .newcomer_integration import command_fact
+        command_fact(repository, message.sender_platform_id, message.received_at, command, message.platform_message_id)
         return workstation_income_table(repository.workstation_rules())
     if command in {'/升级工位', '/精修工位', '/切换工位'}:
         valid = (len(parts) == 2 and parts[1].isascii() and parts[1].isdigit() and
@@ -125,6 +127,10 @@ def handle_equipment_command(repository, message, command, group_chat_id, *, wor
         if command == "/升级装备":
             result = repository.upgrade_workstation_component(message.platform_message_id, message.sender_platform_id,
                 number, int(parts[2]) if len(parts) == 3 else None, group_chat_id, message.received_at)
+            if message.content.split() == ["/升级", "电脑"]:
+                from .newcomer_integration import command_fact
+                command_fact(repository, message.sender_platform_id, message.received_at,
+                             "v2:3-2", message.platform_message_id)
         elif accessory:
             result=repository.set_workstation_accessory(message.sender_platform_id,number,equipped=command=='/装备')
         else:
@@ -207,12 +213,17 @@ def handle_equipment_command(repository, message, command, group_chat_id, *, wor
                 current = level_label(r['active_level']) if r['equipped'] else '未装备'
                 lines.append(f"{r['category']}：已拥有1-1至{level_label(r['highest_level'])}｜当前{current}")
         lines += ['', '/装备 鼠标 2-1', '/装备 环境 1']
+        from .newcomer_integration import command_fact
+        command_fact(repository, message.sender_platform_id, message.received_at, command, message.platform_message_id)
         return '\n'.join(lines)
     environment = progression['growth']['active_environment']
     environment_income = sum(r['daily_income'] for r in equipped if r['number'] <= 5)
     devices = [f"{r['category']}：{(r['active_level'] + 1) // 2}-{2 if r['active_level'] % 2 == 0 else 1}"
                f" {r['name']}【日收益：{r['daily_income']}】"
                for r in equipped if r['number'] >= 6]
+    from .newcomer_integration import command_fact
+    command_fact(repository, message.sender_platform_id, message.received_at, "1-4",
+                 message.platform_message_id, current_task="v2:1-4")
     overview = "\n".join((f"【{employee.display_name}的工位】",
         f"环境：{str(environment) + '级 ' + environment_name(environment, rules=repository.workstation_rules()) if environment else '混合搭配'}【日收益：{environment_income}】",
         "【设备】", *(devices or ["暂无"]),

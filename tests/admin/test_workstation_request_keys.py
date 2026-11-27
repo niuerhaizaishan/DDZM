@@ -7,7 +7,7 @@ from uuid import UUID
 
 import pytest
 
-from test_workstation_management import management
+from tests.admin.test_workstation_management import management
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="Node is required for UI checks")

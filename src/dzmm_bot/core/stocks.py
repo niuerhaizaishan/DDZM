@@ -1,5 +1,6 @@
 """Small, serialized stock pilot using the existing wallet and outbound queue."""
 
+from collections import Counter, defaultdict
 from copy import deepcopy
 from datetime import datetime, timedelta, time
 from decimal import Decimal, InvalidOperation
@@ -15,9 +16,68 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
 from .schema import BEIJING, StockExchangeRecord, UserRecord
-from .stock_catalog import DEFAULT_SYMBOLS, STOCK_SECTORS
+from .stock_catalog import DEFAULT_SYMBOLS, PUBLIC_CODES, SAMPLE_NAMES
+from .stock_naming import OPEN_NAME, bind_founders, retire_naming_drafts, stock_profile
+from .stock_shareholders import (
+    capture_stock_close, current_holder, recent_benefit_usage, record_trade_holder,
+    shareholder_detail, shareholder_report, shareholder_status,
+)
 
 STOCK_QUOTE_PAGE_SIZE = 10
+STOCK_REPORT_RETRY_SECONDS = 60
+
+
+def weekly_stock_performance(state, start, end):
+    """Compute mark-to-market net income from period boundaries and cash flows."""
+    first, limit = start.isoformat(), end.isoformat()
+    reports = state.get("reports", {})
+    closes = state.get("stock_close_holders", {})
+    opening_day = max((day for day in reports if day < first), default="")
+    closing_day = max((day for day in reports if first <= day < limit), default="")
+    prior_close = max((day for day in closes if day < first), default="")
+    last_close = max((day for day in closes if first <= day < limit), default="")
+    # Do not carry an older valuation across a known close that lacks prices.
+    opening = reports.get(opening_day, {}).get("values", {}) if opening_day >= prior_close else {}
+    closing = reports.get(closing_day, {}).get("values", {}) if closing_day >= last_close else {}
+
+    opening_holders, closing_holders = set(), set()
+    for position in state.get("positions", {}).values():
+        bought = position["date"]
+        sold = (position.get("sold") or "")[:10]
+        if bought < first and (not sold or sold >= first):
+            opening_holders.add(position["user"])
+        if bought < limit and (not sold or sold >= limit):
+            closing_holders.add(position["user"])
+
+    cash_flow = defaultdict(int)
+    stale_opening, stale_closing = set(), set()
+    for order in state.get("orders", {}).values():
+        day = order.get("done", "")[:10]
+        if not day or day >= limit or order["action"] not in {"买入", "卖出"}:
+            continue
+        employee = order["user"]
+        if day < first:
+            if day > opening_day:
+                stale_opening.add(employee)
+        else:
+            cash_flow[employee] += order["paid"]
+        if day > closing_day:
+            stale_closing.add(employee)
+
+    net = {}
+    for employee in opening_holders | closing_holders | cash_flow.keys():
+        start_value = opening.get(employee) if employee in opening_holders else 0
+        end_value = closing.get(employee) if employee in closing_holders else 0
+        if start_value is None or end_value is None:
+            continue
+        if ((employee in opening_holders and employee in stale_opening)
+                or (employee in closing_holders and employee in stale_closing)):
+            continue
+        net[employee] = end_value + cash_flow[employee] - start_value
+
+    leaders = Counter(employee for symbol, employee in closes.get(last_close, {}).items()
+                      if symbol in PUBLIC_CODES and employee)
+    return net, leaders
 
 
 class StockSettings(BaseModel):
@@ -69,14 +129,15 @@ def parse_quotes(text):
         try:
             price = Decimal(fields[3])
             previous = Decimal(fields[4])
+            change = Decimal(fields[32])
             timestamp = datetime.strptime(fields[30], "%Y%m%d%H%M%S").replace(tzinfo=BEIJING)
-            if not price.is_finite() or price <= 0 or not previous.is_finite() or previous <= 0:
+            if (not price.is_finite() or price <= 0 or not previous.is_finite()
+                    or previous <= 0 or not change.is_finite()):
                 continue
             quotes[symbol] = {
                 "name": fields[1], "price": str(price), "previous": str(previous),
                 "time": timestamp.isoformat(), "change": fields[32],
                 "volume": int(fields[6]), "security_type": fields[61] if len(fields) > 61 else "",
-                "sector": STOCK_SECTORS.get(symbol, "未分类"),
             }
         except (ValueError, InvalidOperation):
             continue
@@ -165,9 +226,10 @@ def sale_settlement(position, price, volatility_multiplier=1, sell_fee_percent=3
     return settle_gross(proceeds(position, price, volatility_multiplier), sell_fee_percent)
 
 
-def stock_display_name(name):
-    name = "".join(name.split())
-    return name if len(name) <= 1 else name[0] + "*" + name[-1]
+def public_stock_name(state, symbol, fallback=None):
+    if symbol in PUBLIC_CODES:
+        return stock_profile(state, PUBLIC_CODES[symbol])["name"]
+    return fallback or SAMPLE_NAMES.get(symbol, symbol)
 
 
 def quote_change(quote, volatility_multiplier=1):
@@ -180,26 +242,15 @@ def benchmark_line(quote):
     return f"大盘 · 沪深300：{Decimal(quote['price']):.2f} 点 · {Decimal(quote['change']):+.2f}%"
 
 
-def quote_line(stock_code, quote, volatility_multiplier=1):
+def quote_line(stock_code, name, quote, volatility_multiplier=1):
     if quote is None:
-        return f"（{stock_code}）行情待补齐"
+        return f"{name}（{stock_code}）行情待补齐"
     change = quote_change(quote, volatility_multiplier)
     marker, arrow = ("🔴", "↑") if change > 0 else ("🟢", "↓") if change < 0 else ("⚪", "➖")
-    return f"{marker}{stock_display_name(quote['name'])}（{stock_code}） · ¥{quote['price']} · {change:+.2f}% {arrow}"
+    return f"{marker}{name}（{stock_code}） · ¥{quote['price']} · {change:+.2f}% {arrow}"
 
 
-def stock_quote_lines(symbols, codes, quotes, volatility_multiplier=1):
-    lines, previous_sector = [], None
-    for symbol in symbols:
-        sector = STOCK_SECTORS.get(symbol, "未分类")
-        if sector != previous_sector:
-            lines.append(f"--板块：{sector}--")
-            previous_sector = sector
-        lines.append(quote_line(codes[symbol], quotes.get(symbol), volatility_multiplier))
-    return lines
-
-
-def stock_quote_pages(symbols, codes, quotes, volatility_multiplier, heading, query_time):
+def stock_quote_pages(symbols, state, quotes, volatility_multiplier, heading, query_time):
     total = len(symbols)
     pages = [symbols[start:start + STOCK_QUOTE_PAGE_SIZE] for start in range(0, total, STOCK_QUOTE_PAGE_SIZE)]
     messages = []
@@ -207,7 +258,8 @@ def stock_quote_pages(symbols, codes, quotes, volatility_multiplier, heading, qu
         navigation = f"下一页：/股市 {page + 1}" if page < len(pages) else "首页：/股市 1"
         footer = f"第{page}/{len(pages)}页 · 本页{len(selected)}支 · 共{total}支 · {navigation}"
         title = f"📈 第{page}/{len(pages)}页 · 查询{query_time} · 摸鱼交易所"
-        messages.append("\n".join([title] + heading + stock_quote_lines(selected, codes, quotes, volatility_multiplier) + [footer]))
+        lines = [quote_line(state["stock_codes"][s], public_stock_name(state, s), quotes.get(s), volatility_multiplier) for s in selected]
+        messages.append("\n".join([title, *heading, *lines, footer]))
     return messages
 
 
@@ -227,12 +279,30 @@ def tradable(quote, now, freshness):
 class StockExchangeMixin:
     def run_stock_jobs(self, now, refresh=False):
         now = now.astimezone(BEIJING)
-        settings = self.get_stock_settings()
-        if not settings["enabled"] or now.weekday() > 4 or now.strftime("%H:%M") < settings["report_time"]:
+        if now.weekday() > 4 or now.time() < time(15):
             return
         day = now.date().isoformat()
+        minute = now.strftime("%H:%M")
+        if not refresh and getattr(self, "_stock_job_next_check", now) > now:
+            return
+        if not refresh:
+            self._stock_job_next_check = now + timedelta(seconds=STOCK_REPORT_RETRY_SECONDS)
         with self._session() as session:
-            if day in self._stock_record(session).state["reports"] and not refresh:
+            row = self._stock_record(session)
+            settings = StockSettings.model_validate(row.settings)
+            if not settings.enabled:
+                return
+            state = deepcopy(row.state)
+            if capture_stock_close(state, settings.symbols, now):
+                row.state = state
+            if minute < settings.report_time:
+                # Respect the configured send minute even if the close was
+                # captured shortly before the report time.
+                next_report = datetime.combine(now.date(), time.fromisoformat(settings.report_time), BEIJING)
+                self._stock_job_next_check = next_report
+                return
+            if day in state["reports"] and not refresh:
+                self._stock_job_next_check = datetime.combine(now.date() + timedelta(days=1), time(15), BEIJING)
                 return
         try:
             quotes = TencentStockFeed().quotes(self.stock_quote_symbols(), now)
@@ -241,9 +311,12 @@ class StockExchangeMixin:
         if not any(datetime.fromisoformat(q["time"]).date() == now.date() and datetime.fromisoformat(q["time"]).hour >= 15 for q in quotes.values()):
             return
         with self.transaction(), self._session() as session:
+            self._lock_gameplay_gate(session)
             row = self._stock_record(session)
             settings = StockSettings.model_validate(row.settings).model_dump(mode="json")
             state = deepcopy(row.state)
+            if not settings["enabled"] or minute < settings["report_time"]:
+                return
             existed = day in state["reports"]
             if existed and not refresh:
                 return
@@ -305,6 +378,7 @@ class StockExchangeMixin:
                 f"📊 {len({o['user'] for o in orders})}人买卖{len(orders)}笔，共{bought_total + sold_total}币",
                 f"卖出手续费共{fees}币",
             ])
+            text += shareholder_report(session, state, day)
             for gid in settings["group_ids"]:
                 groups[gid] = text
                 if settings["report_enabled"] and str(gid) in (settings.get("report_group_ids") if settings.get("report_group_ids") is not None else settings["group_ids"]) and not existed:
@@ -314,6 +388,7 @@ class StockExchangeMixin:
                                      "volatility_multiplier": settings["volatility_multiplier"],
                                      "sell_fee_percent": settings["sell_fee_percent"]}
             row.state = state
+        self._stock_job_next_check = datetime.combine(now.date() + timedelta(days=1), time(15), BEIJING)
 
     def _stock_record(self, session):
         dialect = session.get_bind().dialect.name
@@ -324,11 +399,21 @@ class StockExchangeMixin:
         ).on_conflict_do_nothing(index_elements=["id"]))
         row = session.scalar(select(StockExchangeRecord).where(StockExchangeRecord.id == 1).with_for_update())
         state = deepcopy(row.state)
-        codes = state.setdefault("stock_codes", {})
-        symbols = row.settings["symbols"] + [p["symbol"] for p in state["positions"].values()]
-        for symbol in symbols:
-            if symbol not in codes:
-                codes[symbol] = f"{max((int(value) for value in codes.values()), default=0) + 1:03d}"
+        if state.get("crowned_pool_version", 0) < 2:
+            # The first 20 public numbers stay fixed. Positions and orders
+            # remain keyed by the underlying symbols throughout the expansion.
+            prior_codes = state.get("stock_codes", {})
+            prior_symbols = dict.fromkeys([*row.settings["symbols"], *(p["symbol"] for p in state["positions"].values()), *prior_codes])
+            codes = dict(PUBLIC_CODES)
+            for symbol in prior_symbols:
+                if symbol not in codes:
+                    old_code = prior_codes.get(symbol)
+                    codes[symbol] = f"旧{old_code}" if old_code and old_code.isdecimal() else old_code or symbol
+            state.update(stock_codes=codes, crowned_pool_version=2, quote_pages={})
+            row.settings = {**row.settings, "symbols": DEFAULT_SYMBOLS.copy(),
+                            "paused_symbols": [s for s in row.settings.get("paused_symbols", []) if s in PUBLIC_CODES]}
+        bind_founders(session, state)
+        retire_naming_drafts(state)
         if state != row.state:
             row.state = state
         return row
@@ -340,6 +425,8 @@ class StockExchangeMixin:
 
     def set_stock_settings(self, data, actor="系统"):
         settings = StockSettings.model_validate(data).model_dump(mode="json")
+        if settings["symbols"] != DEFAULT_SYMBOLS:
+            raise ValueError(f"本期{len(DEFAULT_SYMBOLS)}支股票的标的与编号已固定，可按支暂停或恢复买入。")
         with self.transaction(), self._session() as session:
             row = self._stock_record(session)
             for group_id in settings["group_ids"]:
@@ -361,9 +448,11 @@ class StockExchangeMixin:
 
     def stock_quote_symbols(self):
         with self._session() as session:
-            row = self._stock_record(session)
-            return sorted(set(row.settings["symbols"]) | {
-                p["symbol"] for p in row.state["positions"].values() if not p.get("sold")
+            state = session.scalar(
+                select(StockExchangeRecord.state).where(StockExchangeRecord.id == 1)
+            ) or {}
+            return sorted(set(DEFAULT_SYMBOLS) | {
+                p["symbol"] for p in state.get("positions", {}).values() if not p.get("sold")
             } | {"sh000300"})
 
     def fund_stock_pool(self, amount, key, now, actor="系统"):
@@ -386,9 +475,12 @@ class StockExchangeMixin:
     def stock_request(self, platform_id, args, now, quotes, group_id=None, direct=False, message_id=None):
         now = now.astimezone(BEIJING)
         with self.transaction(), self._session() as session:
+            self._lock_gameplay_gate(session)
             row = self._stock_record(session)
             settings = StockSettings.model_validate(row.settings)
             state = deepcopy(row.state)
+            if settings.enabled and capture_stock_close(state, settings.symbols, now):
+                row.state = deepcopy(state)
             user = session.scalar(select(UserRecord).where(UserRecord.platform_id == platform_id).with_for_update())
             action = args[0] if args else "看盘"
             order_id = ("buy:" if action == "买入" else "sell:") + platform_id + ":" + str(message_id) if action in {"买入", "卖出"} and message_id else uuid4().hex
@@ -417,7 +509,15 @@ class StockExchangeMixin:
                     rate = f"{(value - cost_basis) / cost_basis * 100:+.2f}%" if value is not None else "待补齐"
                     shares = position_shares(position)
                     cost_text = format(cost_basis, '.0f' if cost_basis == cost_basis.to_integral_value() else '.2f')
-                    lines.append(f"[{index}] {stock_display_name(position['name'])}（{state['stock_codes'][position['symbol']]}）持股 {shares:.4f} · 本金 {cost_text} · 现值 {format(value, '.2f') if value is not None else '待补齐'}（{rate}）")
+                    symbol = position["symbol"]
+                    code = state["stock_codes"][symbol]
+                    name = public_stock_name(state, symbol, position["name"])
+                    label = ""
+                    if symbol not in PUBLIC_CODES:
+                        label = f" · 仅可卖出：/股市 卖出 {code} 全部"
+                    elif current_holder(state, symbol) == str(user.id):
+                        label = " · 👑 最大股东"
+                    lines.append(f"[{index}] {name}（{code}）持股 {shares:.4f} · 本金 {cost_text} · 现值 {format(value, '.2f') if value is not None else '待补齐'}（{rate}）{label}")
                 summary = [
                     f"{user.display_name}，你的摸鱼持仓如下：",
                     f"-总持仓: {total:.2f}{currency}" if complete else "-总持仓: 待补齐",
@@ -438,7 +538,7 @@ class StockExchangeMixin:
                 if action == "行情":
                     if len(args) != 2:
                         return "用法 /股市 行情 001"
-                    selected = [s for s in settings.symbols if args[1] in {s[2:], s, state["stock_codes"][s]}]
+                    selected = [s for s in state["stock_codes"] if args[1] in {s[2:], s, state["stock_codes"][s]}]
                     if not selected:
                         return "该股票尚未加入股票池。"
                 stamp = max(
@@ -449,8 +549,26 @@ class StockExchangeMixin:
                 market_line = benchmark_line(quotes.get("sh000300"))
                 heading = [f"行情更新：{timestamp}", market_line]
                 if action == "行情":
-                    return "\n".join(["📈 摸鱼交易所"] + heading + stock_quote_lines(selected, state["stock_codes"], quotes, settings.volatility_multiplier))
-                messages = stock_quote_pages(selected, state["stock_codes"], quotes, settings.volatility_multiplier, heading, now.strftime("%m-%d %H:%M:%S"))
+                    symbol = selected[0]
+                    code = state["stock_codes"][symbol]
+                    name = public_stock_name(state, symbol, quotes.get(symbol, {}).get("name"))
+                    line = quote_line(code, name, quotes.get(symbol), settings.volatility_multiplier)
+                    detail = ["📈 摸鱼交易所", *heading, line]
+                    if symbol in PUBLIC_CODES:
+                        profile = stock_profile(state, code)
+                        if profile["name"] != OPEN_NAME:
+                            if profile.get("owner_name"):
+                                detail.append(f"冠名者：{profile['owner_name']}")
+                            if profile.get("description"):
+                                detail.append(f"命名说明：{profile['description']}")
+                            detail.append(f"专属收藏品：{profile.get('gift') or '待设置'}")
+                        else:
+                            detail.append("持有「股票冠名卡」后发送 /股票冠名 编号 名称 收藏品，成功即生效。")
+                        detail.append(shareholder_detail(session, state, symbol, now, str(user.id) if user else None))
+                    else:
+                        detail.append("原股票池持仓仅可卖出。")
+                    return "\n".join(part for part in detail if part)
+                messages = stock_quote_pages(selected, state, quotes, settings.volatility_multiplier, heading, now.strftime("%m-%d %H:%M:%S"))
                 cursors = state.setdefault("quote_pages", {})
                 cursor_key = f"{group_id if not direct else 'direct'}:{platform_id}"
                 previous = min(max(cursors.get(cursor_key, 1), 1), len(messages))
@@ -461,6 +579,10 @@ class StockExchangeMixin:
                     return f"已是{'第一页' if page < 1 else '最后一页'}，共 {len(messages)} 页。发送 /股市 1 查看第一页。"
                 cursors[cursor_key] = page
                 row.state = state
+                if user is not None and not direct:
+                    from .newcomer import record_task
+                    record_task(session, user.id, "v2:2-2", now,
+                                f"stock-view:{message_id or now.isoformat()}")
                 return messages[page - 1]
             if action not in {"买入", "卖出"}:
                 return "发送 /帮助 股市 查看买卖方法。"
@@ -493,6 +615,7 @@ class StockExchangeMixin:
                     return "结算资金暂不足，持仓保留，请稍后再卖。"
                 remaining = requested
                 basis = 0
+                previous_holder = current_holder(state, symbol) if symbol in PUBLIC_CODES else None
                 for number, p in positions:
                     value = position_value_fraction(p, price, settings.volatility_multiplier)
                     if remaining <= 0 and not sell_all:
@@ -515,9 +638,12 @@ class StockExchangeMixin:
                         record["remaining_shares"] = str(decimal_value(remaining_shares))
                     remaining -= portion
                 state["pool"] -= paid
-                result = f"✅ 卖出成功\n{stock_display_name(quote['name'])}（{state['stock_codes'][symbol]}）· 卖出 {gross} 币\n手续费 {fee} 币，到账 {paid} 币（费率 {fee_percent_text(settings.sell_fee_percent)}%，到账向下取整）。"
+                name = public_stock_name(state, symbol, quote["name"])
+                result = f"✅ 卖出成功\n{name}（{state['stock_codes'][symbol]}）· 卖出 {gross} 币\n手续费 {fee} 币，到账 {paid} 币（费率 {fee_percent_text(settings.sell_fee_percent)}%，到账向下取整）。"
+                if symbol in PUBLIC_CODES:
+                    result += record_trade_holder(session, state, symbol, previous_holder, now, str(user.id))
                 state["orders"][order_id] = {
-                    "user": str(user.id), "action": "卖出", "symbol": symbol, "name": quote["name"],
+                    "user": str(user.id), "action": "卖出", "symbol": symbol, "name": name,
                     "price": quote["price"], "quote_time": quote["time"], "amount": basis,
                     "volatility_multiplier": settings.volatility_multiplier,
                     "sell_fee_percent": settings.sell_fee_percent,
@@ -528,7 +654,7 @@ class StockExchangeMixin:
                 return result
             if action in {"买入", "卖出"}:
                 if action == "买入":
-                    if len(args) != 3 or not args[2].isdigit():
+                    if len(args) != 3 or not args[2].isascii() or not args[2].isdigit():
                         return "用法 /股市 买入 001 20（投入 20 摸鱼币）"
                     symbol = next((s for s in settings.symbols if args[1] in {s, s[2:], state["stock_codes"][s]}), None)
                     amount = int(args[2])
@@ -576,16 +702,19 @@ class StockExchangeMixin:
                     return "该持仓已卖出。"
                 if position["date"] >= now.date().isoformat():
                     return "这部分股票是今天买的，下个交易日才能卖出。"
-            order = {**order, "price": quote["price"], "name": quote["name"], "quote_time": quote["time"],
+            symbol = order["symbol"]
+            name = public_stock_name(state, symbol, quote["name"])
+            order = {**order, "price": quote["price"], "name": name, "quote_time": quote["time"],
                      "volatility_multiplier": settings.volatility_multiplier,
                      "sell_fee_percent": settings.sell_fee_percent}
+            previous_holder = current_holder(state, symbol) if symbol in PUBLIC_CODES else None
             if order["action"] == "买入":
                 number = uuid4().hex[:12]
                 state["positions"][number] = {**order, "date": now.date().isoformat(), "group": str(settings.group_ids[0])}
                 order["holding_id"] = number
                 paid = -order["amount"]
                 state["pool"] += order["amount"]
-                result = f"✅ 买入成功\n{stock_display_name(order['name'])}（{state['stock_codes'][order['symbol']]}）· 花费 {order['amount']} 币\n下个交易日可卖出。\n查看股票：/我的持仓"
+                result = f"✅ 买入成功\n{name}（{state['stock_codes'][symbol]}）· 花费 {order['amount']} 币\n下个交易日可卖出。\n查看股票：/我的持仓"
             else:
                 gross, fee, paid = sale_settlement(position, order["price"], settings.volatility_multiplier, settings.sell_fee_percent)
                 if state["pool"] < paid:
@@ -593,7 +722,9 @@ class StockExchangeMixin:
                 state["pool"] -= paid
                 state["positions"][order["position"]]["sold"] = now.isoformat()
                 order["gross"], order["fee"] = gross, fee
-                result = f"✅ 卖出成功\n{stock_display_name(order['name'])}（{state['stock_codes'][order['symbol']]}）· 卖出 {gross} 币\n手续费 {fee} 币，到账 {paid} 币（费率 {fee_percent_text(settings.sell_fee_percent)}%，到账向下取整）。"
+                result = f"✅ 卖出成功\n{name}（{state['stock_codes'][symbol]}）· 卖出 {gross} 币\n手续费 {fee} 币，到账 {paid} 币（费率 {fee_percent_text(settings.sell_fee_percent)}%，到账向下取整）。"
+            if symbol in PUBLIC_CODES:
+                result += record_trade_holder(session, state, symbol, previous_holder, now, str(user.id))
             self._apply_balance_change(user, paid, "stock_buy" if paid < 0 else "stock_sell", now, memo=f"股市订单 {order_id} {order['symbol']}")
             order["done"], order["paid"] = now.isoformat(), paid
             order["result"] = result
@@ -619,10 +750,12 @@ class StockExchangeMixin:
             for key, p in state['positions'].items():
                 if p.get('sold'):
                     continue
-                q = quotes.get(p['symbol'])
+                symbol = p['symbol']
+                q = quotes.get(symbol)
                 value = position_value(p, q['price'], settings['volatility_multiplier']) if q else None
                 cost_basis = decimal_value(position_cost_basis(p))
-                holdings.append({**p, 'id': key, 'code': state['stock_codes'][p['symbol']],
+                holdings.append({**p, 'id': key, 'code': state['stock_codes'][symbol],
+                    'name': public_stock_name(state, symbol, p.get('name')),
                     'employee': users[p['user']].display_name if p['user'] in users else '已删除员工',
                     'cost_basis': str(cost_basis),
                     'value': str(value) if value is not None else None,
@@ -637,6 +770,20 @@ class StockExchangeMixin:
             clock = now.time().replace(tzinfo=None)
             market_open = now.weekday() < 5 and (time(9,30) <= clock < time(11,30) or time(13) <= clock < time(15))
             groups = [{'id': str(g.id), 'name': g.name} for g in session.scalars(select(GroupChatRecord).where(GroupChatRecord.deleted_at.is_(None)))]
+            stocks = []
+            for symbol in settings["symbols"]:
+                quote = quotes.get(symbol)
+                stocks.append({
+                    **(quote or {}),
+                    "symbol": symbol,
+                    "code": state["stock_codes"][symbol],
+                    "name": public_stock_name(state, symbol),
+                    "underlying_name": quote["name"] if quote else SAMPLE_NAMES[symbol],
+                    "paused": symbol in settings["paused_symbols"],
+                    "raw_change": quote["change"] if quote else None,
+                    "change": str(quote_change(quote, settings["volatility_multiplier"])) if quote else None,
+                    **shareholder_status(session, state, symbol, now),
+                })
             return {
                 'settings': {**settings, 'pool_balance': state['pool']}, 'groups': groups,
                 'benchmark_line': benchmark_line(quotes.get('sh000300')),
@@ -650,11 +797,8 @@ class StockExchangeMixin:
                     'value': str(sum(Decimal(p['value']) for p in holdings)) if complete else None,
                     'pool': state['pool'], 'status': '已暂停' if not settings['enabled'] else '交易中' if market_open else '休市',
                     'quote_time': max((q['time'] for q in quotes.values()),default=None), 'feed_error':feed_error},
-                'stocks': [{'symbol':symbol, 'code':state['stock_codes'][symbol], 'paused':symbol in settings.get('paused_symbols',[]),
-                            **quotes.get(symbol,{}), 'sector': STOCK_SECTORS.get(symbol, '未分类'),
-                            **({'raw_change': quotes[symbol]['change'],
-                                'change': str(quote_change(quotes[symbol], settings['volatility_multiplier']))}
-                               if symbol in quotes else {})} for symbol in settings['symbols']],
+                'stocks': stocks,
+                'benefit_usage': recent_benefit_usage(session, state),
                 'orders': sorted(orders,key=lambda o:o['done'],reverse=True), 'holdings':holdings,
                 'employees':[{'id':uid,'name':u.display_name,'number':u.employee_number,'balance':u.balance,
                     'daily_bought':sum(-o['paid'] for o in today if o['user']==uid and o['action']=='买入')} for uid,u in users.items()],
@@ -670,6 +814,7 @@ class StockExchangeMixin:
         if not isinstance(key, str) or not 1 <= len(key) <= 100:
             raise ValueError('请求编号无效')
         with self.transaction(), self._session() as session:
+            self._lock_gameplay_gate(session)
             row = self._stock_record(session)
             state = deepcopy(row.state)
             if key in state.setdefault('report_send_keys', {}):

@@ -18,6 +18,8 @@ RELATIONSHIP_COMMANDS = {
     '/亲密度', '/我的亲密度', '/绑定关系', '/同意绑定', '/拒绝绑定', '/撤回绑定',
     '/我的关系', '/关系详情', '/关系申请', '/修改关系', '/解除关系', '/确认解除关系',
 }
+RELATIONSHIP_END_FEE = 100
+RELATIONSHIP_CHANGE_FEE = 100
 
 
 class RelationshipSettings(BaseModel):
@@ -35,10 +37,12 @@ class RelationshipSettings(BaseModel):
     daily_decay: int = Field(default=10, ge=0, le=100, strict=True)
     break_decay_step: int = Field(default=5, ge=0, le=100, strict=True)
     auto_end_threshold: int = Field(default=60, ge=0, le=100, strict=True)
-    spring_price: int = Field(default=10, ge=0, le=999999, strict=True)
-    viagra_price: int = Field(default=10, ge=0, le=999999, strict=True)
     daily_restock_quantity: int = Field(default=20, ge=0, le=999999, strict=True)
+    spring_daily_restock_quantity: int = Field(default=20, ge=0, le=999999, strict=True)
+    viagra_daily_restock_quantity: int = Field(default=20, ge=0, le=999999, strict=True)
+    stock_naming_daily_restock_quantity: int = Field(default=20, ge=0, le=999999, strict=True)
     restock_time: str = Field(default='08:00', pattern=r'^([01]\d|2[0-3]):[0-5]\d$')
+    stock_naming_restock_time: str = Field(default='08:00', pattern=r'^([01]\d|2[0-3]):[0-5]\d$')
     threshold: int = Field(default=100, ge=1, le=100, strict=True)
     fee: int = Field(default=500, ge=0, le=999999, strict=True)
     expiry_hours: int = Field(default=24, ge=1, le=720, strict=True)
@@ -87,7 +91,14 @@ class RelationshipsMixin:
             id=1, settings=RelationshipSettings().model_dump()
         ).on_conflict_do_nothing(index_elements=['id']))
         existing = session.get(RelationshipControlRecord, 1)
-        normalized = RelationshipSettings(**(existing.settings or {})).model_dump()
+        saved = dict(existing.settings or {})
+        # Remove retired price settings; the shop owns all product prices.
+        saved.pop('spring_price', None)
+        saved.pop('viagra_price', None)
+        for key in ('spring_daily_restock_quantity', 'viagra_daily_restock_quantity'):
+            saved.setdefault(key, saved.get('daily_restock_quantity', 20))
+        saved.setdefault('stock_naming_restock_time', saved.get('restock_time', '08:00'))
+        normalized = RelationshipSettings(**saved).model_dump()
         if existing.settings != normalized:
             existing.settings = normalized
         query = select(RelationshipControlRecord).where(RelationshipControlRecord.id == 1)
@@ -106,6 +117,10 @@ class RelationshipsMixin:
         with self.transaction(), self._session() as session:
             row = self._relationship_control(session, lock=True)
             before = dict(row.settings)
+            changes = dict(changes)
+            if 'daily_restock_quantity' in changes and changes['daily_restock_quantity'] != before['daily_restock_quantity']:
+                for key in ('spring_daily_restock_quantity', 'viagra_daily_restock_quantity'):
+                    changes.setdefault(key, changes['daily_restock_quantity'])
             row.settings = RelationshipSettings(**{**before, **changes}).model_dump()
             self._relationship_audit(session, actor, 'settings', {'before': before, 'after': row.settings}, beijing_now())
             return dict(row.settings)
@@ -210,12 +225,42 @@ class RelationshipsMixin:
     def _relationship_end(self, session, row, reason, now, group_chat_id=None):
         row.ended_at, row.reason = now, reason
         for uid in (row.user_a, row.user_b):
-            self._relationship_notify(session, uid, f'关系 R{row.id} 已解除，原因：{reason}。亲密度保留，费用不退。')
+            self._relationship_notify(session, uid, f'关系 R{row.id} 已解除，原因：{reason}。剩余亲密度仍按日衰减，费用不退。')
         self._relationship_announce_ended(session, row, reason, group_chat_id)
         for app in session.scalars(select(RelationshipApplicationRecord).where(
             RelationshipApplicationRecord.relationship_id == row.id,
             RelationshipApplicationRecord.status == 'pending')).all():
             self._relationship_close(session, app, 'relationship_ended', now)
+
+    def _relationship_reset_intimacy(self, session, user, target, inbound_id, now, group_chat_id):
+        pair = pair_key(user.id, target.id)
+        intimacy = session.get(IntimacyRecord, pair, with_for_update=True)
+        active = session.scalar(select(RelationshipRecord).where(
+            pair_filter(RelationshipRecord, user.id, target.id), RelationshipRecord.ended_at.is_(None),
+        ))
+        before = intimacy.value if intimacy else 0
+        if before == 0 and active is None:
+            return None
+        if intimacy is not None:
+            intimacy.value = 0
+        session.add(RelationshipIntimacyEventRecord(
+            pair=pair, source='intimacy_reset', source_key=str(inbound_id), gain=-before, created_at=now,
+        ))
+        if active is not None:
+            self._relationship_end(session, active, '使用了亲密度清零卡', now, group_chat_id)
+        else:
+            for app in session.scalars(select(RelationshipApplicationRecord).where(
+                or_(and_(RelationshipApplicationRecord.sender_id == user.id, RelationshipApplicationRecord.target_id == target.id),
+                    and_(RelationshipApplicationRecord.sender_id == target.id, RelationshipApplicationRecord.target_id == user.id)),
+                RelationshipApplicationRecord.status == 'pending',
+            )):
+                self._relationship_close(session, app, 'intimacy_reset', now)
+        self._relationship_audit(session, user.platform_id, 'intimacy_reset', {
+            'pair': pair, 'before': before, 'after': 0, 'relationship': active.id if active else None,
+        }, now)
+        return f'已使用亲密度清零卡，你与{target.display_name}的亲密度已清零。' + (
+            '双方关系已解除。' if active else ''
+        )
 
     @staticmethod
     def _relationship_target(session, token, reference):
@@ -276,8 +321,6 @@ class RelationshipsMixin:
                     ended = session.scalar(select(RelationshipRecord).where(pair_filter(RelationshipRecord, user.id, target.id), RelationshipRecord.ended_at.is_not(None)).order_by(RelationshipRecord.ended_at.desc()))
                     if ended and now < ended.ended_at + timedelta(hours=settings['rebind_cooldown_hours']):
                         return '你们仍在解除关系后的重新绑定冷却中。'
-                    if user.balance < settings['fee']:
-                        return f"摸鱼币不足，需要 {settings['fee']} 币。"
                     return self._relationship_create_application(session, user, target, args, None, settings, now)
                 if command == '/我的亲密度':
                     own_pairs = or_(IntimacyRecord.user_a == user.id, IntimacyRecord.user_b == user.id)
@@ -323,9 +366,10 @@ class RelationshipsMixin:
                         session.flush()
                     app.status, app.processed_at = 'accepted', now
                     self._relationship_audit(session, platform_id, 'accepted', {'application': app.id, 'relationship': row.id, 'settled_fee': app.fee}, now)
-                    self._relationship_notify(session, sender.id, f'关系 R{row.id} 已确认！{self._relationship_line(session, row, sender.id)}')
-                    self._relationship_announce_accepted(session, row, group_chat_id)
-                    return f'关系确认成功！R{row.id}\n{self._relationship_line(session, row, user.id)}\n申请费用 {app.fee} 摸鱼币已结算。'
+                    action = '关系变更' if app.relationship_id else '关系确认'
+                    self._relationship_notify(session, sender.id, f'{action}成功！R{row.id}\n{self._relationship_line(session, row, sender.id)}')
+                    self._relationship_announce_accepted(session, row, group_chat_id, changed=bool(app.relationship_id))
+                    return f'{action}成功！R{row.id}\n{self._relationship_line(session, row, user.id)}\n申请费用 {app.fee} 摸鱼币已结算。'
                 if command == '/我的关系':
                     page = max(1, int(args[0])) if args else 1
                     rows = session.scalars(select(RelationshipRecord).where(or_(RelationshipRecord.user_a == user.id, RelationshipRecord.user_b == user.id), RelationshipRecord.ended_at.is_(None)).order_by(RelationshipRecord.id.desc()).offset((page-1)*10).limit(10)).all()
@@ -356,15 +400,21 @@ class RelationshipsMixin:
                         confirmation = RelationshipConfirmationRecord(user_id=user.id, relationship_id=row.id, expires_at=now+timedelta(minutes=5))
                         session.add(confirmation)
                     confirmation.relationship_id, confirmation.expires_at = row.id, now + timedelta(minutes=5)
-                    return f'{self._relationship_line(session, row, user.id)}\n解除后费用不退，亲密度保留。5 分钟内发送 /确认解除关系 {personal_number}'
+                    return (f'{self._relationship_line(session, row, user.id)}\n'
+                            f'确认解除需支付 {RELATIONSHIP_END_FEE} 摸鱼币，剩余亲密度仍按日衰减。'
+                            f'5 分钟内发送 /确认解除关系 {personal_number}')
                 if command == '/确认解除关系':
                     confirmation = session.get(RelationshipConfirmationRecord, user.id)
                     if not confirmation or confirmation.relationship_id != row.id or confirmation.expires_at <= now:
                         return '请先发送 /解除关系 关系编号，确认有效期为 5 分钟。'
+                    if user.balance < RELATIONSHIP_END_FEE:
+                        return f'摸鱼币不足，解除关系需要 {RELATIONSHIP_END_FEE} 摸鱼币。'
+                    self._apply_balance_change(user, -RELATIONSHIP_END_FEE, 'relationship_end', now,
+                                               memo=f'主动解除关系 R{row.id}')
                     self._relationship_end(session, row, '用户主动解除', now, group_chat_id)
                     session.delete(confirmation)
-                    self._relationship_audit(session, platform_id, 'ended', {'relationship': row.id}, now)
-                    return f'关系 R{row.id} 已解除，亲密度保留，费用不退。'
+                    self._relationship_audit(session, platform_id, 'ended', {'relationship': row.id, 'fee': RELATIONSHIP_END_FEE}, now)
+                    return f'关系 R{row.id} 已解除，已扣除 {RELATIONSHIP_END_FEE} 摸鱼币。剩余亲密度仍按日衰减。'
         except (ValueError, IndexError) as exc:
             return str(exc) if isinstance(exc, ValueError) and not str(exc).startswith('invalid literal') else '参数格式错误，请检查编号、页码和称谓。'
 
@@ -378,7 +428,9 @@ class RelationshipsMixin:
         count = session.scalar(select(func.count()).select_from(RelationshipApplicationRecord).where(RelationshipApplicationRecord.sender_id == user.id, RelationshipApplicationRecord.status == 'pending'))
         if count >= settings['pending_limit']:
             return '发出的待处理申请数量已达上限。'
-        fee = 0 if relationship_id else settings['fee']
+        fee = RELATIONSHIP_CHANGE_FEE if relationship_id else settings['fee']
+        if user.balance < fee:
+            return f'摸鱼币不足，需要 {fee} 币。'
         app = RelationshipApplicationRecord(sender_id=user.id, target_id=target.id, relationship_id=relationship_id, title_sender=titles[0], title_target=titles[1], fee=fee, threshold=settings['threshold'], status='pending', created_at=now, expires_at=now+timedelta(hours=settings['expiry_hours']))
         session.add(app)
         session.flush()
@@ -408,7 +460,7 @@ class RelationshipsMixin:
         mine, theirs = (row.title_a, row.title_b) if row.user_a == viewer else (row.title_b, row.title_a)
         return f'你是{other.display_name}的{mine}；{other.display_name}是你的{theirs}'
 
-    def _relationship_announce_accepted(self, session, row, group_chat_id=None):
+    def _relationship_announce_accepted(self, session, row, group_chat_id=None, *, changed=False):
         """Announce an accepted relationship in a group, including private approvals."""
         from .schema import GroupChatRecord
 
@@ -425,8 +477,10 @@ class RelationshipsMixin:
         second = session.get(UserRecord, row.user_b)
         if first is None or second is None:
             return
+        title = '关系变更成功' if changed else '关系绑定成功'
+        action = '已更新关系称谓' if changed else '已建立关系'
         text = (
-            f'【关系绑定成功】{first.display_name}与{second.display_name}已建立关系！\n'
+            f'【{title}】{first.display_name}与{second.display_name}{action}！\n'
             f'{first.display_name}是{second.display_name}的{row.title_a}；'
             f'{second.display_name}是{first.display_name}的{row.title_b}。'
         )
@@ -504,16 +558,33 @@ class RelationshipsMixin:
             return {'ok': True}
 
     def run_relationship_daily_jobs(self, now):
-        """Apply one daily decay and replenish the two relationship shop items."""
+        """Apply daily decay and reset three products to their daily stock caps."""
         now = now.astimezone(BEIJING)
         with self.transaction(), self._session() as session:
             control = self._relationship_control(session, lock=True)
             settings = control.settings
             from .schema import EstrusChopRecord
             decay_date = now.date()
-            active_rows = list(session.scalars(select(RelationshipRecord).where(RelationshipRecord.ended_at.is_(None)).with_for_update()))
-            for row in active_rows:
-                pair = pair_key(row.user_a, row.user_b)
+            active_rows = {
+                pair_key(row.user_a, row.user_b): row
+                for row in session.scalars(select(RelationshipRecord).where(
+                    RelationshipRecord.ended_at.is_(None),
+                ).with_for_update())
+            }
+            previously_bound = select(RelationshipRecord.id).where(
+                pair_filter(RelationshipRecord, IntimacyRecord.user_a, IntimacyRecord.user_b),
+            ).exists()
+            intimacies = {
+                row.pair: row
+                for row in session.scalars(select(IntimacyRecord).where(
+                    IntimacyRecord.value > 0, previously_bound,
+                ))
+            }
+            for pair, row in active_rows.items():
+                if pair not in intimacies:
+                    intimacies[pair] = self._relationship_intimacy(session, row.user_a, row.user_b)
+
+            for pair, intimacy in intimacies.items():
                 marker = f'{decay_date.isoformat()}:{pair}'
                 if session.scalar(select(RelationshipIntimacyEventRecord.id).where(
                     RelationshipIntimacyEventRecord.source == 'daily_decay',
@@ -531,8 +602,8 @@ class RelationshipsMixin:
                     had_chop = session.scalar(select(EstrusChopRecord.id).where(
                         EstrusChopRecord.created_at >= day_start,
                         EstrusChopRecord.created_at < day_end,
-                        or_(and_(EstrusChopRecord.chopper_user_id == row.user_a, EstrusChopRecord.target_user_id == row.user_b),
-                            and_(EstrusChopRecord.chopper_user_id == row.user_b, EstrusChopRecord.target_user_id == row.user_a)),
+                        or_(and_(EstrusChopRecord.chopper_user_id == intimacy.user_a, EstrusChopRecord.target_user_id == intimacy.user_b),
+                            and_(EstrusChopRecord.chopper_user_id == intimacy.user_b, EstrusChopRecord.target_user_id == intimacy.user_a)),
                     ).limit(1))
                     if had_chop is not None:
                         break
@@ -546,31 +617,46 @@ class RelationshipsMixin:
                     streak += 1
                     previous -= timedelta(days=1)
                 amount = int(settings.get('daily_decay', 10)) + max(0, streak - 1) * int(settings.get('break_decay_step', 5))
-                intimacy = self._relationship_intimacy(session, row.user_a, row.user_b)
                 actual = min(amount, int(intimacy.value))
                 intimacy.value -= actual
                 session.add(RelationshipIntimacyEventRecord(pair=pair, source='daily_decay', source_key=marker, gain=-actual, created_at=now))
                 self._relationship_audit(session, 'system', 'daily_decay', {'pair': pair, 'amount': actual, 'streak': streak}, now)
-                if intimacy.value < int(settings.get('auto_end_threshold', 60)):
-                    self._relationship_end(session, row, '亲密度衰减低于自动解除阈值', now)
-            # Restock once per Beijing day after configured time; stock is capped.
-            hour, minute = (int(v) for v in str(settings.get('restock_time', '08:00')).split(':', 1))
-            if (now.hour, now.minute) >= (hour, minute):
-                restock_key = decay_date.isoformat()
+                active = active_rows.get(pair)
+                if active is not None and intimacy.value < int(settings.get('auto_end_threshold', 60)):
+                    self._relationship_end(session, active, '亲密度衰减低于自动解除阈值', now)
+            # Each schedule runs once per day. Respect the old shared receipt
+            # so deploying after today's restock cannot refill sold stock.
+            restock_key = decay_date.isoformat()
+            legacy_restock = session.scalar(select(RelationshipIntimacyEventRecord.id).where(
+                RelationshipIntimacyEventRecord.source == 'shop_restock',
+                RelationshipIntimacyEventRecord.source_key == restock_key,
+                RelationshipIntimacyEventRecord.pair == 'shop',
+            ))
+            schedules = (
+                ('relationship_potions', 'restock_time', (
+                    ('relationship_spring', 'spring_daily_restock_quantity'),
+                    ('relationship_viagra', 'viagra_daily_restock_quantity'),
+                )),
+                ('stock_naming', 'stock_naming_restock_time', (
+                    ('stock_naming', 'stock_naming_daily_restock_quantity'),
+                )),
+            )
+            for marker, time_key, products in schedules:
+                hour, minute = (int(v) for v in settings[time_key].split(':', 1))
+                if legacy_restock is not None or (now.hour, now.minute) < (hour, minute):
+                    continue
                 if session.scalar(select(RelationshipIntimacyEventRecord.id).where(
                     RelationshipIntimacyEventRecord.source == 'shop_restock',
                     RelationshipIntimacyEventRecord.source_key == restock_key,
-                    RelationshipIntimacyEventRecord.pair == 'shop',
+                    RelationshipIntimacyEventRecord.pair == marker,
                 )) is None:
                     self._ensure_shop_catalog(session)
-                    quantity = int(settings.get('daily_restock_quantity', 20))
-                    for name, price in (("春药", settings.get('spring_price', 10)), ("伟哥", settings.get('viagra_price', 10))):
-                        item = session.scalar(select(ItemRecord).where(ItemRecord.name == name).with_for_update())
+                    for system_key, quantity_key in products:
+                        item = session.scalar(select(ItemRecord).where(ItemRecord.system_key == system_key).with_for_update())
                         if item is not None:
-                            item.stock = max(int(item.stock), quantity)
+                            item.stock = int(settings.get(quantity_key, 20))
                             item.unlimited_stock = False
-                            item.price = int(price)
-                    session.add(RelationshipIntimacyEventRecord(pair='shop', source='shop_restock', source_key=restock_key, gain=0, created_at=now))
+                    session.add(RelationshipIntimacyEventRecord(pair=marker, source='shop_restock', source_key=restock_key, gain=0, created_at=now))
 
 
     def _chop_bonus_remaining(self, session, user, now):
@@ -635,11 +721,16 @@ class RelationshipsMixin:
 
     def execute_estrus_chop(self, chopper_platform_id, *, prepaid_potion=None, **kwargs):
         from dataclasses import replace
+        from .stock_shareholders import stock_for_chop
         with self.transaction(), self._session() as session:
+            self._lock_gameplay_gate(session)
+            stock = stock_for_chop(session)
             self._relationship_control(session, lock=True)
             if prepaid_potion is None:
-                prepaid_potion = self.consume_chop_attempt_potion(chopper_platform_id, kwargs['now'])
-            result = self._execute_estrus_chop(chopper_platform_id, prepaid_potion=prepaid_potion, **kwargs)
+                prepaid_potion = self.consume_chop_attempt_potion(chopper_platform_id, kwargs["now"])
+            result = self._execute_estrus_chop(
+                chopper_platform_id, prepaid_potion=prepaid_potion, stock=stock, **kwargs
+            )
             if prepaid_potion and result.status != 'ok':
                 result = replace(result, potion_consumed=1)
             return result

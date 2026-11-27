@@ -82,6 +82,60 @@ def award(result, key):
     return next(item for item in result["awards"] if item["key"] == key)
 
 
+def test_weekly_stock_honors_use_net_returns_and_last_close(context):
+    from dzmm_bot.core.schema import StockExchangeRecord
+    from dzmm_bot.core.stock_catalog import DEFAULT_SYMBOLS
+
+    repository, factory = context
+    configure(repository)
+    winner, holder, loser, missing = [
+        str(repository.find_user(name).id)
+        for name in ("male-1", "male-2", "female-1", "unknown-1")
+    ]
+    first, second, third = DEFAULT_SYMBOLS[:3]
+    with factory.begin() as session:
+        session.add(StockExchangeRecord(id=1, settings={}, state={
+            "reports": {
+                "2026-10-02": {"values": {winner: 100, loser: 90}},
+                "2026-10-09": {"values": {winner: 130, holder: 40, missing: None}},
+                "2026-10-12": {"values": {winner: 1}},
+            },
+            "positions": {
+                "1": {"user": winner, "date": "2026-10-02"},
+                "2": {"user": loser, "date": "2026-10-01", "sold": "2026-10-08T10:00:00+08:00"},
+                "3": {"user": holder, "date": "2026-10-06"},
+                "4": {"user": missing, "date": "2026-10-06"},
+            },
+            "orders": {
+                "buy1": {"user": winner, "action": "买入", "paid": -20, "done": "2026-10-06"},
+                "sell1": {"user": winner, "action": "卖出", "paid": 15, "gross": 18, "done": "2026-10-07"},
+                "sell2": {"user": loser, "action": "卖出", "paid": 10, "done": "2026-10-08"},
+                "buy2": {"user": holder, "action": "买入", "paid": -40, "done": "2026-10-06"},
+                "buy3": {"user": missing, "action": "买入", "paid": -100, "done": "2026-10-06"},
+                "sale-next-week": {"user": winner, "action": "卖出", "paid": 300, "done": "2026-10-12"},
+            },
+            "stock_close_holders": {
+                "2026-10-08": {first: winner, second: winner},
+                "2026-10-09": {first: holder, second: holder, third: winner},
+                "2026-10-12": {first: loser, second: loser, third: loser},
+            },
+        }))
+    report = repository.preview_honors(WEEK, SETTLED)
+    entries = {entry["key"]: entry for entry in report["entries"]}
+    assert [c["user_id"] for c in entries["stock_loss"]["candidates"]] == [loser]
+    result = repository.settle_honors(WEEK, "scheduler", SETTLED)
+    for key, title, employee, score in (
+        ("stock_profit", "股神", winner, 25),
+        ("stock_loss", "股市灾星", loser, 80),
+        ("stock_control", "控股之王", holder, 2),
+    ):
+        record = award(result, key)
+        assert (record["name"], record["user_id"], record["score"]) == (title, employee, score)
+        assert record["valid_from"] == SETTLED.isoformat()
+        assert record["expires_at"] == (SETTLED + timedelta(days=7)).isoformat()
+    assert repository.settle_honors(WEEK, "scheduler", SETTLED) == result
+
+
 def prepare_empty_honor_week(context, announce=False):
     repository, factory = context
     configure(repository, now=midnight(WEEK), announce=announce)
@@ -126,7 +180,7 @@ def test_backfill_awards_once_preserves_expiry_cursor_and_original_snapshot(cont
         audit = session.scalar(select(AuditEventRecord).where(AuditEventRecord.event_type == "honor_backfill"))
         assert not audit.payload["before"]["snapshot"]["configuration"]["enabled"]
         assert audit.payload["before"]["config_version"] == 0
-        assert session.scalar(select(func.count()).select_from(HonorAwardRecord)) == 29
+        assert session.scalar(select(func.count()).select_from(HonorAwardRecord)) == 32
         messages = session.scalars(select(OutboundRecord)).all()
         assert len(messages) == 1
         assert "（补发）" in messages[0].text
@@ -269,8 +323,8 @@ def test_configuration_defaults_and_next_week_effect(context):
     assert not initial["current"]["enabled"]
     assert initial["configuration"]["announcement_time"] == "09:00"
     assert initial["first_week"] == "2026-09-28"
-    assert len(initial["definitions"]) == 29
-    assert sum(item["supported"] for item in initial["definitions"]) == 29
+    assert len(initial["definitions"]) == 32
+    assert sum(item["supported"] for item in initial["definitions"]) == 32
     updated = configure(repository)
     assert updated["effective_week"] == "2026-10-05"
     assert not updated["current"]["enabled"]
@@ -736,7 +790,7 @@ def test_settlement_is_idempotent_and_snapshot_is_immutable(context):
     assert entry(saved, "charm_m")["candidates"][0]["name"] == "糯糯"
     with factory() as session:
         assert session.scalar(select(func.count()).select_from(HonorPeriodRecord)) == 1
-        assert session.scalar(select(func.count()).select_from(HonorAwardRecord)) == 29
+        assert session.scalar(select(func.count()).select_from(HonorAwardRecord)) == 32
         assert session.scalar(select(func.count()).select_from(OutboundRecord)) == 1
         assert session.scalar(select(func.count()).select_from(AuditEventRecord).where(
             AuditEventRecord.event_type == "honor_settlement")) == 1
@@ -1127,7 +1181,7 @@ def test_scheduled_announcement_uses_settled_result_once_after_restart(context, 
         assert "周一定时公告" in announcements[1].text
         assert "公司最靓的仔：糯糯" in announcements[1].text
         assert session.scalar(select(func.count()).select_from(HonorAwardRecord).where(
-            HonorAwardRecord.period_id == UUID(period["id"]))) == 29
+            HonorAwardRecord.period_id == UUID(period["id"]))) == 32
 
 
 @pytest.mark.parametrize("configured_time", ["08:45", "00:00"])
@@ -1236,7 +1290,7 @@ def test_concurrent_settlement_announces_and_awards_once(tmp_path):
     assert results[0]["id"] == results[1]["id"]
     with factory() as session:
         assert session.scalar(select(func.count()).select_from(HonorPeriodRecord)) == 1
-        assert session.scalar(select(func.count()).select_from(HonorAwardRecord)) == 29
+        assert session.scalar(select(func.count()).select_from(HonorAwardRecord)) == 32
         assert session.scalar(select(func.count()).select_from(OutboundRecord)) == 1
     repository.run_honor_jobs(SETTLED)
     with ThreadPoolExecutor(max_workers=2) as executor:

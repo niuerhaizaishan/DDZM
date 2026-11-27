@@ -1,4 +1,4 @@
-from .relationships import RELATIONSHIP_COMMANDS
+from .relationships import RELATIONSHIP_COMMANDS, RELATIONSHIP_CHANGE_FEE, RELATIONSHIP_END_FEE
 from collections import Counter
 from dataclasses import replace
 import httpx
@@ -18,6 +18,7 @@ from .group_games import GROUP_GAME_COMMANDS, GROUP_GAME_LABELS
 from .birthday import parse_visibility
 from .honors import honor_award_lines
 from .liar_dice import parse_call
+from .star_disk_game import star_disk_action
 
 from .company_lottery import (
     ALL_TIERS,
@@ -42,6 +43,8 @@ from .reply_templates import render_template, template_definition
 from .shop_cards import CATEGORY_DISPLAY_ORDER, CATEGORY_OTHER
 from .equipment import EQUIPMENT_COMMANDS
 from .equipment_commands import handle_equipment_command
+from .newcomer_integration import command_fact
+from .newcomer_player import COMMANDS as NEWCOMER_COMMANDS, handle as handle_newcomer
 from .workstation_labels import RETIRED_COMMANDS
 from .schema import PRIMARY_GROUP_CHAT_ID
 from .repository import (
@@ -61,6 +64,7 @@ from .repository import (
 )
 from .service import CommandReply
 from .stocks import TencentStockFeed, fee_percent_text
+from .stock_naming import CARD_KEY
 
 
 _BEIJING = ZoneInfo("Asia/Shanghai")
@@ -77,13 +81,14 @@ _COMMANDS = {
     "/设置性别", "/修改性别",
 }
 _COMMANDS.add("/随机事件时间表")
+_COMMANDS.update({"/色色星盘", "/转", "/选", "/发起惩罚", "/确认惩罚"})
 _COMMANDS.add("/象棋")
 _COMMANDS.add("/斗地主")
 _COMMANDS.add("/你画我猜")
 _COMMANDS.update({"/club", "/摸鱼Club", "/麻将"})
 _COMMANDS.update(EQUIPMENT_COMMANDS)
 _COMMANDS.update(RELATIONSHIP_COMMANDS)
-_COMMANDS.update({"/股市", "/我的持仓"})
+_COMMANDS.update({"/股市", "/我的持仓", "/我的持股", "/股票冠名", "/定义股东收藏品"})
 _COMMANDS.add("/q")
 _COMMANDS.update({"/黑历史", "/删除黑历史", "/下一页"})
 _COMMANDS.update({"/ban", "/是"})
@@ -119,6 +124,7 @@ def is_reserved_command_name(command: str) -> bool:
     command = canonicalize_command_name(command)
     return (
         command in _COMMANDS
+        or command in NEWCOMER_COMMANDS
         or command in _RETIRED_SEASON_TITLE_COMMANDS
         or command in _COMMAND_ALIASES
         or command in _DARK_MARKET_QUERY_ALIASES
@@ -172,6 +178,15 @@ class GroupCommandHandler:
             return None
         message = replace(message, content=content)
         command = content.split(maxsplit=1)[0]
+        if command in NEWCOMER_COMMANDS:
+            self._repository.ensure_command_definitions()
+            if not self._repository.is_command_enabled("/新手"):
+                return None
+            group = (self._repository.resolve_enabled_group_chat(message.chatroom_id)
+                     if message.source_type == "group" and message.chatroom_id else None)
+            if message.source_type == "group" and group is None:
+                return "请在已启用的摸鱼公司群或奈宝总监事私聊中使用 /新手。"
+            return handle_newcomer(self._repository, message, group.id if group else None)
         if command in RETIRED_COMMANDS or command in _RETIRED_SEASON_TITLE_COMMANDS:
             return None
         if command == '/升级':
@@ -209,6 +224,8 @@ class GroupCommandHandler:
             command = "/我的凿"
         if command == "/摸鱼Club":
             command = "/club"
+        if command == "/我的持股":
+            command = "/我的持仓"
         if command not in _COMMANDS:
             dice_reply = self._liar_dice_call_step(message, content)
             if dice_reply is not None:
@@ -236,6 +253,21 @@ class GroupCommandHandler:
             else None
         )
         group_chat_id = None if group is None else group.id
+        if command == "/股票冠名":
+            if group_chat_id is None:
+                return "请在开放股市的群内发送 /股票冠名 编号 名称 收藏品。"
+            if message.content_type != "text":
+                return None
+            return self._repository.stock_naming_command(
+                message.sender_platform_id, content[len(command):].strip(), group_chat_id,
+                received_at, message.platform_message_id,
+            )
+        if command == "/定义股东收藏品":
+            if group_chat_id is None:
+                return "请在开放股市的群内发送 /定义股东收藏品 收藏品名称。"
+            return self._repository.define_shareholder_collectible(
+                message.sender_platform_id, content[len(command):].strip(), group_chat_id, received_at,
+            )
         if command in RELATIONSHIP_COMMANDS:
             if message.source_type == "group" and group_chat_id is None:
                 return None
@@ -600,6 +632,7 @@ class GroupCommandHandler:
                 "/蹦蹦数字炸弹",
                 "/德州扑克",
                 "/国王游戏",
+                "/色色星盘",
                 "/大话骰子",
             }
             and self._repository.performance_blocks_new_game(group_chat_id)
@@ -644,7 +677,7 @@ class GroupCommandHandler:
                 message.sender_platform_id, received_at, group_chat_id
             )
         if command == "/入职":
-            return self._join(message.sender_platform_id, content, received_at)
+            return self._join(message.sender_platform_id, content, received_at, group_chat_id)
         if command == "/蹦蹦数字炸弹":
             return self._number_bomb_start(
                 message.sender_platform_id, content, received_at, group_chat_id
@@ -655,6 +688,10 @@ class GroupCommandHandler:
             )
         if command == "/国王游戏":
             return self._king_game_start(message, received_at, group_chat_id)
+        if command in {"/色色星盘", "/转"}:
+            return self._star_disk(message, received_at, group_chat_id, "start" if command == "/色色星盘" else "spin")
+        if command in {"/选", "/发起惩罚", "/确认惩罚"}:
+            return self._star_disk_round_command(message, command, received_at, group_chat_id)
         if command == "/国王游戏数据":
             return self._king_game_statistics(message, group_chat_id)
         if command == "/大话骰子":
@@ -790,6 +827,8 @@ class GroupCommandHandler:
                 )
             if summary.game_type == "king_game":
                 return self._king_game_begin(message, received_at, group_chat_id)
+            if summary.game_type == "star_disk":
+                return self._star_disk(message, received_at, group_chat_id, "begin")
             if summary.game_type == "liar_dice":
                 return self._liar_dice_begin(message, received_at, group_chat_id)
             if summary.game_type == "truth_trade":
@@ -910,6 +949,8 @@ class GroupCommandHandler:
                 )
             if summary.game_type == "king_game":
                 return self._king_game_end(message, received_at, group_chat_id)
+            if summary.game_type == "star_disk":
+                return self._star_disk(message, received_at, group_chat_id, "end")
             if summary.game_type == "liar_dice":
                 return self._liar_dice_end(message, received_at, group_chat_id)
             if summary.game_type == "truth_trade":
@@ -973,7 +1014,9 @@ class GroupCommandHandler:
                 message, command, received_at, group_chat_id
             )
         if command == "/部门":
-            return self._departments(received_at)
+            reply = self._departments(received_at)
+            command_fact(self._repository, message.sender_platform_id, received_at, command, message.platform_message_id)
+            return reply
         if command == "/部门人数":
             return self._department_headcounts(
                 message.sender_platform_id, command, received_at
@@ -993,9 +1036,17 @@ class GroupCommandHandler:
                 message.sender_platform_id, command, content, received_at
             )
         if command == "/职位":
-            return self._positions(received_at)
+            reply = self._positions(received_at)
+            command_fact(self._repository, message.sender_platform_id, received_at, command,
+                         message.platform_message_id,
+                         current_task="v2:3-5" if message.source_type == "group" and content == "/职位" else None)
+            return reply
         if command == "/晋升":
-            return self._request_promotion(message.sender_platform_id, received_at)
+            reply = self._request_promotion(message.sender_platform_id, received_at)
+            if message.source_type == "group" and content == "/晋升":
+                command_fact(self._repository, message.sender_platform_id, received_at,
+                             "v2:3-1", message.platform_message_id)
+            return reply
         if command == "/晋升申请列表":
             return self._promotion_list(message.sender_platform_id, received_at)
         if command in {"/同意", "/拒绝", "/全部同意", "/全部拒绝"}:
@@ -1036,6 +1087,8 @@ class GroupCommandHandler:
                 )
             if summary.game_type == "king_game":
                 return self._king_game_join(message, received_at, group_chat_id)
+            if summary.game_type == "star_disk":
+                return self._star_disk(message, received_at, group_chat_id, "join")
             if summary.game_type == "liar_dice":
                 return self._liar_dice_join(message, received_at, group_chat_id)
             if summary.game_type == "truth_trade":
@@ -1086,6 +1139,8 @@ class GroupCommandHandler:
                 )
             if summary.game_type == "king_game":
                 return self._king_game_leave(message, received_at, group_chat_id)
+            if summary.game_type == "star_disk":
+                return self._star_disk(message, received_at, group_chat_id, "leave")
             if summary.game_type == "liar_dice":
                 return self._liar_dice_leave(message, received_at, group_chat_id)
             if summary.game_type == "truth_trade":
@@ -1121,6 +1176,8 @@ class GroupCommandHandler:
                 return self._king_game_continue(
                     message, received_at, group_chat_id
                 )
+            if summary.game_type == "star_disk":
+                return self._star_disk(message, received_at, group_chat_id, "continue")
             if summary.game_type == "liar_dice":
                 return self._liar_dice_continue(message, received_at, group_chat_id)
             if summary.game_type == "truth_trade":
@@ -1143,7 +1200,7 @@ class GroupCommandHandler:
             return self._memory_assessment_surrender(
                 message.sender_platform_id, received_at, group_chat_id
             )
-        return self._help(content, received_at)
+        return self._help(content, received_at, message=message)
 
     def _dark_market_start(self, message: InboundMessage, received_at):
         if message.source_type != "direct":
@@ -1179,6 +1236,9 @@ class GroupCommandHandler:
             received_at,
         )
         if result.status == "listed" and result.listing is not None:
+            command_fact(self._repository, message.sender_platform_id, received_at, "3-3",
+                         f"listing:{result.listing.public_number}", current_task="v2:4-3",
+                         notice_group_id=result.listing.announcement_group_id)
             return self._reply(
                 "/确认",
                 "listed",
@@ -1286,6 +1346,9 @@ class GroupCommandHandler:
             return self._reply("/查看暗网", result.status, received_at)
         is_full_list = len(parts) == 1
         if message.source_type == "group" and is_full_list:
+            if result.status in {"shown", "empty"} and group_chat_id is not None:
+                command_fact(self._repository, message.sender_platform_id, received_at, "3-2",
+                             message.platform_message_id, current_task="v2:2-4")
             if (
                 result.status == "shown"
                 and message.chatroom_id is not None
@@ -1504,6 +1567,10 @@ class GroupCommandHandler:
             return self._reply("/当前游戏", "none", received_at)
         if summary.game_type == "conflict":
             return self._reply("/当前游戏", "conflict", received_at)
+        if summary.game_type == "star_disk":
+            if group_chat_id is None:
+                return "请在星盘所在群发送 /当前游戏。"
+            return star_disk_action(self._repository, "status", platform_id, received_at, group_chat_id)
         game_name = {
             "king_game": "国王游戏",
             "liar_dice": "大话骰子",
@@ -1797,6 +1864,33 @@ class GroupCommandHandler:
             "not_active": "你已出局，不能结束本局。",
             "cannot_end": "尚未进入自由惩罚阶段，不能结束本局。",
         }.get(result.status, "当前不能结束我有你没有。")
+
+    def _star_disk(self, message, received_at, group_chat_id, action):
+        if group_chat_id is None or message.source_type != "group":
+            return "请在星盘所在群发送指令。"
+        if len(message.content.strip().split()) != 1 or message.content_type != "text":
+            return "请将指令单独发为一条文字消息。"
+        return star_disk_action(self._repository, action, message.sender_platform_id, received_at, group_chat_id)
+
+    def _star_disk_round_command(self, message, command, received_at, group_chat_id):
+        if group_chat_id is None or message.source_type != "group":
+            return "请在星盘所在群发送指令。"
+        summary = self._repository.active_gameplay_summary(
+            message.sender_platform_id, received_at, group_chat_id
+        )
+        if summary.game_type != "star_disk":
+            return None
+        action, counts, example = {
+            "/选": ("pick", (1, 2), "/选 2 或 /选 2 4"),
+            "/发起惩罚": ("propose_penalty", (1,), "/发起惩罚 2"),
+            "/确认惩罚": ("confirm_penalty", (0,), "/确认惩罚"),
+        }[command]
+        args = message.content.strip().split()[1:]
+        if (message.content_type != "text" or "\n" in message.content or "\r" in message.content
+                or len(args) not in counts or any(not re.fullmatch(r"[1-8]", arg) for arg in args)):
+            return f"请发送 {example}。"
+        return star_disk_action(self._repository, action, message.sender_platform_id,
+                                received_at, group_chat_id, tuple(map(int, args)))
 
     def _king_game_start(self, message, received_at, group_chat_id):
         if message.source_type != "group" or group_chat_id is None:
@@ -2385,16 +2479,6 @@ class GroupCommandHandler:
     def _estrus_chop(self, message, content, received_at, group_chat_id):
         if message.source_type != "group" or group_chat_id is None:
             return "请在已启用的群聊中使用 /凿。"
-        with self._repository.transaction():
-            prepaid = self._repository.consume_chop_attempt_potion(message.sender_platform_id, received_at)
-            reply = self._estrus_chop_attempt(message, content, received_at, group_chat_id, prepaid)
-            if prepaid and "已消耗额外凿次数" not in reply:
-                reply += "\n已消耗额外凿次数 1 次（本次未成功也不退回）。"
-            return reply
-
-    def _estrus_chop_attempt(self, message, content, received_at, group_chat_id, prepaid):
-        if message.source_type != "group" or group_chat_id is None:
-            return "请在已启用的群聊中使用 /凿。"
         payload = content[len("/凿"):].strip()
         reference = message.reference
         times = 1
@@ -2410,16 +2494,19 @@ class GroupCommandHandler:
         else:
             parts = payload.split()
             if not parts:
-                return (
+                return self._invalid_estrus_attempt(
+                    message.sender_platform_id, received_at,
                     "用法：引用对方消息发送 /凿 [附言] 或 /凿 [次数]，"
-                    "或发送 /凿 名字 [附言] [次数]。"
+                    "或发送 /凿 名字 [附言] [次数]。",
                 )
             if parts[-1].isdigit() and len(parts) >= 2:
                 times = int(parts[-1])
                 parts = parts[:-1]
             target_name = parts[0]
             if target_name.startswith("/"):
-                return "那是指令，不是人名。"
+                return self._invalid_estrus_attempt(
+                    message.sender_platform_id, received_at, "那是指令，不是人名。"
+                )
             note = " ".join(parts[1:]).strip() or None
             target_platform_id = None
         if times < 1:
@@ -2432,10 +2519,24 @@ class GroupCommandHandler:
             target_name=target_name,
             note=note,
             times=times,
-            prepaid_potion=prepaid,
             now=received_at,
             group_chat_id=group_chat_id,
         )
+        if result.status == "ok":
+            command_fact(self._repository, message.sender_platform_id, received_at, "2-2",
+                         message.platform_message_id,
+                         current_task="v2:2-5")
+        reply = self._format_estrus_chop(result, target_name)
+        if result.status != "ok" and result.potion_consumed:
+            reply += "\n已消耗额外凿次数 1 次（本次未成功也不退回）。"
+        return reply
+
+    def _invalid_estrus_attempt(self, platform_id, received_at, reply):
+        if self._repository.consume_chop_attempt_potion(platform_id, received_at):
+            reply += "\n已消耗额外凿次数 1 次（本次未成功也不退回）。"
+        return reply
+
+    def _format_estrus_chop(self, result, target_name):
         if result.status == "disabled":
             return "凿与发情值玩法未开启。"
         if result.status == "not_joined":
@@ -2492,6 +2593,8 @@ class GroupCommandHandler:
             lines[0] += f"（{result.note}）"
         if result.g_spot_hits > 0:
             lines.append(f"🎯 凿中G点 {result.g_spot_hits} 次！")
+        if result.shareholder_critical_stock:
+            lines.append(f"👑「{result.shareholder_critical_stock}」股东权益生效，今日对{result.target_name}的必暴击已使用。")
         lines.append(
             f"{result.chopper_name} 共被扣除 {result.coins_deducted} 摸鱼币。"
         )
@@ -2562,6 +2665,7 @@ class GroupCommandHandler:
         )
         if info is None:
             return "请先用 /入职 名字 加入摸鱼公司。"
+        command_fact(self._repository, message.sender_platform_id, received_at, "2-1", message.platform_message_id)
         return (
             "【我的凿】\n"
             f"名字：{info['display_name']}\n"
@@ -2677,7 +2781,7 @@ class GroupCommandHandler:
             line("回答最多", statistics.answer_leaders),
         ))
 
-    def _join(self, platform_id: str, content: str, received_at) -> str:
+    def _join(self, platform_id: str, content: str, received_at, group_chat_id=None) -> str:
         parts = content.split(maxsplit=1)
         if len(parts) != 2 or not parts[1].strip():
             return self._reply("/入职", "missing_name", received_at)
@@ -2700,6 +2804,9 @@ class GroupCommandHandler:
                 received_at,
                 {"{昵称}": employee.display_name, "{余额}": employee.balance},
             )
+        from .newcomer import enroll
+        with self._repository._session() as session:
+            enroll(session, employee.id, received_at, group_id=group_chat_id or PRIMARY_GROUP_CHAT_ID)
         return self._reply(
             "/入职",
             "joined",
@@ -2733,6 +2840,7 @@ class GroupCommandHandler:
             return self._reply(
                 "/打卡", "already_checked_in", received_at, {"{昵称}": employee.display_name}
             )
+        command_fact(self._repository, platform_id, received_at, "1-2", current_task="v2:1-2")
         weekly_reward = self._repository.weekly_attendance_reward_for_user(
             employee.id, received_at
         )
@@ -2832,6 +2940,7 @@ class GroupCommandHandler:
         if profile is None:
             return self._reply("/我", "not_joined", received_at)
         employee = profile.user
+        command_fact(self._repository, platform_id, received_at, "1-3", current_task="v2:1-3")
         title = self._repository.get_equipped_honor(platform_id, received_at)
         display_name = employee.display_name + (f"【荣誉称号：{title}】" if title else "")
         activity = self._repository.personal_activity(platform_id, received_at)
@@ -2933,7 +3042,11 @@ class GroupCommandHandler:
             history = self._repository.honor_history(now, user_id=user.id)
             lines = ["【荣誉历史】（最近 20 项）"]
             for item in history["items"]:
-                if item["expires_at"] is None:
+                if item["source"] == "newcomer":
+                    expiry = item["expires_at"][:16].replace("T", " ")
+                    status = "已撤回" if item["revoked_at"] else f"{'有效至' if item['active'] else '到期于'} {expiry}"
+                    lines.append(f"{item['valid_from'][:10]}｜{item['name']}｜{status}")
+                elif item["expires_at"] is None:
                     status = "已撤回" if item["revoked_at"] else "永久"
                     lines.append(f"{item['valid_from'][:10]}｜{item['name']}｜{status}")
                 else:
@@ -3148,10 +3261,13 @@ class GroupCommandHandler:
         if profile is None:
             return self._reply("/加入部门", "not_joined", received_at)
         if not profile.department.is_default:
+            command_fact(self._repository, platform_id, received_at, "4-3", current_task="v2:3-3")
             return self._reply("/加入部门", "already_assigned", received_at)
         result = self._repository.request_department_change(
             platform_id, parts[1].strip(), received_at
         )
+        if result.status in {"requested", "joined", "already_pending"}:
+            command_fact(self._repository, platform_id, received_at, "4-3", current_task="v2:3-3")
         if result.status == "not_joined":
             return self._reply("/加入部门", "not_joined", received_at)
         if result.status == "requested":
@@ -3288,6 +3404,8 @@ class GroupCommandHandler:
                         f"{index}. {rank.rank_name}：{'、'.join(member_labels)}"
                     )
             blocks.append("\n".join(lines))
+        if command == "/部门人数":
+            command_fact(self._repository, platform_id, received_at, command)
         return self._reply(
             command, "shown", received_at, {"{部门统计}": "\n\n".join(blocks)}
         )
@@ -3453,18 +3571,20 @@ class GroupCommandHandler:
         if employee is None:
             return self._reply("/我的物品", "not_joined", received_at)
         items = self._repository.list_user_shop_items(employee.id)
+        lines = [
+            f"#{'003' if item.effect_type == 'stock_naming' else item.public_number} {item.name} × {item.quantity}"
+            for item in items
+        ]
+        collectibles = self._repository.list_user_stock_collectibles(employee.id)
+        if collectibles:
+            lines.extend(("【股东收藏品】", *collectibles))
         return self._reply(
             "/我的物品",
             "shown",
             received_at,
             {
                 "{昵称}": employee.display_name,
-                "{物品列表}": "暂时空空如也。"
-                if not items
-                else "\n".join(
-                    f"#{item.public_number} {item.name} × {item.quantity}"
-                    for item in items
-                ),
+                "{物品列表}": "\n".join(lines) if lines else "暂时空空如也。",
             },
         )
 
@@ -3472,6 +3592,7 @@ class GroupCommandHandler:
         if message.source_type != "group":
             return self._reply("/商店", "group_only", received_at)
         items = self._repository.list_shop_items(group_chat_id or PRIMARY_GROUP_CHAT_ID)
+        command_fact(self._repository, message.sender_platform_id, received_at, "1-4", message.platform_message_id)
         if not items:
             return self._reply("/商店", "empty", received_at)
         currency_name = self._repository.get_game_settings().currency_name
@@ -3490,11 +3611,16 @@ class GroupCommandHandler:
         for category in ordered:
             lines = [f"◆ {category}"]
             for item in grouped[category]:
+                number = f"{item.public_number:03}" if item.system_key == CARD_KEY else str(item.public_number)
+                naming_slots = ""
+                if item.system_key == CARD_KEY:
+                    slot_count = self._repository.stock_naming_available_count(group_chat_id or PRIMARY_GROUP_CHAT_ID)
+                    naming_slots = f"\n当前可选冠名编号：{slot_count} 个。"
                 lines.append(
-                    f"#{item.public_number} {item.name}（{item.price} {currency_name}，库存 "
+                    f"#{number} {item.name}（{item.price} {currency_name}，库存 "
                     f"{'不限' if item.unlimited_stock else item.stock}"
                     f"{'，需 LV' + str(item.minimum_rank_order) if item.minimum_rank_order else ''}）"
-                    f"\n说明：{item.description}"
+                    f"\n说明：{item.description}{naming_slots}"
                 )
             sections.append("\n".join(lines))
         return self._reply(
@@ -3524,7 +3650,7 @@ class GroupCommandHandler:
         if result.item is not None:
             values.update(
                 {
-                    "{商品编号}": result.item.public_number,
+                    "{商品编号}": f"{result.item.public_number:03}" if result.item.system_key == CARD_KEY else result.item.public_number,
                     "{商品名称}": result.item.name,
                     "{最低职位}": result.item.minimum_rank_order or 0,
                 }
@@ -3541,8 +3667,8 @@ class GroupCommandHandler:
         if message.source_type != "group":
             return self._reply("/使用", "group_only", received_at)
         group_chat_id = group_chat_id or PRIMARY_GROUP_CHAT_ID
-        parts = content.split()
-        if len(parts) != 2 or not parts[1].isascii() or not parts[1].isdigit():
+        parts = content.split(maxsplit=2)
+        if len(parts) < 2 or not parts[1].isascii() or not parts[1].isdigit():
             return self._reply("/使用", "usage", received_at)
         result = self._repository.use_ordinary_shop_item(
             message.platform_message_id,
@@ -3555,7 +3681,10 @@ class GroupCommandHandler:
                 if message.reference is None
                 else message.reference.sender_platform_id
             ),
+            target_name_or_number=parts[2].strip() if len(parts) == 3 else None,
         )
+        if result.public_message is not None:
+            return result.public_message
         if result.status == "event_ad_slot_required":
             draft = self._repository.start_random_event_ad_slot(
                 message.sender_platform_id,
@@ -3865,10 +3994,13 @@ class GroupCommandHandler:
     def _texas_holdem_leave(
         self, platform_id: str, received_at, group_chat_id=None
     ) -> str:
+        with self._repository._session() as session:
+            inbound_id = session.info.get("inbound_message_id")
         result = self._repository.leave_texas_holdem(
             platform_id,
             received_at,
             **({} if group_chat_id is None else {"group_chat_id": group_chat_id}),
+            inbound_message_id=inbound_id,
         )
         scenario = {
             "signup_left": "texas_signup_left",
@@ -3877,7 +4009,7 @@ class GroupCommandHandler:
         }.get(result.status, "texas_cannot_leave")
         acknowledgement = self._reply("/退出", scenario, received_at)
         if result.public_message:
-            return acknowledgement + "\n\n" + result.public_message
+            return acknowledgement + "\n" + result.public_message
         return acknowledgement
 
     def _texas_holdem_action(
@@ -3906,11 +4038,13 @@ class GroupCommandHandler:
                 return self._reply(command, "usage", received_at)
         elif len(parts) != 1:
             return self._reply(command, "cannot_act", received_at, {"{原因}": "指令不带参数"})
+        with self._repository._session() as session:
+            inbound_id = session.info.get("inbound_message_id")
         result = self._repository.act_texas_holdem(
             platform_id,
             action,
             amount,
-            None,
+            inbound_id,
             received_at,
             **({} if group_chat_id is None else {"group_chat_id": group_chat_id}),
         )
@@ -3934,7 +4068,7 @@ class GroupCommandHandler:
                 },
             )
             if result.public_message:
-                return acknowledgement + "\n\n" + result.public_message
+                return acknowledgement + "\n" + result.public_message
             return acknowledgement
         reasons = {
             "not_your_turn": "还没轮到你",
@@ -4804,6 +4938,7 @@ class GroupCommandHandler:
             return self._reply(
                 "/事件投票", result.status, received_at, {"{序号}": position}
             )
+        command_fact(self._repository, message.sender_platform_id, received_at, "2-2", message.platform_message_id)
         view = result.view
         candidate = (
             None
@@ -4953,6 +5088,9 @@ class GroupCommandHandler:
             **({} if group_chat_id is None else {"group_chat_id": group_chat_id}),
         )
         currency = self._repository.get_game_settings().currency_name
+        if result.status == "tipped":
+            command_fact(self._repository, message.sender_platform_id, received_at,
+                         "v2:4-4", message.platform_message_id)
         if result.status in {"tipped", "duplicate"}:
             return self._reply(
                 "/打赏",
@@ -5538,7 +5676,7 @@ class GroupCommandHandler:
             memory_round_id=result.round_id,
         )
 
-    def _help(self, content: str, received_at) -> str:
+    def _help(self, content: str, received_at, *, message=None) -> str:
         definitions = self._repository.list_enabled_command_definitions()
         commands = {item.command for item in definitions}
         custom_commands = [item for item in definitions if item.is_custom]
@@ -5551,7 +5689,7 @@ class GroupCommandHandler:
                 "职位", "自定义", "摸鱼躲藏", "摸鱼躲猫猫", "躲猫猫",
                 "记忆考核", "谁是卧底", "卧底", "甩锅游戏", "蹦蹦数字炸弹",
                 "德州扑克", "我有你没有", "真心换真心", "暗网交易所",
-                "公演预约", "公演", "演出",
+                "公演预约", "公演", "演出", "股市", "亲密度", "亲密关系", "新手", "新手任务",
             },
         )
         topic = {
@@ -5561,11 +5699,69 @@ class GroupCommandHandler:
             "公演预约": "公演",
             "演出": "公演",
             "工位": "装备商城",
+            "亲密关系": "亲密度",
+            "新手任务": "新手",
         }.get(topic, topic)
 
-        stock_fee = fee_percent_text(self._repository.get_stock_settings().get("sell_fee_percent", 3)) if topic == "股市" else "3"
+        stock_settings = self._repository.get_stock_settings() if topic == "股市" else {}
+        stock_fee = fee_percent_text(stock_settings.get("sell_fee_percent", 3))
+        intimacy = self._repository.get_relationship_settings() if topic == "亲密度" else {}
+        reset_number, reset_price = "商品编号", 100
+        if topic == "亲密度":
+            from sqlalchemy import select
+            from .schema import ItemRecord
+            from .shop_cards import INTIMACY_RESET_KEY
+            with self._repository._session() as session:
+                card = session.scalar(select(ItemRecord).where(ItemRecord.system_key == INTIMACY_RESET_KEY))
+                if card is not None:
+                    reset_number, reset_price = card.public_number or "商品编号", card.price
+        from .newcomer_config import defaults as newcomer_defaults, settings as newcomer_settings, task_groups
+        newcomer_rules = newcomer_defaults()
+        if topic == "新手":
+            with self._repository._session() as session:
+                newcomer_rules = newcomer_settings(session)
+        newcomer_stages = task_groups(newcomer_rules)
+        newcomer_count = len(newcomer_rules["task_labels"])
+        newcomer_total = (newcomer_count * newcomer_rules["task_reward"]
+                          + len(newcomer_stages) * newcomer_rules["stage_reward"]
+                          + newcomer_rules["graduation_reward"])
 
         guides = {
+            "亲密度": (
+                "💗 亲密度与关系",
+                (
+                    ("/我的亲密度", "/我的亲密度：查看亲密度前5名"),
+                    ("/亲密度", "/亲密度 名字：查询双方亲密度"),
+                    ("/绑定关系", "/绑定关系 名字 我的称谓 对方称谓：申请绑定"),
+                    ("/同意绑定", "/同意绑定 申请编号：同意"),
+                    ("/拒绝绑定", "/拒绝绑定 申请编号：拒绝"),
+                    ("/我的关系", "/我的关系：查看关系及个人序号"),
+                    ("/修改关系", "/修改关系 序号 我的新称谓 对方新称谓：申请修改称谓"),
+                    ("/解除关系", "/解除关系 序号：按提示确认解绑"),
+                    ("/亲密度", "互动、小游戏和随机事件可增加亲密度。"),
+                    ("/绑定关系", f"达到 {intimacy.get('threshold', 100)} 可申请绑定，冻结 {intimacy.get('fee', 500)} 币，对方同意后扣除；拒绝或超时退回。"),
+                    ("/修改关系", f"修改称谓 {RELATIONSHIP_CHANGE_FEE} 币，需对方同意。"),
+                    ("/解除关系", f"主动解绑 {RELATIONSHIP_END_FEE} 币。"),
+                    ("/亲密度", f"绑定后每日亲密度 -{intimacy.get('daily_decay', 10)}，断凿额外扣除，解除后仍继续衰减；低于 {intimacy.get('auto_end_threshold', 60)} 自动解绑。"),
+                    ("/购买", f"亲密度清零卡：/购买 {reset_number}（{reset_price} 币）。"),
+                    ("/使用", f"/使用 {reset_number} 名字：双方亲密度归零，已有关系同时解除；单独 /使用 {reset_number} 查看引导。"),
+                ),
+            ),
+            "新手": (
+                "【新手任务】",
+                (
+                    ("/新手", f"首次在群里 /入职 名字 后自动参加，限时 {newcomer_rules['hours']} 小时，共 {newcomer_count} 项任务、{len(newcomer_stages)} 个阶段。是否开放以后台设置为准。"),
+                    ("/新手", "阶段顺序：" + " → ".join(name for name, _ in newcomer_stages)),
+                    ("/新手", "/新手：查看当前阶段、进度、截止时间和下一步；/新手 全部：查看全部任务"),
+                    ("/新手", "/新手替换 阶段-序号：查看对应完成条件，例如 /新手替换 2-2；按任务要求完成，活动未开放时等开放后再做。"),
+                    ("/新手", "请记得私聊「奈宝总监事」发一条消息；看到新手提醒后，在群里回复 /已知悉 完成确认任务。"),
+                    ("/新手", "新版2-2「认识股市」：在开放股市的群里发送 /股市，成功查看股票列表，不要求买入。" if newcomer_rules['task_plan'] == 2 else "任务以本轮清单为准，发送 /新手 全部 查看。"),
+                    ("/新手", f"每项奖励 {newcomer_rules['task_reward']} 摸鱼币，每阶段全完成再得 {newcomer_rules['stage_reward']} 币；提前完成的任务先记进度，奖励等对应阶段解锁后到账。"),
+                    ("/新手", f"按时完成另得 {newcomer_rules['graduation_reward']} 币及「{newcomer_rules['title']}」（有效期一个月），合计 {newcomer_total} 币。超时仍可做任务、领任务和阶段奖励。个人奖励及时限以 /新手 中的本轮规则为准。"),
+                    ("/新手", "完成提醒发到群里并附下一步；私聊完成发回入职群，暗网和游戏优先发到对应群，游戏任务在正常结算后提醒。"),
+                    ("/新手", "/新手 提醒关闭 或 /新手 提醒开启：设置日常引导；完成回执中的下一步指引始终显示。"),
+                ),
+            ),
             "装备商城": (
                 "【工位与设备】",
                 (
@@ -5733,6 +5929,21 @@ class GroupCommandHandler:
                     ("/结束游戏", "/结束游戏：任一参与者结束本局并公布统计"),
                 ),
             ),
+            "色色星盘": (
+                "【色色星盘】",
+                (
+                    ("/色色星盘", "/色色星盘：创建4–8人报名局，8人自动开始"),
+                    ("/加入", "/加入：报名当前星盘局"),
+                    ("/开始", "/开始：至少4人报名后，由1号玩家开局"),
+                    ("/转", "/转：当前玩家抽取四象、星宿和灯色"),
+                    ("/选", "/选 2 或 /选 2 4：根据四象选一位或两位玩家"),
+                    ("/发起惩罚", "/发起惩罚 2：对2号发起本轮违规投票"),
+                    ("/确认惩罚", "/确认惩罚：投一票，过半后播报结果"),
+                    ("/当前游戏", "/当前游戏：查看编号、名字、当轮结果和投票状态"),
+                    ("/继续", "/继续：投票暂停时恢复原进度，选人完成后进入下一轮"),
+                    ("/结束游戏", "/结束游戏：结束整局并查看统计"),
+                ),
+            ),
             "象棋": (
                 "【象棋】",
                 (("/象棋", "/象棋：分享摸鱼 Club，在大厅创建或加入象棋对局"),),
@@ -5862,17 +6073,16 @@ class GroupCommandHandler:
                 ),
             ),
             "股市": (
-                "【📈 摸鱼交易所】",
+                "📈 摸鱼股市",
                 (
-                    ("/股市", '/股市：查看股票价格；/股市 2：查看第2页；/股市 下一页：继续翻页'),
-                    ("/股市", '/股市 买入 001 20：花 20 币买入 001 号股票'),
-                    ("/股市", '/我的持仓：查看买了什么、赚了多少'),
-                    ("/股市", '/股市 卖出 001 20：卖出价值 20 币的股票'),
-                    ("/股市", '/股市 卖出 001 全部：卖出这只股票所有可卖部分'),
-                    ("/股市", '/股市 行情 001：查看一只股票'),
-                    ("/股市", '盘中交易，任意正整数金额买卖，每日累计买入最多 200 币，在持本金最多 2000 币。'),
-                    ("/股市", f'卖出总额收取 {stock_fee}% 手续费，扣费后到账向下取整。'),
-                    ("/股市", '交易日 9:30—11:30、13:00—15:00 可交易。'),
+                    ("/股市", '/股市 [页码]：查看行情'),
+                    ("/股市", '/我的持仓：查看持股和盈亏'),
+                    ("/股市", '/股市 买入 001 20：买入20币'),
+                    ("/股市", '/股市 卖出 001 全部：清仓该股票'),
+                    ("/股票冠名", '/股票冠名 005 股名 收藏品：消耗1张冠名卡完成冠名'),
+                    ("/定义股东收藏品", '/定义股东收藏品 005 名称：修改自己的股东收藏品'),
+                    ("/股市", '交易时间：交易日9:30—11:30、13:00—15:00。'),
+                    ("/股市", f'买入后下个交易日可卖，卖出收取 {stock_fee}% 手续费。'),
                 ),
             ),
             "凿与发情值": (
@@ -5892,6 +6102,10 @@ class GroupCommandHandler:
         def category_available(category: str) -> bool:
             if category == "自定义":
                 return bool(custom_commands)
+            if category == "新手":
+                return "/新手" in commands
+            if category == "亲密度":
+                return bool(RELATIONSHIP_COMMANDS & commands)
             if category == "游戏":
                 return any(
                     any(command in commands for command, _ in guides[name][1])
@@ -5904,6 +6118,7 @@ class GroupCommandHandler:
                         "德州扑克",
                         "我有你没有",
                         "真心换真心",
+                        "色色星盘",
                         "暗网交易所",
                         "公演",
                     )
@@ -5913,7 +6128,10 @@ class GroupCommandHandler:
         if not topic:
             categories = (
                 ("基础", "/帮助 基础：入职、资产、荣誉与赛季称号"),
+                ("新手", "/帮助 新手：任务流程、奖励与完成提醒"),
+                ("亲密度", "/帮助 亲密度：亲密度增长、关系绑定、变更与解除"),
                 ("商店", "/帮助 商店：购买、使用、赠送与授权"),
+                ("股市", "/帮助 股市：行情、交易、股票冠名与股东权益"),
                 ("装备商城", "/帮助 装备商城：工位商店、装卸和收益预览"),
                 (
                     "游戏",
@@ -5931,6 +6149,9 @@ class GroupCommandHandler:
                 for category, line in categories
                 if category_available(category)
             )
+            if message is not None:
+                command_fact(self._repository, message.sender_platform_id, received_at,
+                             "v2:2-3", message.platform_message_id)
         elif topic == "游戏":
             game_topics = [
                 name
@@ -5947,6 +6168,7 @@ class GroupCommandHandler:
                     "摸鱼Club",
                     "我有你没有",
                     "真心换真心",
+                    "色色星盘",
                     "暗网交易所",
                     "公演",
                 )
@@ -5968,8 +6190,12 @@ class GroupCommandHandler:
             ) if custom_commands else "该分类暂未开放。"
         elif topic in guides:
             title, entries = guides[topic]
-            lines = [line for command, line in entries if command in commands]
+            lines = ([line for command, line in entries if command in commands]
+                     if topic not in {"新手", "亲密度"} or category_available(topic) else [])
             guide = "\n".join((title, *lines)) if lines else "该分类暂未开放。"
+            if lines and message is not None and topic in {"暗网交易所", "德州扑克"}:
+                key = "3-1" if topic == "暗网交易所" else "/帮助 德州扑克"
+                command_fact(self._repository, message.sender_platform_id, received_at, key, message.platform_message_id)
         else:
             guide = "未找到该分类。可发送 /帮助 查看分类入口。"
         return self._reply(
@@ -6174,12 +6400,7 @@ class GroupCommandHandler:
             if result.status in {"no_draft", "empty_draft"}:
                 return self._reply("/确认彩票", result.status, received_at)
             purchase = result.purchase
-            return self._reply(
-                "/购买彩票",
-                self._LOTTERY_PURCHASE_SCENARIOS.get(purchase.status, "closed"),
-                received_at,
-                self._company_lottery_purchase_values(purchase),
-            )
+            return self._company_lottery_purchase_reply(message, purchase, received_at)
 
         view = self._repository.current_company_lottery_round()
         settings = (
@@ -6233,6 +6454,12 @@ class GroupCommandHandler:
                 [order.ticket],
                 received_at,
             )
+        return self._company_lottery_purchase_reply(message, purchase, received_at)
+
+    def _company_lottery_purchase_reply(self, message, purchase, received_at):
+        if purchase.status == "bought":
+            command_fact(self._repository, message.sender_platform_id, received_at,
+                         "v2:3-4", message.platform_message_id)
         return self._reply(
             "/购买彩票",
             self._LOTTERY_PURCHASE_SCENARIOS.get(purchase.status, "closed"),

@@ -43,5 +43,22 @@ STOCK_CATALOG = [
     {'symbol': 'sh601669', 'name': '中国电建', 'sector': '公用事业与通信建筑'},
 ]
 
-DEFAULT_SYMBOLS = [entry["symbol"] for entry in STOCK_CATALOG]
-STOCK_SECTORS = {entry["symbol"]: entry["sector"] for entry in STOCK_CATALOG}
+# Frozen on 2026-11-21 using scripts/rank_stock_pool.py 2026-11-20.
+# Sample stdev (%) of 60 daily close-to-close returns. The public number is
+# the index + 1 and must not be regenerated from subsequent price changes.
+FROZEN_VOLATILITY = (
+    ("sz300006", 8.338221), ("sh605577", 7.535441), ("sz301373", 6.719775),
+    ("sz301666", 6.142645), ("sz300300", 5.776300), ("sz301511", 5.671158),
+    ("sh600641", 5.567440), ("sh600825", 5.529817), ("sh603200", 5.429251),
+    ("sz301413", 5.293775), ("sh603269", 5.099471), ("sz300835", 4.880454),
+    ("sh600183", 4.742829), ("sz300868", 4.646663), ("sh603687", 3.889392),
+    ("sz300063", 3.571664), ("sz002945", 3.367503), ("sh603678", 3.328931),
+    ("sh603108", 3.288604), ("sz300043", 3.221923),
+)
+ORIGINAL_CROWNED_SYMBOLS = [symbol for symbol, _ in FROZEN_VOLATILITY]
+DEFAULT_SYMBOLS = ORIGINAL_CROWNED_SYMBOLS + [
+    entry["symbol"] for entry in STOCK_CATALOG
+    if entry["symbol"] not in ORIGINAL_CROWNED_SYMBOLS
+]
+PUBLIC_CODES = {symbol: f"{i:03d}" for i, symbol in enumerate(DEFAULT_SYMBOLS, 1)}
+SAMPLE_NAMES = {entry["symbol"]: entry["name"] for entry in STOCK_CATALOG}

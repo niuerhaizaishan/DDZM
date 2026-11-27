@@ -60,7 +60,7 @@ class SeasonTitlesMixin:
         bind = session.get_bind()
         if (
             bind.dialect.name == "sqlite"
-            and not inspect(bind).has_table("company_seasons")
+            and not inspect(session.connection()).has_table("company_seasons")
         ):
             return None
         return session.execute(

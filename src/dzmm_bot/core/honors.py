@@ -20,11 +20,12 @@ from .schema import (
     HonorWearRecord, InboundRecord, PerformanceParticipantRecord,
     PerformanceReservationRecord, PerformanceTipRecord, PRIMARY_GROUP_CHAT_ID,
     RandomEventParticipantRecord, RandomEventRecord,
-    RandomEventSubmissionRecord, RandomEventTipRecord, RankRecord, UserRecord,
+    RandomEventSubmissionRecord, RandomEventTipRecord, RankRecord, StockExchangeRecord, UserRecord,
     GameParticipationRecord, KingGameRecord, KingGameRoundRecord,
     NumberBombGameRecord, NumberBombRoundRecord, NumberBombRoundPlayerRecord,
     TexasHoldemGameRecord, TexasHoldemPlayerRecord,
 )
+from .stocks import weekly_stock_performance
 
 
 TITLE_SPECS = (
@@ -57,6 +58,9 @@ TITLE_SPECS = (
     ("bot_friend", "总监事之友", "bot_mention", None, 1, 1),
     ("checkin_god", "牛马之神", "streak", None, 1, 30),
     ("checkin_immortal", "牛马之仙", "streak", None, 1, 100),
+    ("stock_profit", "股神", "stock_profit", None, 1, 1),
+    ("stock_loss", "股市灾星", "stock_loss", None, 1, 1),
+    ("stock_control", "控股之王", "stock_control", None, 1, 1),
 )
 CHECKIN_TITLES = {"checkin_king", "checkin_god", "checkin_immortal"}
 TITLE_VALID_DAYS = {"checkin_god": 30, "checkin_immortal": 100}
@@ -64,7 +68,7 @@ SUPPORTED_METRICS = {
     "streak", "weekly_checkin", "chatter", "slacker", "tip_received", "tip_given", "performance",
     "submission", "chopped", "market_spend", "market_sales", "market_income",
     "game_count", "boomerang", "punished", "lucky", "poker_profit", "poker_count",
-    "poker_loss", "bot_mention",
+    "poker_loss", "bot_mention", "stock_profit", "stock_loss", "stock_control",
 }
 METRIC_LABELS = {
     "weekly_checkin": "本统计周截至周日连续打卡天数，最多七天；默认七天全勤，所有达标者均获得",
@@ -87,6 +91,9 @@ METRIC_LABELS = {
     "poker_count": "本周已完成结算的德州扑克整局参与次数",
     "poker_loss": "本周已结算德州扑克累计净亏损（先合计再排名）",
     "bot_mention": "所选群内成功完成且有回复内容的 AI 互动次数，同一请求重试只计一次",
+    "stock_profit": "全市场本周净盈利，按期初及期末收盘持仓估值、买入扣款和卖出到账计算",
+    "stock_loss": "全市场本周净亏损，含持仓涨跌和已支付的交易手续费",
+    "stock_control": "全市场当周最后一次收盘时，作为最大股东的股票数量",
 }
 
 
@@ -527,7 +534,8 @@ class HonorsMixin:
                 wear = session.get(HonorWearRecord, award.user_id)
                 if wear is not None and wear.award_id == award.id:
                     session.delete(wear)
-                self._honor_audit(session, "honor_permanent_revoke", actor, {
+                event = "honor_newcomer_revoke" if award.source == "newcomer" else "honor_permanent_revoke"
+                self._honor_audit(session, event, actor, {
                     "award_id": str(award.id), "user_id": str(award.user_id), "title": award.title_name, "reason": reason,
                 }, now)
             return self._honor_award_view(award, True)
@@ -677,6 +685,17 @@ class HonorsMixin:
             UserRecord.platform_id.not_in(BOT_PLATFORM_IDS),
         ))}
         scores = {metric: defaultdict(int) for metric in SUPPORTED_METRICS}
+        market = session.get(StockExchangeRecord, 1)
+        if market is not None:
+            net, leaders = weekly_stock_performance(market.state, start.date(), end.date())
+            for employee in users:
+                income = net.get(str(employee), 0)
+                if income > 0:
+                    scores["stock_profit"][employee] = income
+                elif income < 0:
+                    scores["stock_loss"][employee] = -income
+                if str(employee) in leaders:
+                    scores["stock_control"][employee] = leaders[str(employee)]
 
         sync_game_participations(session, start, end, groups)
         for user_id, count in session.execute(select(GameParticipationRecord.user_id, func.count()).where(
@@ -1138,7 +1157,7 @@ class HonorsMixin:
             if award is None:
                 raise LookupError("获奖记录不存在")
             if award.source != "weekly":
-                raise ValueError("永久称号请使用撤回功能")
+                raise ValueError("此称号请使用撤回功能")
             period = session.get(HonorPeriodRecord, award.period_id)
             if period.revision != expected_revision:
                 raise HonorConflict("结算结果已被修改，请刷新后重试")

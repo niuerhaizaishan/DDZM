@@ -64,6 +64,7 @@
                 </div>
                 <div class="nav-group">
                   <p class="nav-group-label">游戏运营</p>
+                  <button id="nav-newcomer" class="nav-item" data-view="newcomer" type="button">新手任务</button>
                   <button id="nav-events" class="nav-item" data-view="events" type="button">随机事件</button>
                   <button id="nav-hide-and-seek" class="nav-item" data-view="hide-and-seek" type="button">躲猫猫</button>
 <button id="nav-workstation" class="nav-item" data-view="workstation" type="button">工位管理</button>
@@ -73,8 +74,11 @@
                   <button id="nav-blame-bomb" class="nav-item" data-view="blame-bomb" type="button">甩锅游戏</button>
                   <button id="nav-texas-holdem" class="nav-item" data-view="texas-holdem" type="button">德州扑克</button>
                   <button id="nav-liar-dice" class="nav-item" data-view="liar-dice" type="button">大话骰子</button>
+                  <button id="nav-star-disk" class="nav-item" data-view="star-disk" type="button">色色星盘</button>
                   <button id="nav-truth-trade" class="nav-item" data-view="truth-trade" type="button">真心换真心</button>
                   <button id="nav-estrus" class="nav-item" data-view="estrus" type="button">凿与发情值</button>
+                  <button id="nav-relationships" class="nav-item" data-view="relationships" type="button">亲密关系</button>
+                  <button id="nav-stocks" class="nav-item" data-view="stocks" type="button">股市管理</button>
                   <button id="nav-dark-market" class="nav-item" data-view="dark-market" type="button">暗网交易所</button>
                   <button id="nav-company-lottery" class="nav-item" data-view="company-lottery" type="button">公司双色球</button>
                   <button id="nav-performances" class="nav-item" data-view="performances" type="button">公演预约</button>
@@ -265,6 +269,39 @@
 <section id="birthday-view" class="dashboard-view panel" hidden><div id="birthday-panel"></div></section>
               <section id="department-allowance-view" class="dashboard-view panel" hidden><div id="department-allowance-panel"></div></section>
               <section id="liar-dice-view" class="dashboard-view panel" hidden><div id="liar-dice-panel"></div><div class="panel-heading"><div><h3>当前对局</h3><p class="muted">按群展示公开状态、参与者、回合和叫骰信息。</p></div></div><div id="liar-dice-session-card" class="game-session-list" aria-live="polite"></div></section>
+              <section id="star-disk-view" class="dashboard-view panel" hidden>
+                <div class="panel-heading"><h2>对局设置</h2></div>
+                <form id="star-disk-settings" class="rule-settings-fields">
+                  <label><input name="enabled" type="checkbox"> 允许新建对局</label>
+                  <label>投票通过公告<textarea name="penalty_notice_template" rows="4" maxlength="2000" required aria-describedby="star-disk-notice-hint"></textarea></label>
+                  <p id="star-disk-notice-hint" class="muted">可自由编辑，最多 2000 字。点击变量插入；保存后供下一次投票通过使用。</p>
+                  <div id="star-disk-notice-variables" class="command-actions"></div>
+                  <div><strong>公告示例预览</strong><p id="star-disk-notice-example" class="muted" style="white-space: pre-wrap"></p></div>
+                  <button class="secondary" type="submit">保存设置</button>
+                </form>
+                <div class="panel-heading"><div><h2>星盘内容</h2><p id="star-disk-version" class="muted"></p></div></div>
+                <div class="command-actions">
+                  <label>分类 <select id="star-disk-kind"><option value="aspect">四象</option><option value="star">二十八星宿</option><option value="light">灯色</option></select></label>
+                  <label>条目 <select id="star-disk-row"></select></label>
+                </div>
+                <form id="star-disk-editor" class="rule-settings-fields">
+                  <label>展示名称<input name="name" maxlength="32" required></label>
+                  <label>群播报文案<textarea name="content" rows="4" required></textarea></label>
+                  <button class="secondary" type="submit">预览编辑</button>
+                </form>
+                <div class="panel-heading"><h3>Excel 导入与导出</h3></div>
+                <div class="command-actions">
+                  <button id="star-disk-export" class="secondary" type="button">导出当前内容</button>
+                  <button id="star-disk-template" class="secondary" type="button">下载模板</button>
+                  <label>内容表（.xlsx） <input id="star-disk-file" type="file" accept=".xlsx"></label>
+                  <button id="star-disk-import" class="secondary" type="button">预览导入</button>
+                </div>
+                <section id="star-disk-preview" hidden><h3>发布预览</h3><div id="star-disk-diff" class="data-list" aria-live="polite"></div>
+                  <button type="button" id="star-disk-publish" class="primary">发布到新局</button>
+                </section>
+                <div class="panel-heading"><h3>当前对局</h3></div>
+                <div id="star-disk-session-card" class="game-session-list" aria-live="polite"></div>
+              </section>
               <section id="truth-trade-view" class="dashboard-view panel" hidden><div id="truth-trade-panel"></div><div class="panel-heading"><div><h3>当前对局</h3><p class="muted">按群展示公开状态、参与者、轮次和回答进度。</p></div></div><div id="truth-trade-session-card" class="game-session-list" aria-live="polite"></div></section>
               <section id="estrus-view" class="dashboard-view panel" hidden><div id="estrus-panel"></div></section>
               <section id="honors-view" class="dashboard-view panel" hidden><div id="honors-panel"></div></section>
@@ -364,14 +401,15 @@
                 <section class="management-pane" data-management-pane="accounts"><div class="panel-heading"><div><h2>管理员账号</h2><p class="muted">普通管理员可运营机器人并中断人工登录；账号权限由超级管理员统一管理。</p></div></div><div class="list-toolbar"><div class="list-toolbar-controls"><input class="list-search" data-list-filter="admins" type="search" placeholder="搜索管理员"></div><label>每页<select class="page-size-select" data-list-page-size="admins"><option value="5">5</option><option value="10">10</option><option value="15">15</option><option value="20" selected>20</option><option value="50">50</option></select></label></div><div class="list-scroll"><div id="admin-account-list" class="data-list"></div></div><nav id="admin-pagination" class="pagination" aria-label="管理员分页"></nav></section>
                 <section class="management-pane" data-management-pane="create" hidden><div class="panel-heading"><div><h2>新增管理员</h2><p class="muted">创建后管理员可使用账号和初始密码登录。</p></div></div><form id="admin-account-form" class="item-form"><input name="username" maxlength="32" placeholder="管理员账号" required><input name="password" type="password" minlength="8" placeholder="初始密码（至少 8 位）" required><button class="primary" type="submit">新增管理员</button></form></section>
               </section>
+              <section id="relationships-view" class="dashboard-view" hidden><div id="relationships-admin-host"></div></section>
+              <section id="stocks-view" class="dashboard-view" hidden><div id="stocks-admin-host"></div></section>
+              <section id="newcomer-view" class="dashboard-view" hidden><div id="newcomer-admin-host"></div></section>
             </div>
           </div>
 
           <p id="result" class="result" role="status" aria-live="polite"></p>
         </section>
-      <section id="relationships-view" class="dashboard-view" hidden><div id="relationships-admin-host"></div></section>
-<section id="stocks-view" class="dashboard-view" hidden><div id="stocks-admin-host"></div></section>
-</main>
+      </main>
     </div>
     <div id="notification-region" class="notification-region" aria-live="polite" aria-atomic="true"></div>
     <div id="shop-item-modal" class="template-modal" role="dialog" aria-modal="true" aria-labelledby="shop-item-modal-title" hidden>
@@ -415,6 +453,7 @@
             <label><input id="group-chat-game-king-game" type="checkbox"> 国王游戏</label>
             <label><input id="group-chat-game-texas-holdem" type="checkbox"> 德州扑克</label>
             <label><input id="group-chat-game-liar-dice" type="checkbox"> 大话骰子</label>
+            <label><input id="group-chat-game-star-disk" type="checkbox"> 色色星盘</label>
             <label><input id="group-chat-game-truth-trade" type="checkbox"> 真心换真心</label>
           </div>
         </fieldset>
@@ -603,6 +642,10 @@
       <section class="template-modal-card">
         <div class="template-modal-heading"><div><p class="eyebrow">匿名交易市场</p><h2 id="dark-market-settings-modal-title">编辑暗网交易所</h2><p class="muted">停用只阻止创建和确认新上架；既有商品仍可报价并正常结算。</p></div><button class="text-button" data-close-dark-market-settings-modal type="button">关闭</button></div>
         <label><input id="dark-market-enabled" type="checkbox"> 启用暗网交易所</label>
+        <label><input id="dark-market-push-enabled" type="checkbox"> 定时推送暗网商品列表</label>
+        <label>每日推送时间（北京时间）<textarea id="dark-market-push-times" rows="2" placeholder="00:00, 08:00, 12:00, 16:00, 20:00"></textarea></label>
+        <p class="muted">默认每天0点、8点、12点、16点、20点；支持填写08:00、8:00或8点，用逗号或换行分隔，留空使用默认时间。</p>
+        <p class="muted">每天最多24次，发送到下方设置的暗网播报群；无在售商品时也推送，随机事件或公演期间延后，恢复后仅推送最新列表。</p>
         <div class="event-input-grid">
           <label>暗网播报群<select id="dark-market-group" required></select></label>
           <label>交易时长（小时）<input id="dark-market-duration" type="number" min="1" max="24" required></label>
@@ -671,6 +714,14 @@
         <label>每日固定触发时刻</label><div id="random-event-time-inputs" class="income-report-time-inputs"></div><button id="add-random-event-time" class="secondary" type="button">添加触发时刻</button>
         <label for="random-event-signup-notice">报名补充说明</label><textarea id="random-event-signup-notice" rows="3" maxlength="2000"></textarea><div class="variable-pills"><button class="variable-chip" data-random-event-signup-variable="{可选身份}" type="button">{可选身份}</button><button class="variable-chip" data-random-event-signup-variable="{报名截止分钟}" type="button">{报名截止分钟}</button></div>
         <div class="event-input-grid"><label>报名超时（分钟）<input id="random-event-signup-timeout" type="number" min="1" required></label><label>提醒间隔（分钟）<input id="random-event-reminder-interval" type="number" min="1" required></label><label>打赏时长（秒）<input id="random-event-tipping-duration" type="number" min="10" max="3600" required></label></div>
+        <fieldset>
+          <legend>跨群提醒</legend>
+          <p class="muted">开放报名、正式开演和开放打赏时，各向所选群聊发送一次提醒。报名、观看和打赏都在活动群进行。</p>
+          <p class="muted">接收群需开启监听和公告。活动群会自动排除。</p>
+          <div id="random-event-signup-notice-groups" class="command-permission-grid"></div>
+          <p class="muted">填写活动群的 HTTPS 邀请链接（/invite/…）。未填写时仅发送提醒。</p>
+          <div id="random-event-signup-invite-urls" class="event-input-grid"></div>
+        </fieldset>
         <p class="muted">下一场投票：公告与开奖同款过滤条件广播；候选按「没演过 &gt; 没排过 &gt; 全部」三档优先随机抽。</p>
         <div class="event-input-grid"><label>截止提前（分钟）<input id="random-event-vote-close-offset" type="number" min="1" max="720" required></label><label>播报间隔（分钟）<input id="random-event-vote-broadcast-interval" type="number" min="1" max="720" required></label><label>随机候选数<input id="random-event-vote-random-candidates" type="number" min="1" max="5" required></label></div>
         <div class="event-input-grid"><label>优选投稿位每期上限<input id="random-event-vote-ad-slot-limit" type="number" min="0" max="2" required></label><label>兜底开投窗口（分钟）<input id="random-event-vote-fallback-minutes" type="number" min="1" max="720" required></label></div>

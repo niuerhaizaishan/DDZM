@@ -7,7 +7,6 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StrictInt, mod
 from dzmm_bot.runtime.contracts import LoginState
 from .ai_knowledge import KNOWLEDGE_TOPICS
 from .group_games import GROUP_GAME_TYPES, GroupGameType
-from .schema import PRIMARY_GROUP_CHAT_ID
 
 
 class ApiModel(BaseModel):
@@ -1220,6 +1219,8 @@ class DarkMarketSettingsResponse(ApiModel):
     disclosure_duration_unit: Literal["minute", "hour", "day"]
     version: int
     rank_limits: list[DarkMarketRankLimitResponse]
+    push_enabled: bool = True
+    push_times: list[str] = Field(default_factory=list)
 
 
 class SetDarkMarketSettingsRequest(ApiModel):
@@ -1231,9 +1232,14 @@ class SetDarkMarketSettingsRequest(ApiModel):
     disclosure_duration_unit: Literal["minute", "hour", "day"]
     rank_limits: list[DarkMarketRankLimitRequest] = Field(min_length=1)
     expected_version: int = Field(ge=0)
+    push_enabled: bool | None = None
+    push_times: list[str] | None = Field(default=None, max_length=24)
 
     @model_validator(mode="after")
     def validate_rank_limits(self):
+        if self.push_times is not None:
+            from .dark_market import normalized_push_times
+            self.push_times = normalized_push_times(self.push_times)
         rank_ids = [item.rank_id for item in self.rank_limits]
         if len(rank_ids) != len(set(rank_ids)):
             raise ValueError("rank limits must be unique")
@@ -1535,6 +1541,8 @@ class GameplaySummariesResponse(ApiModel):
 class RandomEventSettingsResponse(ApiModel):
     schedule_times: list[str] = Field(min_length=1, max_length=24)
     signup_notice_template: str = Field(min_length=1, max_length=2000)
+    signup_notice_group_ids: list[UUID] = Field(default_factory=list)
+    signup_invite_urls: dict[UUID, str] = Field(default_factory=dict)
     signup_timeout_minutes: int
     reminder_interval_minutes: int
     signup_allowed_commands: list[str] = Field(max_length=32)
@@ -1558,6 +1566,8 @@ class RandomEventSettingsResponse(ApiModel):
 
 
 class SetRandomEventSettingsRequest(RandomEventSettingsResponse):
+    signup_notice_group_ids: list[UUID] | None = None
+    signup_invite_urls: dict[UUID, str] | None = None
     submission_enabled: bool | None = None
     submission_draft_timeout_minutes: int | None = Field(default=None, ge=1, le=1440)
     submission_max_participants: int | None = Field(default=None, ge=1, le=999)
@@ -1888,7 +1898,7 @@ class PaginatedRandomEventSchedulesResponse(ApiModel):
 
 
 class CreateTodayRandomEventRequest(ApiModel):
-    group_chat_id: UUID = PRIMARY_GROUP_CHAT_ID
+    group_chat_id: UUID
     scene_id: UUID
     event_name: str = Field(min_length=1, max_length=64)
     scheduled_at: datetime
