@@ -117,7 +117,7 @@ def test_honor_announcement_time_rejects_invalid_values(context, invalid_time):
 
 def test_honor_page_and_script_are_available(context):
     client, _, _ = context
-    assert 'id="honors-view"' in client.get("/").text
+    assert 'id="honors-view"' in client.get("/legacy/").text
     script = client.get("/static/honors.js")
     assert script.status_code == 200
     assert "no-cache" in script.headers["cache-control"]

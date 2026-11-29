@@ -11,6 +11,8 @@ def test_admin_web_assets_are_declared_as_package_data():
         "admin/static/*.js",
         "admin/templates/*.html",
         "admin/static/workstation/*.png",
+        "admin/static/app/*",
+        "admin/static/app/**/*",
     ]
 
 

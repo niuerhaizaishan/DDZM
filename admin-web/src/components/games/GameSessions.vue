@@ -1,0 +1,39 @@
+<script setup lang="ts">
+import { computed, ref } from 'vue';
+import { NAlert, NButton, NEmpty, NInput, NTag, useDialog } from 'naive-ui';
+import SectionCard from '../SectionCard.vue';
+import { endBlame, endGame, getBlame, getCurrentGames, getGuildCurrent, getUndercover, type BlameSession, type CurrentGames, type GameKey, type GuildMatch, type PublicGame, type UndercoverSession } from '../../api/games';
+import { useGamePolling } from '../../composables/gamePolling';
+import { dateTime, useAction } from '../../composables/workbench';
+const props = defineProps<{ gameKey: GameKey; guild?: boolean }>();
+const dialog = useDialog(), action = useAction();
+const data = ref<CurrentGames>({ version: 0, items: [] }), undercover = ref<UndercoverSession | null>(null), blame = ref<BlameSession | null>(null), guildMatch = ref<GuildMatch | null>(null), search = ref('');
+const { loading, error, updatedAt, refresh } = useGamePolling(async () => {
+  if (props.guild) { const result = await getGuildCurrent(); guildMatch.value = result.item; data.value.version = result.version; }
+  else if (props.gameKey === 'undercover') undercover.value = await getUndercover();
+  else if (props.gameKey === 'blame-bomb') blame.value = await getBlame();
+  else data.value = await getCurrentGames();
+});
+const sessions = computed(() => data.value.items.filter(g => g.game_type === props.gameKey.replaceAll('-', '_') && `${g.group_name} ${g.group_chat_id}`.toLowerCase().includes(search.value.trim().toLowerCase())));
+const labels: Record<string,string> = { signup:'报名中',active:'进行中',in_progress:'进行中',calling:'叫骰中',dealing:'发骰中',asking:'提问中',answering:'回答中',round_complete:'本轮结束',awaiting_spin:'等待转盘',awaiting_pick:'等待选人',awaiting_continue:'等待继续',penalty_paused:'投票暂停中',timed_out:'超时待继续',configuring:'配置队伍中',waiting_lineup:'等待选手',ready:'等待开题',showing:'题目展示中',awaiting_answer:'等待作答',waiting_round_start:'等待下一小局',waiting_series:'等待下一场',round_end:'本轮结束',voting:'投票中',describing:'描述中' };
+const stateLabel = (state: string | null) => state ? labels[state] || state : '暂无对局';
+function force(game: Pick<PublicGame,'group_chat_id'|'game_type'|'game_id'>) {
+  const version = data.value.version;
+  dialog.warning({ title:'强制结束对局',content:'确认结束当前对局？结算与退款沿用现有游戏规则。',positiveText:'确认结束',negativeText:'取消',onPositiveClick:() => action.run(async()=> { await endGame(game,version); await refresh(); },'对局已结束') });
+}
+function forceBlame() { dialog.warning({ title:'强制结束并退款', content:'确认强制结束当前甩锅游戏并退回全部保证金？', positiveText:'确认结束并退款',negativeText:'取消',onPositiveClick:()=>action.run(async()=> { const result = await endBlame(); if (!result.accepted) throw new Error('当前没有可结束的甩锅游戏'); await refresh(); },'对局已结束，保证金已处理') }); }
+</script>
+<template>
+  <SectionCard :title="guild ? '公会赛当前对局' : '当前对局'" :description="`每 10 秒自动刷新${updatedAt ? ' · 最近更新 ' + updatedAt : ''}`">
+    <template #actions><NButton :loading="loading" @click="refresh">刷新对局</NButton></template>
+    <NAlert v-if="error || action.error.value" type="error">{{ error || action.error.value }}<span v-if="updatedAt"> · 以下为上次成功读取的数据</span></NAlert>
+    <template v-if="gameKey === 'undercover' && undercover"><div class="rule-facts"><div class="rule-fact"><span>对局状态</span><strong>{{ stateLabel(undercover.state) }}</strong></div><div class="rule-fact"><span>报名 / 目标人数</span><strong>{{ undercover.player_count }} / {{ undercover.target_player_count || '—' }}</strong></div><div class="rule-fact"><span>候场人数</span><strong>{{ undercover.queued_count }}</strong></div><div class="rule-fact"><span>当前投票轮次</span><strong>{{ undercover.current_vote_round || '—' }}</strong></div><div class="rule-fact"><span>投票截止</span><strong>{{ dateTime(undercover.vote_deadline) }}</strong></div></div><p class="table-note">仅展示脱敏状态与人数。</p></template>
+    <template v-else-if="gameKey === 'blame-bomb' && blame"><div class="rule-facts"><div class="rule-fact"><span>对局状态</span><strong>{{ stateLabel(blame.state) }}</strong></div><div class="rule-fact"><span>报名人数</span><strong>{{ blame.players.length }} / {{ blame.target_player_count || '—' }}</strong></div><div class="rule-fact"><span>当前持锅者</span><strong>{{ blame.current_holder ? `${blame.current_holder.seat_number}号 ${blame.current_holder.display_name}` : '—' }}</strong></div><div class="rule-fact"><span>温度</span><strong>{{ blame.temperature || '—' }}</strong></div></div><p>{{ blame.players.map(p=>`${p.seat_number || ''}号 ${p.display_name}`).join('、') || '暂无参与者' }}</p><article v-if="blame.incident" class="record-card"><h3>{{ blame.incident.name }}</h3><p>{{ blame.incident.description }}</p><p class="muted">关键词：{{ blame.incident.keywords.join('、') }}</p></article><div class="action-row drawer-section"><NButton type="error" secondary :disabled="!blame.state || action.busy.value" @click="forceBlame">强制结束并退款</NButton></div></template>
+    <template v-else-if="guild"><article v-if="guildMatch" class="record-card"><div class="record-line"><h3>{{ guildMatch.group_name }}</h3><NTag type="success">{{ stateLabel(guildMatch.state) }}</NTag></div><p>主持人：{{ guildMatch.host_name }} · 第 {{ guildMatch.current_series_number }} / {{ guildMatch.planned_series_count }} 场</p><div class="rule-array-grid"><article v-for="team in guildMatch.teams" :key="team.id"><b>{{ team.name || `队伍${team.slot}` }} · {{ team.series_wins }} 胜</b><p>{{ team.members.map(m=>m.display_name).join('、') || '暂无成员' }}</p></article></div><NButton type="error" secondary :loading="action.busy.value" @click="force({group_chat_id:guildMatch.group_chat_id,game_type:'memory_guild',game_id:guildMatch.id})">强制结束</NButton></article><NEmpty v-else-if="!loading && !error" description="暂无进行中的公会赛" /></template>
+    <template v-else><div class="filter-row"><NInput v-model:value="search" placeholder="按群名称或群 ID 搜索" clearable :input-props="{'aria-label':'搜索当前对局群聊'}" /></div><div class="record-list"><article v-for="game in sessions" :key="`${game.group_chat_id}/${game.game_id}`" class="record-card"><div class="record-line"><h3>{{ game.group_name }}</h3><NTag type="success">{{ stateLabel(game.state) }}</NTag></div><p class="record-sub">对局 {{ game.game_id }} · 群 {{ game.group_chat_id }}</p>
+      <div class="rule-facts"><div class="rule-fact"><span>当前轮次</span><strong>{{ game.round_number || '—' }}</strong></div><div class="rule-fact"><span>行动位 / 提问玩家</span><strong>{{ game.current_seat == null ? '—' : `${game.current_seat}号 ${game.current_speaker_name || ''}` }}</strong></div><div class="rule-fact"><span>阶段截止</span><strong>{{ dateTime(game.state === 'signup' ? game.signup_deadline : game.action_deadline) }}</strong></div><div v-if="game.current_call" class="rule-fact"><span>当前叫骰</span><strong>{{ game.current_call.count }} 个 {{ game.current_call.face }}</strong></div><div v-if="game.responded_count != null" class="rule-fact"><span>回答进度</span><strong>{{ game.responded_count }} / {{ game.expected_response_count || 0 }}</strong></div></div>
+      <template v-if="gameKey === 'texas-holdem'"><div class="public-board"><span class="muted">公共牌</span><strong>{{ game.board?.join('　') || '尚未发公共牌' }}</strong><span>底池 {{ game.pot ?? 0 }} · 需跟 {{ game.to_call ?? 0 }} · 庄位 {{ game.button_seat ?? '—' }}</span></div><p class="table-note">仅公开牌局状态。</p></template>
+      <p v-for="(player,i) in game.participants" :key="i" class="record-sub">{{ player.number == null ? '' : `${player.number}号` }} {{ player.display_name }} · {{ stateLabel(player.state || null) }}<template v-if="gameKey === 'texas-holdem'"> · 筹码 {{ player.stack ?? 0 }} · 本轮 {{ player.street_contribution ?? 0 }} · 累计 {{ player.total_contribution ?? 0 }}</template></p><div class="action-row"><NButton type="error" secondary :loading="action.busy.value" @click="force(game)">强制结束</NButton></div>
+    </article></div><NEmpty v-if="!sessions.length && !loading && !error" description="暂无匹配的进行中对局" /></template>
+  </SectionCard>
+</template>

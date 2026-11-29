@@ -3600,7 +3600,7 @@ async function loadGameView(view) {
     if (view === "newcomer") {
       const host = document.querySelector("#newcomer-admin-host");
       if (host.dataset.newcomerMounted !== "true") {
-        const response = await fetch("/newcomer", {cache: "no-store"});
+        const response = await fetch("/legacy/newcomer", {cache: "no-store"});
         if (!response.ok) throw new Error("新手任务页面加载失败");
         const page = new DOMParser().parseFromString(await response.text(), "text/html");
         const root = host.shadowRoot || host.attachShadow({mode: "open"});
@@ -3613,7 +3613,7 @@ async function loadGameView(view) {
     }
     if (view === "relationships") {
       const host = document.querySelector("#relationships-admin-host");
-      const response = await fetch("/relationships", {cache: "no-store"});
+      const response = await fetch("/legacy/relationships", {cache: "no-store"});
       if (!response.ok) throw new Error("关系管理页面加载失败");
       const version = response.headers.get("X-Relationships-Version") || String(Date.now());
       if (host.dataset.relationshipsVersion !== version) {
@@ -3628,7 +3628,7 @@ async function loadGameView(view) {
     }
     if (view === "stocks") {
       const host = document.querySelector("#stocks-admin-host");
-      const response = await fetch("/stocks", {cache: "no-store"});
+      const response = await fetch("/legacy/stocks", {cache: "no-store"});
       if (!response.ok) throw new Error("交易所页面加载失败，请重试");
       const version = response.headers.get("X-Stocks-Version") || String(Date.now());
       if (host.dataset.stocksVersion !== version) {

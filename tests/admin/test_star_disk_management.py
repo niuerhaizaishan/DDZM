@@ -160,7 +160,7 @@ def test_excel_export_import_and_invalid_upload(context):
 
 def test_navigation_and_module_are_reachable(context):
     admin, _ = context
-    page = admin.get("/").text
+    page = admin.get("/legacy/").text
     assert 'data-view="star-disk"' in page
     assert 'id="group-chat-game-star-disk"' in page
     assert 'id="star-disk-session-card"' in page

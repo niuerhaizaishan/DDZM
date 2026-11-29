@@ -28,7 +28,7 @@ def install_newcomer_management(app, core, authorize, require_super_admin,
         return idempotent_response(identity, key, lambda: (200, write(resource, body)),
                                    scope=f"newcomer:{resource}:{digest}")
 
-    @app.get("/newcomer")
+    @app.get("/legacy/newcomer")
     def page():
         return FileResponse(root / "templates" / "newcomer.html", media_type="text/html",
                             headers={"Cache-Control": "no-store"})

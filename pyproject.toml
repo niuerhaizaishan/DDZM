@@ -38,4 +38,7 @@ testpaths = ["tests"]
 where = ["src"]
 
 [tool.setuptools.package-data]
-dzmm_bot = ["admin/static/*.css", "admin/static/*.js", "admin/templates/*.html", "admin/static/workstation/*.png"]
+dzmm_bot = ["admin/static/*.css", "admin/static/*.js", "admin/templates/*.html", "admin/static/workstation/*.png", "admin/static/app/*", "admin/static/app/**/*"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]

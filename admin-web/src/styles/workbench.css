@@ -1,0 +1,55 @@
+.page { min-width: 0; }
+.header-actions,.action-row,.filter-row { display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
+.header-actions { justify-content:flex-end; }
+.section-card { min-width:0; margin-bottom:20px; }
+.section-body { padding:0 24px 24px; min-width:0; }
+.section-body > .n-alert { margin-bottom:16px; }
+.filter-row { margin-bottom:20px; }
+.filter-row > .n-input { max-width:320px; }
+.filter-row > .n-select { width:220px; max-width:100%; }
+.list-pager { display:flex; justify-content:space-between; gap:12px; align-items:center; padding-top:20px; }
+.record-list { display:grid; gap:12px; }
+.record-card { padding:18px; border:1px solid var(--border); border-radius:10px; min-width:0; overflow-wrap:anywhere; }
+.record-card h3 { font-size:15px; margin:0 0 8px; }
+.record-card p { white-space:pre-wrap; margin:8px 0; overflow-wrap:anywhere; }
+.record-card .action-row { margin-top:14px; }
+.record-line { display:flex; justify-content:space-between; align-items:center; gap:16px; }
+.record-line > div { min-width:0; }
+.record-sub { color:var(--muted); font-size:12px; line-height:1.9; }
+.badge-row { display:flex; flex-wrap:wrap; gap:6px; margin:10px 0; }
+.form-stack { display:grid; gap:18px; }
+.form-stack label.field { display:grid; gap:8px; font-weight:500; }
+.form-stack .n-input-number { width:100%; }
+.form-grid { display:grid; grid-template-columns:1fr 1fr; gap:16px; }
+.switch-row { display:flex; justify-content:space-between; gap:16px; padding:12px 0; border-bottom:1px solid var(--border); }
+.checkbox-matrix { display:grid; grid-template-columns:1fr 1fr; gap:16px; }
+.drawer-section { margin:22px 0; }
+.drawer-section h3 { font-size:15px; margin:0 0 14px; }
+.drawer-facts { display:grid; grid-template-columns:1fr 1fr; gap:18px; margin:22px 0; }
+.drawer-facts dt { font-size:12px; color:var(--muted); margin-bottom:5px; }
+.drawer-facts dd { margin:0; overflow-wrap:anywhere; }
+.profile-image { max-width:100%; max-height:260px; object-fit:contain; border-radius:10px; }
+.profile-placeholder { padding:30px; background:var(--hover); border-radius:10px; color:var(--muted); text-align:center; }
+.workbench-columns { display:grid; grid-template-columns:1fr 1fr; gap:20px; }
+.chart-host { width:100%; height:300px; min-width:0; }
+.chart-grid { display:grid; grid-template-columns:1fr 1fr; gap:20px; }
+.chart-grid > .section-card { margin:0; }
+.chart-grid .wide { grid-column:1/-1; }
+.chart-grid + .section-card { margin-top:20px; }
+.ranking-row { padding:10px 0; }
+.ranking-row .record-line { margin-bottom:9px; }
+.health-grid { display:grid; grid-template-columns:repeat(4,1fr); gap:20px; margin:20px 0; }
+.health-grid strong { display:block; margin-top:8px; }
+.steps-grid { display:grid; grid-template-columns:repeat(3,1fr); gap:14px; margin-bottom:22px; }
+.login-step { border:1px solid var(--border); padding:16px; border-radius:10px; }
+.login-step.active { border-color:var(--primary); background:var(--primary-soft); }
+.login-step b { display:block; margin-bottom:8px; }
+.login-console { width:100%; height:640px; border:1px solid var(--border); border-radius:10px; margin-top:20px; background:var(--hover); }
+.n-drawer .n-drawer-body-content-wrapper { overflow-wrap:anywhere; }
+.n-drawer .n-tabs { min-width:0; }
+.page > .n-alert { margin-bottom:20px; }
+.data-scroll { overflow:auto; max-width:100%; }
+.table-note { font-size:12px; color:var(--muted); margin-top:12px; }
+.positive { color:#059669; }.negative { color:#e11d48; }
+@media(max-width:1000px){.chart-grid,.workbench-columns{grid-template-columns:1fr}.health-grid{grid-template-columns:1fr 1fr}}
+@media(max-width:767px){.page-heading{flex-wrap:wrap}.header-actions{justify-content:flex-start;width:100%}.page-heading .header-actions .n-button{margin-top:0;font-size:13px}.section-body{padding:0 18px 18px}.section-heading{gap:12px;flex-wrap:wrap}.form-grid,.steps-grid{grid-template-columns:1fr}.record-line{align-items:flex-start;flex-wrap:wrap}.filter-row > .n-input,.filter-row > .n-select{width:100%;max-width:100%}.checkbox-matrix{gap:14px 8px}.drawer-facts{gap:14px}.chart-host{height:300px}.chart-grid{gap:16px}.n-drawer .n-drawer-header{padding:18px}.n-drawer .n-drawer-body-content-wrapper{padding:18px}.login-console{height:480px}.metric-detail{overflow-wrap:anywhere}}

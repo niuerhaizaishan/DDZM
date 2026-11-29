@@ -1705,7 +1705,7 @@ def test_admin_queues_adding_the_existing_bot_to_a_group(client, core, headers):
 
 
 def test_admin_page_contains_multi_group_controls(client):
-    page = client.get("/").text
+    page = client.get("/legacy/").text
     script = client.get("/static/admin.js").text
 
     assert 'data-view="group-chats"' in page
@@ -1731,7 +1731,7 @@ def test_admin_page_contains_multi_group_controls(client):
 
 
 def test_admin_group_ban_operator_selector(client, headers):
-    page = client.get("/").text
+    page = client.get("/legacy/").text
     script = client.get("/static/admin.js").text
     assert 'id="group-chat-ban-operators"' in page
     assert 'id="group-chat-selected-admins"' in page
@@ -1847,7 +1847,7 @@ node('#save-group-chat').listeners.click({currentTarget: node('#save-group-chat'
 
 
 def test_admin_page_contains_performance_management(client):
-    page = client.get("/").text
+    page = client.get("/legacy/").text
     script = client.get("/static/admin.js").text
 
     assert 'data-view="performances"' in page
@@ -1898,7 +1898,7 @@ def test_admin_relays_performance_message_history(client, headers, core):
 
 
 def test_admin_page_contains_dark_market_complaint_review_actions(client):
-    page = client.get("/").text
+    page = client.get("/legacy/").text
     script = client.get("/static/admin.js").text
 
     assert '<option value="complaint_pending">投诉审核中</option>' in page
@@ -2054,7 +2054,7 @@ def test_admin_proxies_versioned_ai_knowledge_card_crud(client, headers):
 
 
 def test_admin_renders_structured_ai_memory_controls(client, headers):
-    page = client.get("/", headers=headers).text
+    page = client.get("/legacy", headers=headers).text
     script = client.get("/static/admin.js", headers=headers).text
 
     assert 'id="ai-memory-batch-threshold"' in page
@@ -2067,7 +2067,7 @@ def test_admin_renders_structured_ai_memory_controls(client, headers):
 
 
 def test_ai_assistant_page_contains_knowledge_card_editor(client, headers):
-    page = client.get("/", headers=headers).text
+    page = client.get("/legacy", headers=headers).text
     script = client.get("/static/admin.js", headers=headers).text
 
     assert 'id="ai-knowledge-card-list"' in page
@@ -2169,7 +2169,7 @@ def test_only_login_operator_can_open_console(client, admin_repository, core):
 
 
 def test_admin_dashboard_serves_its_login_and_style_assets(client):
-    page = client.get("/")
+    page = client.get("/legacy/")
     stylesheet = client.get("/static/admin.css")
     refined_stylesheet = client.get("/static/admin-refined.css")
 
@@ -2188,7 +2188,7 @@ def test_admin_dashboard_serves_its_login_and_style_assets(client):
 
 
 def test_admin_exposes_mistrealm_channel_moderation(client, headers):
-    page = client.get("/")
+    page = client.get("/legacy/")
     overview = client.get("/api/game/mistrealm/channel", headers=headers)
     invalid_mute = client.patch(
         "/api/game/mistrealm/channel/players/00000000-0000-0000-0000-000000000001",
@@ -2203,7 +2203,7 @@ def test_admin_exposes_mistrealm_channel_moderation(client, headers):
 
 
 def test_admin_uses_a_grouped_desktop_console_shell(client):
-    page = client.get("/").text
+    page = client.get("/legacy/").text
     stylesheet = Path("src/dzmm_bot/admin/static/admin.css").read_text(encoding="utf-8")
 
     assert 'id="page-breadcrumb"' in page
@@ -2238,7 +2238,7 @@ def test_admin_styles_define_console_data_and_modal_patterns():
 def test_admin_dashboard_exposes_game_navigation_and_proxies_game_data(
     client, headers
 ):
-    page = client.get("/")
+    page = client.get("/legacy/")
     commands = client.get("/api/game/commands", headers=headers)
     disabled = client.patch(
         "/api/game/commands",
@@ -2338,7 +2338,7 @@ def test_admin_custom_command_image_upload_and_rejects_invalid_file(
 
 
 def test_custom_command_ui_has_editor_and_five_reply_types(client, headers):
-    page = client.get("/", headers=headers).text
+    page = client.get("/legacy", headers=headers).text
     script = client.get("/static/admin.js", headers=headers).text
     assert 'id="add-custom-command"' in page
     assert 'id="custom-command-modal"' in page
@@ -2570,7 +2570,7 @@ def test_admin_proxies_rank_department_and_promotion_pages_with_board_boundary(
 
 
 def test_admin_dashboard_exposes_pagination_and_mutation_controls(client):
-    page = client.get("/").text
+    page = client.get("/legacy/").text
     script = client.get("/static/admin.js").text
 
     assert 'id="employee-pagination"' in page
@@ -2861,7 +2861,7 @@ def test_admin_proxies_game_settings(client, headers, core):
 
 
 def test_admin_game_settings_modal_includes_company_story_novel_url(client):
-    page = client.get("/").text
+    page = client.get("/legacy/").text
 
     assert 'id="settings-company-story-novel-url"' in page
 
@@ -2907,7 +2907,7 @@ def test_admin_rejects_invalid_personal_profile_payloads(client, headers):
 
 
 def test_admin_exposes_personal_profile_controls(client):
-    page = client.get("/").text
+    page = client.get("/legacy/").text
     script = client.get("/static/admin.js").text
 
     assert 'id="profile-settings-card"' in page
@@ -2927,7 +2927,7 @@ def test_admin_exposes_personal_profile_controls(client):
 
 
 def test_admin_exposes_employee_balance_ledger_modal(client):
-    page = client.get("/").text
+    page = client.get("/legacy/").text
     script = client.get("/static/admin.js").text
 
     assert 'id="employee-balance-ledger-modal"' in page
@@ -3191,7 +3191,7 @@ def test_admin_proxies_blame_bomb_configuration_cards_and_session(
 
 
 def test_admin_exposes_blame_bomb_management_surface(client):
-    page = client.get("/").text
+    page = client.get("/legacy/").text
     script = client.get("/static/admin.js").text
 
     assert 'data-view="blame-bomb"' in page
@@ -3208,7 +3208,7 @@ def test_admin_exposes_blame_bomb_management_surface(client):
 
 
 def test_admin_page_exposes_activity_settings_modal(client):
-    page = client.get("/").text
+    page = client.get("/legacy/").text
     script = client.get("/static/admin.js").text
 
     assert 'id="edit-activity-settings"' in page
@@ -3260,7 +3260,7 @@ def test_admin_relay_forwards_core_template_validation_failure(client, headers, 
 
 def test_command_library_keeps_template_scenarios_inside_a_modal(client):
     """Fails if scenario cards return to the command-library main page."""
-    page = client.get("/")
+    page = client.get("/legacy/")
     script = client.get("/static/admin.js")
 
     assert 'id="template-modal"' in page.text
@@ -3273,7 +3273,7 @@ def test_command_library_keeps_template_scenarios_inside_a_modal(client):
 
 
 def test_admin_page_exposes_game_settings_navigation_and_modal(client):
-    page = client.get("/").text
+    page = client.get("/legacy/").text
     script = client.get("/static/admin.js").text
 
     assert 'data-view="settings"' in page
@@ -3304,7 +3304,7 @@ def test_gameplay_settings_is_not_hidden_with_the_overview_view(client):
                     return
 
     parser = ViewParentParser()
-    parser.feed(client.get("/").text)
+    parser.feed(client.get("/legacy/").text)
 
     assert parser.parents["settings-view"] == (
         "div",
@@ -3337,7 +3337,7 @@ def test_operations_report_requires_auth_and_relays_filters(client, headers):
     assert response.status_code == 200
     assert response.json() == {"days": "7", "group_chat_id": group}
     assert client.get(endpoint, headers=headers, params={"days": 3}).status_code == 422
-    assert 'data-view="operations-reports"' in client.get("/").text
+    assert 'data-view="operations-reports"' in client.get("/legacy/").text
 
 
 def test_concrete_core_client_uses_aggregate_status_endpoint():
@@ -3607,7 +3607,7 @@ def test_login_start_allows_shared_verification_when_bot_requires_captcha(
 
 
 def test_admin_page_shows_bot_delivery_status(client):
-    page = client.get("/")
+    page = client.get("/legacy/")
 
     assert 'id="bot-delivery-state"' in page.text
     assert 'id="bot-delivery-help"' in page.text
@@ -3785,7 +3785,7 @@ def test_console_websocket_requires_session_and_active_auth(
 
 
 def test_index_contains_status_fields_and_only_declared_actions(client):
-    response = client.get("/")
+    response = client.get("/legacy/")
 
     assert response.status_code == 200
     assert "last-heartbeat" in response.text
@@ -3940,7 +3940,7 @@ def test_admin_random_event_submission_review_is_visible_and_actionable(
 
 
 def test_random_event_submission_admin_controls_are_rendered(client):
-    page = client.get("/").text
+    page = client.get("/legacy/").text
 
     assert 'data-management-tab="submissions"' in page
     assert 'id="random-event-submission-list"' in page
@@ -3949,7 +3949,7 @@ def test_random_event_submission_admin_controls_are_rendered(client):
 
 
 def test_random_event_history_controls_are_rendered(client):
-    page = client.get("/").text
+    page = client.get("/legacy/").text
     script = Path("src/dzmm_bot/admin/static/admin.js").read_text(encoding="utf-8")
 
     assert 'data-management-tab="history"' in page
@@ -4041,14 +4041,14 @@ def test_admin_proxies_random_event_history_filters(core, client, headers):
 
 
 def test_random_event_scene_modal_uses_split_copy_fields(client):
-    page = client.get("/").text
+    page = client.get("/legacy/").text
 
     assert 'id="random-event-scene-signup"' in page
     assert 'id="random-event-scene-openings"' in page
 
 
 def test_random_event_settings_modal_exposes_command_permissions(client):
-    page = client.get("/").text
+    page = client.get("/legacy/").text
     script = Path("src/dzmm_bot/admin/static/admin.js").read_text(encoding="utf-8")
 
     assert 'id="random-event-blocked-message"' in page
@@ -4065,7 +4065,7 @@ def test_random_event_settings_modal_exposes_command_permissions(client):
 
 
 def test_admin_exposes_hide_and_seek_configuration_surface(client):
-    page = client.get("/").text
+    page = client.get("/legacy/").text
     script = Path("src/dzmm_bot/admin/static/admin.js").read_text(encoding="utf-8")
 
     assert 'data-view="hide-and-seek"' in page
@@ -4076,7 +4076,7 @@ def test_admin_exposes_hide_and_seek_configuration_surface(client):
 
 
 def test_admin_exposes_memory_assessment_configuration_surface(client):
-    page = client.get("/").text
+    page = client.get("/legacy/").text
     script = Path("src/dzmm_bot/admin/static/admin.js").read_text(encoding="utf-8")
 
     assert 'data-view="memory-assessment"' in page
@@ -4086,7 +4086,7 @@ def test_admin_exposes_memory_assessment_configuration_surface(client):
 
 
 def test_admin_exposes_undercover_configuration_surface(client):
-    page = client.get("/").text
+    page = client.get("/legacy/").text
     script = Path("src/dzmm_bot/admin/static/admin.js").read_text(encoding="utf-8")
 
     assert 'data-view="undercover"' in page
@@ -4131,7 +4131,7 @@ def test_admin_serves_and_saves_ai_assistant_settings(client, headers, core):
 
 
 def test_admin_exposes_ai_assistant_configuration_surface(client):
-    page = client.get("/").text
+    page = client.get("/legacy/").text
     script = Path("src/dzmm_bot/admin/static/admin.js").read_text(encoding="utf-8")
 
     assert 'data-view="ai-assistant"' in page
@@ -4157,13 +4157,13 @@ def test_admin_serves_random_event_submission_url_helper_without_cache(client):
 
 
 def test_admin_index_disables_browser_cache(client):
-    response = client.get("/")
+    response = client.get("/legacy/")
 
     assert response.headers["cache-control"] == "no-store"
 
 
 def test_admin_uses_standard_toast_notifications(client):
-    page = client.get("/").text
+    page = client.get("/legacy/").text
     script = Path("src/dzmm_bot/admin/static/admin.js").read_text(encoding="utf-8")
 
     assert 'id="notification-region"' in page
@@ -4180,7 +4180,7 @@ def test_status_refresh_does_not_show_a_success_notification():
 
 
 def test_random_event_details_modal_keeps_header_visible_and_scrolls_entries(client):
-    page = client.get("/").text
+    page = client.get("/legacy/").text
     stylesheet = Path("src/dzmm_bot/admin/static/admin.css").read_text(encoding="utf-8")
 
     assert 'class="template-modal-card event-details-modal-card"' in page
@@ -4190,7 +4190,7 @@ def test_random_event_details_modal_keeps_header_visible_and_scrolls_entries(cli
 
 
 def test_random_event_rules_modal_uses_internal_scroll_for_long_settings(client):
-    page = client.get("/").text
+    page = client.get("/legacy/").text
     stylesheet = Path("src/dzmm_bot/admin/static/admin.css").read_text(encoding="utf-8")
 
     assert 'class="template-modal-card random-event-settings-modal-card"' in page
@@ -4246,7 +4246,7 @@ def test_admin_styles_define_unified_management_components():
 
 
 def test_admin_groups_management_content_into_tabs_and_bounded_lists(client):
-    page = client.get("/").text
+    page = client.get("/legacy/").text
 
     assert 'data-management-tabs="events"' in page
     assert 'data-management-tab="today"' in page
@@ -4638,7 +4638,7 @@ def test_admin_rejects_invalid_company_lottery_settings_before_relay(
 
 
 def test_admin_page_contains_company_lottery_controls(client, headers):
-    page = client.get("/").text
+    page = client.get("/legacy/").text
     script = client.get("/static/admin.js").text
 
     for marker in (
@@ -5158,7 +5158,7 @@ def test_stock_admin_auth_and_forwarding(client, core, headers):
     assert sent[0]["_actor"] == "超级管理员"
     client.post("/api/stocks/reports/send", json=payload, headers=headers)
     assert len(sent) == 1
-    page = client.get("/stocks")
+    page = client.get("/legacy/stocks")
     assert page.status_code == 200
     assert "员工持仓" in page.text
     assert "textarea" not in page.text
@@ -5176,7 +5176,7 @@ def test_stock_naming_admin_history_and_profile_update(client, core, headers):
     assert client.get("/api/stocks/naming").status_code == 401
     assert client.get("/api/stocks/naming", headers=headers).json()["available_count"] == 15
     assert client.post(review_url, headers=headers, json={"approve": True}).status_code == 404
-    page = client.get("/stocks")
+    page = client.get("/legacy/stocks")
     assert "冠名记录" in page.text
     assert "review-approve" not in page.text
     version = client.get("/api/stocks/dashboard", headers=headers).json()["version"]
@@ -5205,7 +5205,7 @@ def test_relationship_admin_routes_permissions_versioning_and_replay(client, cor
         assert client.post('/api/relationships/actions', headers=action_headers,
             json={'action': 'close', 'id': 1, 'reason': '测试'}).status_code == 200
     assert len(saved) == 2
-    page = client.get('/relationships')
+    page = client.get('/legacy/relationships')
     assert page.status_code == 200
     assert page.headers['cache-control'] == 'no-store'
     script = client.get('/static/relationships.js')

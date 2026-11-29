@@ -197,10 +197,10 @@ def test_saved_memory_settings_and_player_progress_upgrade_through_admin_api():
 
 def test_newcomer_admin_page_and_assets_are_registered():
     admin, _, _, _ = context()
-    page = admin.get("/").text
+    page = admin.get("/legacy/").text
     assert 'data-view="newcomer"' in page
     assert 'id="newcomer-admin-host"' in page
-    template = admin.get("/newcomer")
+    template = admin.get("/legacy/newcomer")
     script = admin.get("/static/newcomer.js")
     assert template.status_code == script.status_code == 200
     assert 'id="outage-form"' in template.text

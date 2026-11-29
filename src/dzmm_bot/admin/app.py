@@ -263,12 +263,50 @@ def create_app(
         return FileResponse(_ROOT / "static" / "workstation-admin.js", media_type="text/javascript",
                             headers={"Cache-Control": "no-store"})
 
-    @app.get("/", response_class=HTMLResponse)
-    def index() -> FileResponse:
+    @app.get("/legacy", response_class=HTMLResponse)
+    @app.get("/legacy/", response_class=HTMLResponse)
+    def legacy_index() -> FileResponse:
         return FileResponse(
             _ROOT / "templates" / "index.html",
             headers={"Cache-Control": "no-store"},
         )
+
+    @app.get("/", response_class=HTMLResponse)
+    @app.get("/v2", response_class=HTMLResponse)
+    @app.get("/v2/", response_class=HTMLResponse)
+    @app.get("/v2/{full_path:path}")
+    def v2_spa(full_path: str = "") -> FileResponse:
+        root = (_ROOT / "static" / "app").resolve()
+        # ASGI paths are URL-decoded. Reject Windows separators/drives as well as
+        # parent segments, and resolve symlinks before checking containment.
+        if "\\" in full_path or ":" in full_path or "\x00" in full_path:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "not found")
+        if ".." in full_path.split("/"):
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "not found")
+        try:
+            candidate = (root / full_path).resolve()
+            if not candidate.is_relative_to(root):
+                raise HTTPException(status.HTTP_404_NOT_FOUND, "not found")
+            if candidate.is_file():
+                return FileResponse(candidate, headers={"Cache-Control": "no-cache"})
+        except (OSError, ValueError):
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "not found") from None
+        # Missing assets must not receive HTML (MIME mismatch / stale build).
+        if full_path.startswith("assets/") or Path(full_path).suffix:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "not found")
+        entry = (root / "index.html").resolve()
+        if not entry.is_relative_to(root):
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "not found")
+        if not entry.is_file():
+            raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "admin web build unavailable")
+        return FileResponse(entry, media_type="text/html", headers={"Cache-Control": "no-store"})
+
+    @app.get("/static/app/{full_path:path}")
+    def spa_static(full_path: str) -> FileResponse:
+        # Static requests never receive the SPA history fallback.
+        if not full_path.startswith("assets/"):
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "not found")
+        return v2_spa(full_path)
 
     @app.get("/static/stocks.js")
     def stocks_script():
@@ -1244,7 +1282,7 @@ def create_app(
             scope=f"shop-common-end:{state_id}",
         )
 
-    @app.get("/relationships", response_class=HTMLResponse)
+    @app.get("/legacy/relationships", response_class=HTMLResponse)
     def relationships_page():
         from hashlib import sha256
         version = sha256((_ROOT / "static" / "relationships.js").read_bytes()).hexdigest()[:16]
@@ -1279,7 +1317,7 @@ def create_app(
             lambda: (200, _relay_core(lambda: core.relationship_action({**request, "_actor": identity.username}))),
             scope="relationship-action")
 
-    @app.get("/stocks", response_class=HTMLResponse)
+    @app.get("/legacy/stocks", response_class=HTMLResponse)
     def stock_page():
         from hashlib import sha256
         version = sha256((_ROOT / "static" / "stocks.js").read_bytes()).hexdigest()[:16]
@@ -3918,6 +3956,45 @@ def create_app(
             for task in pending:
                 task.cancel()
             await asyncio.gather(*done, *pending, return_exceptions=True)
+
+    def _spa_history_entry() -> FileResponse:
+        return v2_spa("")
+
+    def _spa_game_detail(game_key: str) -> FileResponse:
+        return v2_spa(f"games/{game_key}")
+
+    for _spa_page in (
+        "overview", "reports", "games", "events", "performances", "settings",
+        "shop", "stocks", "dark-market", "company-lottery", "department-allowance",
+        "newcomer", "relationships", "estrus", "birthday", "workstation", "mistrealm",
+        "employees", "organization", "honors", "group-chats", "commands",
+        "ai-assistant", "admins", "login",
+    ):
+        app.add_api_route(
+            f"/{_spa_page}",
+            _spa_history_entry,
+            methods=["GET"],
+            response_class=HTMLResponse,
+        )
+        app.add_api_route(
+            f"/{_spa_page}/",
+            _spa_history_entry,
+            methods=["GET"],
+            response_class=HTMLResponse,
+        )
+
+    app.add_api_route(
+        "/games/{game_key}",
+        _spa_game_detail,
+        methods=["GET"],
+        response_class=HTMLResponse,
+    )
+    app.add_api_route(
+        "/games/{game_key}/",
+        _spa_game_detail,
+        methods=["GET"],
+        response_class=HTMLResponse,
+    )
 
     return app
 

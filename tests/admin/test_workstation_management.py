@@ -174,7 +174,7 @@ def test_management_auth_permissions_forgery_and_static_page(management):
         ).status_code
         == 422
     )
-    page = client.get("/").text
+    page = client.get("/legacy/").text
     assert (
         "nav-workstation" in page
         and "workstation-admin.js" in page

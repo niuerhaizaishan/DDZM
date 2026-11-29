@@ -1,0 +1,25 @@
+.game-status-line{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:18px}
+.game-grid>a.game-card{display:block;color:var(--text);text-decoration:none;transition:transform .18s,border-color .18s}
+.game-grid>a.game-card:hover{transform:translateY(-2px);border-color:var(--primary)}
+.game-card-link{display:flex;gap:8px;align-items:center;color:var(--primary);font-size:13px;font-weight:600;margin-top:20px}
+.game-card.game-running{border-color:var(--primary);background:var(--primary-soft)}
+.running-badge{display:flex;align-items:center;gap:7px;font-size:12px;color:var(--primary);font-weight:600}
+.game-breadcrumb{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-bottom:24px;font-size:13px;color:var(--muted)}
+.game-breadcrumb a{color:var(--primary);text-decoration:none}.game-back{display:inline-flex;align-items:center;gap:8px;padding:10px 14px;border:1px solid var(--border);border-radius:8px;text-decoration:none;color:var(--text);background:var(--surface);font-size:13px;transition:background .15s}.game-back:hover{background:var(--hover)}
+.game-detail-page .n-tabs{min-width:0}.game-detail-page .n-tabs-pane-wrapper{min-width:0}.game-detail-page .n-tab-pane{padding-top:22px}
+.game-detail-page .section-card:last-child{margin-bottom:0}.game-detail-page p{overflow-wrap:anywhere}
+.rule-facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:16px;margin:8px 0 22px}
+.rule-fact{display:flex;flex-direction:column;gap:10px;min-width:0;padding:16px;background:var(--hover);border-radius:8px}
+.rule-fact>span{color:var(--muted);font-size:12px}.rule-fact>strong{font-size:17px;font-weight:600;overflow-wrap:anywhere}
+.rule-array h3,.nested-rule h3{font-size:14px;margin:20px 0 14px}.rule-array-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px;margin:16px 0}
+.rule-array-grid>article{border:1px solid var(--border);border-radius:8px;padding:16px;min-width:0}.rule-array-grid>article>span{display:flex;justify-content:space-between;gap:16px;font-size:13px;line-height:2;color:var(--muted)}.rule-array-grid b{color:var(--text)}
+.nested-rule-row{border:1px solid var(--border);padding:16px;border-radius:8px;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;margin-bottom:14px}.nested-rule-row .n-input-number{width:100%}
+.public-board{padding:20px;background:var(--hover);border-radius:8px;display:flex;flex-direction:column;gap:12px;margin:16px 0}.public-board strong{font-size:22px;overflow-wrap:anywhere}
+.notice-preview{white-space:pre-wrap;padding:18px;background:var(--hover);border:1px solid var(--border);border-radius:8px;overflow-wrap:anywhere}
+.workbook-file{display:grid;gap:12px;margin-top:26px}.workbook-file input{max-width:100%;font-size:13px}.diff-card{border:1px solid var(--border);border-radius:8px;padding:16px;margin:16px 0;overflow-wrap:anywhere}.diff-card h3{font-size:14px}.diff-card p{white-space:pre-wrap}.diff-before{border-left:3px solid #e11d48;padding-left:12px}.diff-after{border-left:3px solid #059669;padding-left:12px}
+.game-detail-page .n-data-table{max-width:100%}.game-detail-page .filter-row{margin-top:16px}
+@media(max-width:767px){.game-toolbar{align-items:stretch}.game-toolbar .filter-tabs{overflow-x:auto;max-width:100%;flex-wrap:wrap}.game-toolbar .game-search{width:100%;min-width:0}.game-breadcrumb{margin-bottom:20px}.game-back{margin-top:14px}.rule-facts{grid-template-columns:1fr;gap:10px}.rule-fact{padding:14px}.rule-array-grid{grid-template-columns:1fr}.game-detail-page .page-heading{gap:0}.nested-rule-row{grid-template-columns:1fr 1fr}.game-detail-page .n-tabs-nav{max-width:100%}.game-detail-page .n-tabs-tab{font-size:13px}.game-grid .game-card{min-width:0}.game-status-line .muted{font-size:12px}.game-detail-page .n-data-table-td{overflow-wrap:anywhere}}
+@media(prefers-reduced-motion:reduce){.game-grid>a.game-card{transition:none}.game-grid>a.game-card:hover{transform:none}}
+
+.game-pager-button{display:flex;align-items:center;justify-content:center;width:32px;height:32px;border:1px solid var(--border);border-radius:6px;color:var(--text);background:var(--surface)}.game-pager-button:not(:disabled):hover{border-color:var(--primary);color:var(--primary)}.game-pager-button:disabled{opacity:.4;cursor:not-allowed}
+@media(max-width:767px){.game-pager-button{width:44px;height:44px}}

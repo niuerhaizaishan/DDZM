@@ -1,0 +1,32 @@
+<script setup lang="ts">
+import { h, onMounted, ref, watch } from 'vue';
+import { NAlert, NButton, NDataTable, NDrawer, NDrawerContent, NEmpty, type DataTableColumns } from 'naive-ui';
+import SectionCard from '../SectionCard.vue';
+import ListPager from './GamePager.vue';
+import { getGuildDetail, getHistory, type GuildMatch, type NeverHistory } from '../../api/games';
+import { dateTime, useAction, useMobile } from '../../composables/workbench';
+const props = defineProps<{ kind: 'never' | 'guild' }>();
+const {busy,error,run} = useAction(), mobile = useMobile();
+const page = ref(1), pageSize = ref(20), total = ref(0), neverRows = ref<NeverHistory[]>([]), guildRows = ref<GuildMatch[]>([]), detail = ref<GuildMatch|null>(null), neverDetail = ref<NeverHistory|null>(null), show = ref(false);
+async function load() { await run(async()=> { if (props.kind === 'never') { const result = await getHistory('never',page.value,pageSize.value); neverRows.value = result.items; total.value = result.total; } else { const result = await getHistory('guild',page.value,pageSize.value); guildRows.value = result.items; total.value = result.total; } }); }
+const teams = (match: GuildMatch) => match.teams.map(t=>t.name || `队伍${t.slot}`).join(' VS ');
+const score = (match: GuildMatch) => match.teams.map(t=>t.series_wins).join(' : ');
+async function openGuild(match: GuildMatch) { await run(async()=> { detail.value = await getGuildDetail(match.id); neverDetail.value = null; show.value = true; }); }
+function openNever(match: NeverHistory) { detail.value = null; neverDetail.value = match; show.value = true; }
+const neverColumns: DataTableColumns<NeverHistory> = [{title:'群聊',key:'group_name',minWidth:160},{title:'发起人',key:'host_display_name',minWidth:120},{title:'状态',key:'state',width:100},{title:'轮次',key:'round_number',width:70},{title:'时间',key:'created_at',minWidth:170,render:m=>dateTime(m.finished_at || m.created_at)},{title:'操作',key:'actions',width:120,render:m=>h(NButton,{size:'small',onClick:()=>openNever(m)},()=> '查看逐轮记录')}];
+const guildColumns: DataTableColumns<GuildMatch> = [{title:'对阵',key:'teams',minWidth:200,render:teams},{title:'群聊',key:'group_name',minWidth:140},{title:'状态',key:'state',width:100},{title:'比分',key:'score',width:80,render:score},{title:'时间',key:'created_at',minWidth:170,render:m=>dateTime(m.created_at)},{title:'操作',key:'actions',width:110,render:m=>h(NButton,{size:'small',disabled:busy.value,onClick:()=>openGuild(m)},()=> '查看详情')}];
+watch([page,pageSize],load); onMounted(load);
+const choices: Record<string,string> = {deduct:'扣心',keep:'不扣',timeout_deduct:'超时扣心'};
+</script>
+<template>
+  <SectionCard :title="kind === 'never' ? '历史对局' : '公会赛历史'" description="按现有接口分页读取历史记录。"><template #actions><NButton :loading="busy" @click="load">刷新历史</NButton></template><NAlert v-if="error" type="error">{{ error }}</NAlert>
+    <template v-if="kind === 'never'"><NDataTable v-if="!mobile" :columns="neverColumns" :data="neverRows" :loading="busy" :scroll-x="770" :row-key="r=>r.id" /><div v-else class="record-list"><article v-for="(match,index) in neverRows" :key="match.id || index" class="record-card"><h3>{{ match.group_name }} · {{ match.host_display_name }}</h3><p>{{ match.state }} · {{ match.round_number }} 轮</p><p class="record-sub">{{ dateTime(match.finished_at || match.created_at) }}</p><NButton @click="openNever(match)">查看逐轮记录</NButton></article><NEmpty v-if="!neverRows.length && !busy" description="暂无历史对局" /></div></template>
+    <template v-else><NDataTable v-if="!mobile" :columns="guildColumns" :data="guildRows" :loading="busy" :scroll-x="800" :row-key="r=>r.id" /><div v-else class="record-list"><article v-for="match in guildRows" :key="match.id" class="record-card"><h3>{{ teams(match) }}</h3><p>{{ match.group_name }} · {{ match.state }} · {{ score(match) }}</p><p class="record-sub">{{ dateTime(match.created_at) }} · {{ match.finish_reason }}</p><NButton :disabled="busy" @click="openGuild(match)">查看详情</NButton></article><NEmpty v-if="!guildRows.length && !busy" description="暂无公会赛历史" /></div></template>
+    <ListPager :disabled="busy" v-model:page="page" v-model:page-size="pageSize" :total="total" />
+  </SectionCard>
+  <NDrawer v-model:show="show" :width="mobile ? '100%' : 640"><NDrawerContent :title="kind === 'never' ? '历史对局 · 逐轮记录' : '公会赛 · 对阵明细'" closable>
+    <template v-if="neverDetail"><h3>{{ neverDetail.group_name }} · {{ neverDetail.host_display_name }} 发起</h3><p>{{ neverDetail.state }} · {{ neverDetail.round_number }} 轮</p><p class="muted">{{ dateTime(neverDetail.finished_at || neverDetail.created_at) }}</p><article class="record-card"><h3>玩家状态</h3><p v-for="player in neverDetail.players" :key="player.number">{{ player.number }}号 {{ player.display_name }} · {{ player.hearts }} / {{ neverDetail.initial_player_count + 2 }} 颗心 · {{ player.state }}</p></article><article v-for="round in neverDetail.rounds" :key="round.sequence" class="record-card drawer-section"><h3>第 {{ round.sequence }} 轮 · {{ round.speaker_number }}号 {{ round.speaker_display_name }}</h3><p>{{ round.statement_timed_out ? '发言超时' : round.statement || '未提交发言' }}</p><p v-for="(response,i) in round.responses" :key="i" class="record-sub">{{ response.player_number }}号 {{ response.display_name }}：{{ choices[response.choice] || response.choice }}</p><p v-if="!round.responses.length" class="muted">无回应</p></article></template>
+    <template v-if="detail"><h3>{{ teams(detail) }} · {{ score(detail) }}</h3><p>{{ detail.group_name }} · {{ detail.host_name }} 主持</p><p>比赛结果：{{ detail.teams.find(t=>t.id === detail?.champion_team_id)?.name || detail.finish_reason || detail.state }}</p><article v-for="team in detail.teams" :key="team.id" class="record-card drawer-section"><h3>{{ team.name || `队伍${team.slot}` }} · {{ team.series_wins }} 胜</h3><p>{{ team.members?.map(m=>m.display_name).join('、') || '暂无成员' }}</p></article><article v-for="series in detail.series" :key="series.sequence" class="record-card drawer-section"><h3>{{ series.is_tiebreaker ? '加时赛' : `第 ${series.sequence} 场` }} · {{ series.team1_wins }} : {{ series.team2_wins }}</h3><p>{{ series.team1_player || '待定' }} VS {{ series.team2_player || '待定' }}</p><p v-for="round in series.rounds" :key="round.sequence" class="record-sub">第 {{ round.sequence }} 局 · {{ round.result === 'draw' ? '平局' : round.result === 'won' ? '已决胜' : round.state }}</p><p v-if="!series.rounds.length" class="muted">暂无小局</p></article></template>
+    <template #footer><NButton @click="show = false">关闭</NButton></template>
+  </NDrawerContent></NDrawer>
+</template>
