@@ -27,7 +27,7 @@ def test_texas_holdem_migration_adds_group_scoped_tables_and_defaults(
     _revision_45_dependencies(database_url)
     command.stamp(config, "20260818_45")
 
-    command.upgrade(config, "head")
+    command.upgrade(config, "20260818_46")
 
     engine = create_engine(database_url)
     inspector = inspect(engine)

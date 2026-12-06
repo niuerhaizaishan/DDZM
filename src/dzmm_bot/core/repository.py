@@ -630,6 +630,8 @@ _BALANCE_SOURCE_LABELS = {
     "texas_holdem_buy_in": "德州扑克带入",
     "texas_holdem_refund": "德州扑克退款",
     "texas_holdem_settlement": "德州扑克结算",
+    "texas_holdem_brawl_exit_refund": "德州乱斗退赛返还",
+    "texas_holdem_brawl_exit_penalty": "德州退赛/踢出补扣罚金",
     "texas_holdem_abort_refund": "德州扑克作废退款",
     "dark_market_bid_hold": "暗网报价冻结",
     "dark_market_bid_refund": "暗网报价退款",
@@ -1834,6 +1836,18 @@ class TexasHoldemSettings:
     small_blind_percent: int
     big_blind_percent: int
     rake_percent: int
+    brawl_minimum_buy_in: int = 50
+    brawl_maximum_buy_in: int = 200
+    brawl_daily_start_limit: int = 1
+    brawl_blind_increase_hands: int = 2
+    deathmatch_daily_start_limit: int = 1
+    brawl_max_hands: int = 20
+    brawl_small_blind_percent: int = 5
+    brawl_big_blind_percent: int = 10
+    brawl_action_timeout_seconds: int = 60
+    brawl_timeout_kick_threshold: int = 3
+    brawl_exit_penalty_percent: int = 50
+
 
 
 @dataclass(frozen=True)
@@ -1845,6 +1859,8 @@ class TexasHoldemPlayerView:
     stack: int
     street_contribution: int
     total_contribution: int
+
+    consecutive_timeouts: int = 0
 
 
 @dataclass(frozen=True)
@@ -1861,6 +1877,7 @@ class TexasHoldemResult:
     remaining_stack: int = 0
     next_seat: int | None = None
     total_pot: int = 0
+    mode: str = "cash"
 
 
 @dataclass(frozen=True)
@@ -1877,6 +1894,12 @@ class TexasHoldemSummary:
     to_call: int = 0
     legal_actions: tuple[str, ...] = ()
     players: tuple[TexasHoldemPlayerView, ...] = ()
+    mode: str = "cash"
+    hand_number: int = 1
+    forfeit_pool: int = 0
+    brawl_max_hands: int = 20
+    small_blind: int = 0
+    big_blind: int = 0
 
 
 @dataclass(frozen=True)
@@ -2062,6 +2085,8 @@ class GameplayAdminParticipant:
     retired_at_round: int | None = None
     hearts: int | None = None
 
+    consecutive_timeouts: int = 0
+
 
 @dataclass(frozen=True)
 class GameplayAdminSummary:
@@ -2090,6 +2115,12 @@ class GameplayAdminSummary:
     current_speaker_name: str | None = None
     responded_count: int = 0
     expected_response_count: int = 0
+    hand_number: int = 1
+    forfeit_pool: int = 0
+
+    brawl_max_hands: int = 20
+    small_blind: int = 0
+    big_blind: int = 0
 
 
 def blame_settlement_template_values(
@@ -2848,7 +2879,7 @@ _COMMAND_DEFINITIONS = (
     ("/蹦蹦数字炸弹", "/蹦蹦数字炸弹；/蹦蹦数字炸弹 积分赛", "创建普通报名局，或创建固定8人、12轮积分赛"),
     ("/报数", "/报数 数字（仅私聊）", "提交蹦蹦数字炸弹本轮 1–100 整数"),
     ("/跳过", "/跳过 编号 [编号...]", "排除蹦蹦数字炸弹中尚未报数的参与者"),
-    ("/德州扑克", "/德州扑克 带入金额", "创建一局德州扑克现金桌报名"),
+    ("/德州扑克", "/德州扑克 带入金额；/德州扑克 乱斗 [金额]；/德州扑克 赌命 [金额]", "创建德州扑克现金桌、乱斗或赌命报名"),
     ("/看牌", "/看牌 [群序号]（仅私聊）", "私聊查看自己的德州扑克底牌"),
     ("/过牌", "/过牌", "德州扑克当前行动过牌"),
     ("/跟注", "/跟注", "德州扑克当前行动跟注"),
@@ -4505,35 +4536,39 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
 
     def get_random_event_settings(self) -> RandomEventSettings:
         with self._session() as session:
-            record = session.get(RandomEventSettingsRecord, 1)
-            if record is None:
-                record = RandomEventSettingsRecord(
-                    id=1,
-                    start_time=_DEFAULT_RANDOM_EVENT_START_TIME,
-                    end_time=_DEFAULT_RANDOM_EVENT_END_TIME,
-                    events_per_day=_DEFAULT_RANDOM_EVENT_COUNT,
-                    minimum_interval_minutes=_DEFAULT_RANDOM_EVENT_MINIMUM_INTERVAL_MINUTES,
-                    schedule_times=list(_DEFAULT_RANDOM_EVENT_TIMES),
-                    signup_notice_template=_DEFAULT_RANDOM_EVENT_SIGNUP_NOTICE_TEMPLATE,
-                    signup_timeout_minutes=_DEFAULT_RANDOM_EVENT_SIGNUP_TIMEOUT_MINUTES,
-                    reminder_interval_minutes=_DEFAULT_RANDOM_EVENT_REMINDER_INTERVAL_MINUTES,
-                    signup_allowed_commands=list(_DEFAULT_RANDOM_EVENT_SIGNUP_ALLOWED_COMMANDS),
-                    in_progress_allowed_commands=list(_DEFAULT_RANDOM_EVENT_IN_PROGRESS_ALLOWED_COMMANDS),
-                    blocked_message=_DEFAULT_RANDOM_EVENT_BLOCKED_MESSAGE,
-                    tipping_duration_seconds=_DEFAULT_RANDOM_EVENT_TIPPING_DURATION_SECONDS,
-                    vote_close_offset_minutes=(
-                        _DEFAULT_RANDOM_EVENT_VOTE_CLOSE_OFFSET_MINUTES
-                    ),
-                    vote_broadcast_interval_minutes=(
-                        _DEFAULT_RANDOM_EVENT_VOTE_BROADCAST_INTERVAL_MINUTES
-                    ),
-                    vote_random_candidates=_DEFAULT_RANDOM_EVENT_VOTE_RANDOM_CANDIDATES,
-                    vote_ad_slot_limit=_DEFAULT_RANDOM_EVENT_VOTE_AD_SLOT_LIMIT,
-                    vote_fallback_minutes=_DEFAULT_RANDOM_EVENT_VOTE_FALLBACK_MINUTES,
-                )
-                session.add(record)
-                session.flush()
-            return _random_event_settings(record)
+            return _random_event_settings(self._ensure_random_event_settings_record(session))
+
+    @staticmethod
+    def _ensure_random_event_settings_record(session: Session) -> RandomEventSettingsRecord:
+        record = session.get(RandomEventSettingsRecord, 1)
+        if record is None:
+            record = RandomEventSettingsRecord(
+                id=1,
+                start_time=_DEFAULT_RANDOM_EVENT_START_TIME,
+                end_time=_DEFAULT_RANDOM_EVENT_END_TIME,
+                events_per_day=_DEFAULT_RANDOM_EVENT_COUNT,
+                minimum_interval_minutes=_DEFAULT_RANDOM_EVENT_MINIMUM_INTERVAL_MINUTES,
+                schedule_times=list(_DEFAULT_RANDOM_EVENT_TIMES),
+                signup_notice_template=_DEFAULT_RANDOM_EVENT_SIGNUP_NOTICE_TEMPLATE,
+                signup_timeout_minutes=_DEFAULT_RANDOM_EVENT_SIGNUP_TIMEOUT_MINUTES,
+                reminder_interval_minutes=_DEFAULT_RANDOM_EVENT_REMINDER_INTERVAL_MINUTES,
+                signup_allowed_commands=list(_DEFAULT_RANDOM_EVENT_SIGNUP_ALLOWED_COMMANDS),
+                in_progress_allowed_commands=list(_DEFAULT_RANDOM_EVENT_IN_PROGRESS_ALLOWED_COMMANDS),
+                blocked_message=_DEFAULT_RANDOM_EVENT_BLOCKED_MESSAGE,
+                tipping_duration_seconds=_DEFAULT_RANDOM_EVENT_TIPPING_DURATION_SECONDS,
+                vote_close_offset_minutes=(
+                    _DEFAULT_RANDOM_EVENT_VOTE_CLOSE_OFFSET_MINUTES
+                ),
+                vote_broadcast_interval_minutes=(
+                    _DEFAULT_RANDOM_EVENT_VOTE_BROADCAST_INTERVAL_MINUTES
+                ),
+                vote_random_candidates=_DEFAULT_RANDOM_EVENT_VOTE_RANDOM_CANDIDATES,
+                vote_ad_slot_limit=_DEFAULT_RANDOM_EVENT_VOTE_AD_SLOT_LIMIT,
+                vote_fallback_minutes=_DEFAULT_RANDOM_EVENT_VOTE_FALLBACK_MINUTES,
+            )
+            session.add(record)
+            session.flush()
+        return record
 
     def set_random_event_settings(
         self,
@@ -5907,6 +5942,13 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
                     "当前赛制：积分赛；"
                     f"当前轮次：{summary.round_number}/{summary.maximum_rounds}"
                 )
+        if "texas_holdem" in topic_set:
+            settings = self.get_texas_holdem_settings()
+            lines.append(
+                f"德州扑克乱斗/赌命：盲注按原始带入 {settings.brawl_small_blind_percent}%/"
+                f"{settings.brawl_big_blind_percent}%向上取整，不涨盲、无前注、自由加注；"
+                "创建牌局时冻结比例，后续后台修改不影响已有牌局。"
+            )
         if "player_activity" in topic_set:
             facts = self.list_ai_activity_facts(platform_id)
             lines.extend(
@@ -7593,7 +7635,7 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
                             ("dealing", "preflop", "flop", "turn", "river")
                         ),
                         TexasHoldemPlayerRecord.state.not_in(
-                            ("left", "finished", "cancelled")
+                            ("left", "finished", "cancelled", "eliminated", "withdrawn", "kicked")
                         ),
                     )
                 )
@@ -11244,6 +11286,19 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
                 small_blind_percent=record.small_blind_percent,
                 big_blind_percent=record.big_blind_percent,
                 rake_percent=rake_percent,
+                brawl_minimum_buy_in=record.brawl_minimum_buy_in,
+                brawl_maximum_buy_in=record.brawl_maximum_buy_in,
+                brawl_daily_start_limit=record.brawl_daily_start_limit,
+                brawl_blind_increase_hands=record.brawl_blind_increase_hands,
+                deathmatch_daily_start_limit=record.deathmatch_daily_start_limit,
+                brawl_max_hands=record.brawl_max_hands,
+                brawl_small_blind_percent=record.brawl_small_blind_percent,
+                brawl_big_blind_percent=record.brawl_big_blind_percent,
+                brawl_action_timeout_seconds=record.brawl_action_timeout_seconds,
+                brawl_timeout_kick_threshold=record.brawl_timeout_kick_threshold,
+                brawl_exit_penalty_percent=record.brawl_exit_penalty_percent,
+
+
             )
 
     def set_texas_holdem_settings(
@@ -11260,6 +11315,18 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
         small_blind_percent: int,
         big_blind_percent: int,
         rake_percent: int,
+        brawl_minimum_buy_in: int | None = None,
+        brawl_maximum_buy_in: int | None = None,
+        brawl_daily_start_limit: int | None = None,
+        brawl_blind_increase_hands: int | None = None,
+        deathmatch_daily_start_limit: int | None = None,
+        brawl_max_hands: int | None = None,
+        brawl_small_blind_percent: int | None = None,
+        brawl_big_blind_percent: int | None = None,
+        brawl_action_timeout_seconds: int | None = None,
+        brawl_timeout_kick_threshold: int | None = None,
+        brawl_exit_penalty_percent: int | None = None,
+
     ) -> TexasHoldemSettings:
         if not isinstance(enabled, bool):
             raise ValueError("启用状态必须是布尔值")
@@ -11284,6 +11351,38 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
                 record = session.get(TexasHoldemSettingsRecord, 1)
                 if record is None:
                     raise RuntimeError("德州扑克设置消失")
+                brawl_values = {
+                    "brawl_minimum_buy_in": brawl_minimum_buy_in,
+                    "brawl_maximum_buy_in": brawl_maximum_buy_in,
+                    "brawl_daily_start_limit": brawl_daily_start_limit,
+                    "brawl_blind_increase_hands": brawl_blind_increase_hands,
+                    "deathmatch_daily_start_limit": deathmatch_daily_start_limit,
+                    "brawl_max_hands": brawl_max_hands,
+                    "brawl_small_blind_percent": brawl_small_blind_percent,
+                    "brawl_big_blind_percent": brawl_big_blind_percent,
+                    "brawl_action_timeout_seconds": brawl_action_timeout_seconds,
+                    "brawl_timeout_kick_threshold": brawl_timeout_kick_threshold,
+                    "brawl_exit_penalty_percent": brawl_exit_penalty_percent,
+
+                }
+                for key, value in brawl_values.items():
+                    if value is None:
+                        brawl_values[key] = getattr(record, key)
+                    elif type(value) is not int:
+                        raise ValueError("乱斗设置必须是整数")
+                if not (1 <= brawl_values["brawl_minimum_buy_in"] <= brawl_values["brawl_maximum_buy_in"] <= 99999
+                        and 1 <= brawl_values["brawl_daily_start_limit"] <= 100
+                        and 1 <= brawl_values["brawl_blind_increase_hands"] <= 100):
+                    raise ValueError("乱斗设置范围无效")
+                if not (1 <= brawl_values["deathmatch_daily_start_limit"] <= 100
+                        and 0 <= brawl_values["brawl_max_hands"] <= 100
+                        and 1 <= brawl_values["brawl_small_blind_percent"] < brawl_values["brawl_big_blind_percent"] <= 100
+                        and 10 <= brawl_values["brawl_action_timeout_seconds"] <= 3600
+                        and 0 <= brawl_values["brawl_timeout_kick_threshold"] <= 10
+                        and 0 <= brawl_values["brawl_exit_penalty_percent"] <= 100):
+                    raise ValueError("乱斗/赌命设置范围无效")
+                for key, value in brawl_values.items():
+                    setattr(record, key, value)
                 record.enabled = enabled
                 record.minimum_players = minimum_players
                 record.maximum_players = maximum_players
@@ -11311,20 +11410,25 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
         return Card(str(payload["suit"]), int(payload["rank"]))
 
     def _active_texas_holdem_game(
-        self, session: Session, group_chat_id: UUID
+        self, session: Session, group_chat_id: UUID, *, lock: bool = True
     ) -> TexasHoldemGameRecord | None:
-        return session.scalar(
+        if lock:
+            self._lock_gameplay_gate(session)
+        statement = (
             select(TexasHoldemGameRecord)
             .where(
                 TexasHoldemGameRecord.group_chat_id == group_chat_id,
                 TexasHoldemGameRecord.active_key == "global",
             )
-            .with_for_update()
         )
+        if lock:
+            statement = statement.with_for_update()
+        return session.scalar(statement)
 
     def _texas_players(
         self, session: Session, game_id: UUID, *, lock: bool = False
     ) -> list[tuple[TexasHoldemPlayerRecord, UserRecord]]:
+        """All entrants except signup departures, including eliminated/withdrawn rows."""
         statement = (
             select(TexasHoldemPlayerRecord, UserRecord)
             .join(UserRecord, UserRecord.id == TexasHoldemPlayerRecord.user_id)
@@ -11342,15 +11446,134 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
             statement = statement.with_for_update(of=TexasHoldemPlayerRecord)
         return list(session.execute(statement))
 
+    def _texas_hand_players(
+        self, session: Session, game: TexasHoldemGameRecord, *, lock: bool = False,
+    ) -> list[tuple[TexasHoldemPlayerRecord, UserRecord]]:
+        """Current hand's fixed seats, including withdrawn contributors to its pots."""
+        rows = self._texas_players(session, game.id, lock=lock)
+        return [row for row in rows if not game.hand_seats or row[0].seat_number in game.hand_seats]
+
+    @staticmethod
+    def _texas_survivors(
+        rows: list[tuple[TexasHoldemPlayerRecord, UserRecord]],
+    ) -> list[tuple[TexasHoldemPlayerRecord, UserRecord]]:
+        return [row for row in rows
+                if row[0].state not in {"left", "eliminated", "withdrawn", "kicked", "finished", "cancelled"} and row[0].stack > 0]
+
+    def _cancel_texas_private_delivery(
+        self, session: Session, player: TexasHoldemPlayerRecord,
+    ) -> None:
+        if player.private_outbound_id is not None:
+            # A worker may already hold a leased outbound lock before taking the
+            # player/game locks. Leave that lease alone and detach its callback.
+            session.execute(
+                update(OutboundRecord)
+                .where(
+                    OutboundRecord.id == player.private_outbound_id,
+                    OutboundRecord.status == "pending",
+                )
+                .values(status="cancelled", lease_worker_id=None,
+                        lease_token=None, lease_expires_at=None)
+            )
+            player.private_outbound_id = None
+            player.private_delivery_state = None
+
+    @staticmethod
+    def _texas_action_timeout(game: TexasHoldemGameRecord) -> int:
+        return (game.action_timeout_seconds_snapshot if game.mode == "cash"
+                else game.brawl_action_timeout_seconds_snapshot)
+
+    @staticmethod
+    def _texas_mode_label(game: TexasHoldemGameRecord) -> str:
+        if game.mode == "cash":
+            return "现金桌"
+        if game.mode == "deathmatch":
+            return f"赌命（第{game.hand_number}手）"
+        limit = game.brawl_max_hands_snapshot
+        return f"乱斗（第{game.hand_number}/{limit}手）" if limit else f"乱斗（第{game.hand_number}手，不限手数）"
+
+    @staticmethod
+    def _texas_brawl_blinds(game: TexasHoldemGameRecord) -> tuple[int, int]:
+        sb = max(1, (game.buy_in * game.brawl_small_blind_percent_snapshot + 99) // 100)
+        bb = max(2, (game.buy_in * game.brawl_big_blind_percent_snapshot + 99) // 100)
+        if game.buy_in >= 2:
+            bb = min(game.buy_in, bb)
+            sb = max(1, min(sb, bb - 1))
+        return sb, bb
+
+    def _deal_texas_hand(
+        self, session: Session, game: TexasHoldemGameRecord,
+        rows: list[tuple[TexasHoldemPlayerRecord, UserRecord]], now: datetime,
+    ) -> tuple[UUID, ...]:
+        rows = sorted(self._texas_survivors(rows), key=lambda row: row[0].seat_number)
+        seats = [player.seat_number for player, _ in rows]
+        game.hand_seats = seats
+        deck = list(build_deck())
+        self._texas_holdem_random.shuffle(deck)
+        layout = deal_layout(deck, len(rows))
+        game.deck = [self._texas_card_payload(card) for card in deck]
+        game.board = []
+        game.state = "dealing"
+        game.street = "preflop"
+        game.current_seat = None
+        game.action_deadline = None
+        next_seat = lambda seat: next((item for item in seats if item > seat), seats[0])
+        game.small_blind_seat = game.button_seat if len(seats) == 2 else next_seat(game.button_seat)
+        game.big_blind_seat = next_seat(game.small_blind_seat)
+        if game.mode in {"brawl", "deathmatch"}:
+            game.small_blind_amount, game.big_blind_amount = self._texas_brawl_blinds(game)
+        else:
+            game.small_blind_amount = max(1, (game.buy_in * game.small_blind_percent_snapshot + 99) // 100)
+            game.big_blind_amount = max(2, (game.buy_in * game.big_blind_percent_snapshot + 99) // 100)
+        game.current_bet = game.big_blind_amount
+        game.last_full_raise = game.big_blind_amount
+        outbound_ids = []
+        for (player, user), hole in zip(rows, layout.hole_cards, strict=True):
+            self._cancel_texas_private_delivery(session, player)
+            player.hole_cards = [self._texas_card_payload(card) for card in hole]
+            blind = game.small_blind_amount if player.seat_number == game.small_blind_seat else (
+                game.big_blind_amount if player.seat_number == game.big_blind_seat else 0)
+            blind = min(blind, player.stack)
+            player.stack -= blind
+            player.street_contribution = blind
+            player.total_contribution = blind
+            player.state = "all_in" if player.stack == 0 else "active"
+            player.acted = False
+            player.raise_open = player.state == "active"
+            player.private_delivery_state = "pending"
+            direct_room = session.scalar(select(DirectChatRecord.chatroom_id).where(
+                DirectChatRecord.platform_user_id == user.platform_id))
+            if direct_room is None:
+                raise RuntimeError("德州玩家私聊房间缺失")
+            hand_label = self._texas_mode_label(game) + "｜"
+            outbound = self.enqueue_system_outbound(
+                f"【德州扑克】{hand_label}你的底牌："
+                + " ".join(format_card(card) for card in hole)
+                + "。可在私聊发送 /看牌 再次查看。",
+                destination_chatroom_id=direct_room, delivery_kind="texas_holdem_card",
+            )
+            outbound.group_chat_id = None
+            player.private_outbound_id = outbound.id
+            outbound_ids.append(outbound.id)
+        if game.mode != "cash" and sum(player.stack > 0 for player, _ in rows) <= 1:
+            game.current_bet = max(player.street_contribution for player, _ in rows)
+        return tuple(outbound_ids)
+
     def start_texas_holdem_signup(
         self,
         platform_id: str,
         buy_in: int,
         now: datetime,
         group_chat_id: UUID = PRIMARY_GROUP_CHAT_ID,
+        *, mode: str = "cash",
     ) -> TexasHoldemResult:
         now = now.astimezone(BEIJING)
         settings = self.get_texas_holdem_settings()
+        if mode not in {"cash", "brawl", "deathmatch"}:
+            return TexasHoldemResult("invalid_mode")
+        minimum = settings.brawl_minimum_buy_in if mode != "cash" else settings.minimum_buy_in
+        maximum = settings.brawl_maximum_buy_in if mode != "cash" else settings.maximum_buy_in
+        daily_limit = {"cash": settings.daily_start_limit, "brawl": settings.brawl_daily_start_limit, "deathmatch": settings.deathmatch_daily_start_limit}[mode]
         with self.transaction():
             with self._session() as session:
                 self._lock_gameplay_gate(session)
@@ -11367,7 +11590,7 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
                 if not settings.enabled or (group is not None and not group.games_enabled):
                     return TexasHoldemResult("disabled")
                 if isinstance(buy_in, bool) or not isinstance(buy_in, int) or not (
-                    settings.minimum_buy_in <= buy_in <= settings.maximum_buy_in
+                    minimum <= buy_in <= maximum
                 ):
                     return TexasHoldemResult("invalid_buy_in")
                 if not self._has_direct_chat(session, platform_id):
@@ -11380,10 +11603,11 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
                     select(TexasHoldemDailyStartRecord.count).where(
                         TexasHoldemDailyStartRecord.user_id == user.id,
                         TexasHoldemDailyStartRecord.play_date == now.date(),
+                        TexasHoldemDailyStartRecord.mode == mode,
                     )
                 )
                 if (
-                    int(daily_count or 0) >= settings.daily_start_limit
+                    int(daily_count or 0) >= daily_limit
                     and not self._has_multiplayer_bonus(session, user.id, now.date())
                 ):
                     return TexasHoldemResult("daily_limit")
@@ -11395,9 +11619,18 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
                     state="signup",
                     active_key="global",
                     buy_in=buy_in,
+                    mode=mode,
+                    brawl_blind_increase_hands_snapshot=settings.brawl_blind_increase_hands,
+                    brawl_max_hands_snapshot=settings.brawl_max_hands,
+                    brawl_small_blind_percent_snapshot=settings.brawl_small_blind_percent,
+                    brawl_big_blind_percent_snapshot=settings.brawl_big_blind_percent,
+                    brawl_action_timeout_seconds_snapshot=settings.brawl_action_timeout_seconds,
+                    brawl_timeout_kick_threshold_snapshot=settings.brawl_timeout_kick_threshold,
+                    brawl_exit_penalty_percent_snapshot=settings.brawl_exit_penalty_percent,
+
                     minimum_players_snapshot=settings.minimum_players,
                     maximum_players_snapshot=settings.maximum_players,
-                    daily_start_limit_snapshot=settings.daily_start_limit,
+                    daily_start_limit_snapshot=daily_limit,
                     action_timeout_seconds_snapshot=settings.action_timeout_seconds,
                     small_blind_percent_snapshot=settings.small_blind_percent,
                     big_blind_percent_snapshot=settings.big_blind_percent,
@@ -11432,6 +11665,7 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
         now = now.astimezone(BEIJING)
         with self.transaction():
             with self._session() as session:
+                self._lock_gameplay_gate(session)
                 game = self._active_texas_holdem_game(session, group_chat_id)
                 if game is None or game.state != "signup":
                     return TexasHoldemResult("no_game")
@@ -11500,10 +11734,22 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
         platform_id: str,
         now: datetime,
         group_chat_id: UUID = PRIMARY_GROUP_CHAT_ID,
+        *, inbound_message_id: UUID | str | None = None,
     ) -> TexasHoldemResult:
         now = now.astimezone(BEIJING)
         with self.transaction():
             with self._session() as session:
+                self._lock_gameplay_gate(session)
+                if isinstance(inbound_message_id, str):
+                    inbound_message_id = session.scalar(select(InboundRecord.id).where(
+                        InboundRecord.platform_message_id == inbound_message_id,
+                        InboundRecord.group_chat_id == group_chat_id,
+                        InboundRecord.sender_platform_id == platform_id,
+                    ))
+                if inbound_message_id is not None and session.scalar(
+                    select(TexasHoldemActionRecord.id).where(
+                        TexasHoldemActionRecord.inbound_message_id == inbound_message_id)) is not None:
+                    return TexasHoldemResult("duplicate")
                 game = self._active_texas_holdem_game(session, group_chat_id)
                 if game is None:
                     return TexasHoldemResult("no_game")
@@ -11518,8 +11764,11 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
                     .with_for_update(of=TexasHoldemPlayerRecord)
                 ).first()
                 if row is None:
-                    return TexasHoldemResult("not_participant", game.id)
+                    return TexasHoldemResult("not_participant", game.id, mode=game.mode)
                 player, user = row
+                if game.state != "signup" and game.mode in {"brawl", "deathmatch"}:
+                    return replace(self._withdraw_texas_brawl(
+                        session, game, player, user, inbound_message_id, now), mode=game.mode)
                 if game.state != "signup":
                     if player.seat_number != game.current_seat:
                         if player.state not in {"active", "all_in"}:
@@ -11545,7 +11794,66 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
                     game.active_key = None
                     game.finish_reason = "cancelled"
                     game.finished_at = now
-                return TexasHoldemResult("signup_left", game.id, count)
+                return TexasHoldemResult("signup_left", game.id, count, mode=game.mode)
+
+    def _withdraw_texas_brawl(
+        self, session: Session, game: TexasHoldemGameRecord,
+        player: TexasHoldemPlayerRecord, user: UserRecord,
+        inbound_message_id: UUID | None, now: datetime,
+        *, kicked: bool = False,
+    ) -> TexasHoldemResult:
+        if game.state not in {"dealing", "preflop", "flop", "turn", "river"} or player.state not in {"active", "all_in", "folded"}:
+            return TexasHoldemResult("cannot_act", game.id)
+        # Committed chips stay in the pot; only the remaining stack can be forfeited.
+        penalty_limit = (player.original_buy_in * game.brawl_exit_penalty_percent_snapshot + 99) // 100
+        penalty = min(player.stack, penalty_limit)
+        refund = player.stack - penalty
+        if refund:
+            self._apply_balance_change(user, refund, "texas_holdem_brawl_exit_refund", now)
+        game.forfeit_pool += penalty
+        player.exit_refund_amount = refund
+        player.exit_penalty_amount = penalty
+        player.stack = 0
+        player.state = "kicked" if kicked else "withdrawn"
+        player.left_at = now
+        player.eliminated_hand = game.hand_number
+        player.acted = True
+        player.raise_open = False
+        all_rows = self._texas_players(session, game.id, lock=True)
+        # An all-in opponent remains a tournament participant until this hand resolves.
+        player.finish_rank = sum(record.state not in {"left", "eliminated", "withdrawn", "kicked", "finished", "cancelled"}
+                                 for record, _ in all_rows) + 1
+        self._cancel_texas_private_delivery(session, player)
+        session.add(TexasHoldemActionRecord(
+            game_id=game.id, hand_number=game.hand_number, user_id=user.id,
+            inbound_message_id=inbound_message_id, street=game.street or game.state,
+            action="timeout_kick" if kicked else "withdraw", committed_amount=0, created_at=now))
+        rows = self._texas_hand_players(session, game, lock=True)
+        remaining = [row for row in rows if row[0].state in {"active", "all_in"}]
+        reason = "连续超时踢出" if kicked else "退出整场"
+        message = (f"{user.display_name}{reason}（{self._texas_mode_label(game)}）："
+                   f"返还{refund}摸鱼币，罚金{penalty}进入罚金池。")
+        if len(remaining) == 1:
+            result = self._settle_texas_holdem(session, game, rows, now, reason="last_player")
+        elif not remaining:
+            result = self._settle_texas_holdem(session, game, rows, now, reason="no_contenders")
+        elif game.state == "dealing":
+            sent = next((record for record, _ in remaining if record.private_delivery_state == "sent"), None)
+            if sent is not None:
+                self._record_texas_card_delivery(session, sent, now)
+            result = TexasHoldemResult("withdrawn", game.id)
+        else:
+            pending = sorted(record.seat_number for record, _ in remaining
+                             if record.state == "active" and record.stack > 0
+                             and (not record.acted or record.street_contribution < game.current_bet))
+            if not pending:
+                result = self._advance_texas_street(session, game, rows, now)
+            else:
+                if game.current_seat not in pending:
+                    game.current_seat = next((seat for seat in pending if seat > (game.current_seat or 0)), pending[0])
+                    game.action_deadline = now + timedelta(seconds=self._texas_action_timeout(game))
+                result = TexasHoldemResult("withdrawn", game.id, public_message=self._texas_action_prompt(session, game, rows))
+        return replace(result, public_message=message + ("\n\n" + result.public_message if result.public_message else ""))
 
     def start_texas_holdem_hand(
         self,
@@ -11556,6 +11864,7 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
         now = now.astimezone(BEIJING)
         with self.transaction():
             with self._session() as session:
+                self._lock_gameplay_gate(session)
                 game = self._active_texas_holdem_game(session, group_chat_id)
                 if game is None or game.state != "signup":
                     return TexasHoldemResult("cannot_start")
@@ -11589,6 +11898,7 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
                     .where(
                         TexasHoldemDailyStartRecord.user_id == game.creator_user_id,
                         TexasHoldemDailyStartRecord.play_date == now.date(),
+                        TexasHoldemDailyStartRecord.mode == game.mode,
                     )
                     .with_for_update()
                 )
@@ -11603,70 +11913,12 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
                 game.start_quota_source = "base" if use_base_quota else "bonus"
                 game.rake_percent_snapshot = self.get_texas_holdem_settings().rake_percent
 
-                deck = list(build_deck())
-                self._texas_holdem_random.shuffle(deck)
                 self._texas_holdem_random.shuffle(rows)
-                layout = deal_layout(deck, len(rows))
-                game.deck = [self._texas_card_payload(card) for card in deck]
-                game.board = []
-                game.state = "dealing"
-                game.street = "preflop"
-                seats = tuple(range(1, len(rows) + 1))
-                game.button_seat = self._texas_holdem_random.randrange(len(seats)) + 1
-                next_seat = lambda seat: seats[(seats.index(seat) + 1) % len(seats)]
-                if len(seats) == 2:
-                    game.small_blind_seat = game.button_seat
-                    game.big_blind_seat = next_seat(game.button_seat)
-                else:
-                    game.small_blind_seat = next_seat(game.button_seat)
-                    game.big_blind_seat = next_seat(game.small_blind_seat)
-                game.small_blind_amount = max(
-                    1,
-                    (
-                        game.buy_in * game.small_blind_percent_snapshot + 99
-                    )
-                    // 100,
-                )
-                game.big_blind_amount = max(
-                    2,
-                    (game.buy_in * game.big_blind_percent_snapshot + 99) // 100,
-                )
-                game.current_bet = game.big_blind_amount
-                game.last_full_raise = game.big_blind_amount
-                game.started_at = now
-                outbound_ids: list[UUID] = []
-                for seat, ((player, user), hole_cards) in enumerate(
-                    zip(rows, layout.hole_cards, strict=True), start=1
-                ):
+                for seat, (player, _) in enumerate(rows, start=1):
                     player.seat_number = seat
-                    player.hole_cards = [
-                        self._texas_card_payload(card) for card in hole_cards
-                    ]
-                    player.state = "active"
-                    player.private_delivery_state = "pending"
-                    blind = (
-                        game.small_blind_amount
-                        if seat == game.small_blind_seat
-                        else game.big_blind_amount
-                        if seat == game.big_blind_seat
-                        else 0
-                    )
-                    blind = min(blind, player.stack)
-                    player.stack -= blind
-                    player.street_contribution = blind
-                    player.total_contribution = blind
-                    if player.stack == 0:
-                        player.state = "all_in"
-                    outbound = self.enqueue_system_outbound(
-                        "【德州扑克】你的底牌："
-                        + " ".join(format_card(card) for card in hole_cards)
-                        + "。可在私聊发送 /看牌 再次查看。",
-                        destination_chatroom_id=direct_rooms[user.platform_id],
-                        delivery_kind="texas_holdem_card",
-                    )
-                    outbound.group_chat_id = None
-                    player.private_outbound_id = outbound.id
-                    outbound_ids.append(outbound.id)
+                game.button_seat = self._texas_holdem_random.randrange(len(rows)) + 1
+                game.started_at = now
+                outbound_ids = self._deal_texas_hand(session, game, rows, now)
                 if use_base_quota:
                     if creator_start is None:
                         session.add(
@@ -11674,6 +11926,7 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
                                 user_id=game.creator_user_id,
                                 play_date=now.date(),
                                 count=1,
+                                mode=game.mode,
                             )
                         )
                     else:
@@ -11697,20 +11950,18 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
         player: TexasHoldemPlayerRecord,
         now: datetime,
     ) -> None:
+        if player.private_outbound_id is None or player.state not in {"active", "all_in"}:
+            return
         game = session.get(TexasHoldemGameRecord, player.game_id, with_for_update=True)
-        if game is None or game.state != "dealing":
+        if (game is None or game.state != "dealing"
+                or player.state not in {"active", "all_in"}
+                or (game.hand_seats and player.seat_number not in game.hand_seats)):
             return
         player.private_delivery_state = "sent"
-        pending = session.scalar(
-            select(func.count(TexasHoldemPlayerRecord.id)).where(
-                TexasHoldemPlayerRecord.game_id == game.id,
-                TexasHoldemPlayerRecord.state != "left",
-                TexasHoldemPlayerRecord.private_delivery_state != "sent",
-            )
-        )
-        if int(pending or 0) != 0:
+        rows = self._texas_hand_players(session, game)
+        if any(record.private_delivery_state != "sent" for record, _ in rows
+               if record.state in {"active", "all_in"}):
             return
-        rows = self._texas_players(session, game.id)
         seats = tuple(
             record.seat_number
             for record, _ in rows
@@ -11724,6 +11975,9 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
             and record.stack > 0
             and record.seat_number is not None
         )
+        delivered_label = self._texas_mode_label(game)
+        delivered_hand = game.hand_number
+        delivered_blinds = (game.small_blind_amount, game.big_blind_amount)
         game.state = "preflop"
         can_run_out = not actionable or (
             len(actionable) == 1
@@ -11734,15 +11988,18 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
             ) >= game.current_bet
         )
         result = None
-        if can_run_out:
+        if len(seats) == 1:
+            result = self._settle_texas_holdem(session, game, rows, now, reason="last_player")
+        elif can_run_out:
             result = self._advance_texas_street(session, game, rows, now)
         else:
-            first = preflop_first_seat(seats, game.button_seat or 1)
-            while first not in actionable:
-                first = seats[(seats.index(first) + 1) % len(seats)]
+            # A withdrawal during delivery must not change this hand's original blind order.
+            dealt_seats = tuple(game.hand_seats or [record.seat_number for record, _ in rows])
+            first = preflop_first_seat(dealt_seats, game.button_seat or 1)
+            first = next((seat for seat in sorted(actionable) if seat >= first), min(actionable))
             game.current_seat = first
             game.action_deadline = now + timedelta(
-                seconds=game.action_timeout_seconds_snapshot
+                seconds=self._texas_action_timeout(game)
             )
         group = session.get(GroupChatRecord, game.group_chat_id)
         if group is not None and group.chatroom_id is not None:
@@ -11763,10 +12020,11 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
                     delivery_key=group.chatroom_id,
                     delivery_kind="group",
                     text=(
-                        "【德州扑克】底牌已全部送达，进入翻牌前。\n"
-                        f"座位：{roster}\n"
-                        f"小盲 {game.small_blind_amount}，大盲 {game.big_blind_amount}"
-                        f"\n\n{action_text}"
+                        (f"【德州扑克{delivered_label}】第{delivered_hand}手底牌已全部送达。\n"
+                         if game.mode in {"brawl", "deathmatch"} else "【德州扑克】底牌已全部送达，进入翻牌前。\n")
+                        + f"座位：{roster}\n"
+                        + f"小盲 {delivered_blinds[0]}，大盲 {delivered_blinds[1]}"
+                        + f"\n\n{action_text}"
                     ),
                     created_at=now,
                     updated_at=now,
@@ -11784,7 +12042,7 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
                     seat=player.seat_number or 0,
                     stack=player.stack,
                     street_bet=player.street_contribution,
-                    folded=player.state == "folded",
+                    folded=player.state not in {"active", "all_in"},
                     all_in=player.state == "all_in",
                 )
                 for player, _ in rows
@@ -11846,8 +12104,8 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
                 f"/跟注 —— 投入{to_call}，补到本轮{game.current_bet}"
             )
         maximum_target = player.street_contribution + player.stack
-        minimum_raise_target = game.current_bet + game.last_full_raise
-        if player.raise_open and maximum_target >= minimum_raise_target:
+        minimum_raise_target = game.current_bet + (1 if game.mode != "cash" else game.last_full_raise)
+        if (player.raise_open or game.mode != "cash") and maximum_target >= minimum_raise_target:
             actions.append(
                 f"/加注 {minimum_raise_target} —— "
                 f"最低加到本轮总额{minimum_raise_target}"
@@ -11859,13 +12117,17 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
         actions.extend(
             (
                 "/弃牌 —— 放弃本手，已投入筹码不退",
-                "/退出 —— 效果与弃牌相同",
+                (f"/退出 —— 离桌，扣原始带入{game.brawl_exit_penalty_percent_snapshot}%（不足则扣完剩余筹码）"
+                 if game.mode in {"brawl", "deathmatch"} else "/退出 —— 效果与弃牌相同"),
             )
         )
         timeout_action = "自动弃牌" if to_call else "自动过牌"
         return (
-            f"【轮到行动｜{street_name}】\n"
-            f"{player.seat_number}号 {user.display_name}\n\n"
+            (f"【轮到行动｜{street_name}】\n" if game.mode == "cash"
+             else f"【{self._texas_mode_label(game)}｜{street_name}｜轮到行动】\n")
+            + (f"盲注按带入 {game.brawl_small_blind_percent_snapshot}%/{game.brawl_big_blind_percent_snapshot}%（本桌 {game.small_blind_amount}/{game.big_blind_amount}），不涨盲、无前注｜自由加注（+1也可）\n" if game.mode != "cash" else "")
+            +
+            f"当前：轮到 {player.seat_number} 号 {user.display_name}\n\n"
             f"底池：{sum(record.total_contribution for record, _ in rows)}{currency}\n"
             f"本轮最高下注：{game.current_bet}\n"
             f"你已投入：{player.street_contribution}\n"
@@ -11873,7 +12135,7 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
             f"剩余筹码：{player.stack}\n\n"
             "可操作：\n"
             + "\n".join(actions)
-            + f"\n\n请在{game.action_timeout_seconds_snapshot}秒内行动；"
+            + f"\n\n请在{self._texas_action_timeout(game)}秒内行动；"
             f"超时将{timeout_action}。"
         )
 
@@ -11886,7 +12148,7 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
             raise RuntimeError("德州牌堆缺失")
         return deal_layout(
             tuple(self._texas_card_from_payload(card) for card in game.deck),
-            player_count,
+            len(game.hand_seats) if game.hand_seats else player_count,
         )
 
     def _settle_texas_holdem(
@@ -11900,17 +12162,18 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
     ) -> TexasHoldemResult:
         if game.settlement_complete:
             return TexasHoldemResult("settled", game.id)
+        rows = self._texas_hand_players(session, game, lock=True)
         contributions = {
             player.seat_number or 0: player.total_contribution for player, _ in rows
         }
         folded = {
             player.seat_number or 0
             for player, _ in rows
-            if player.state == "folded"
+            if player.state not in {"active", "all_in"}
         }
         pots = build_side_pots(contributions, folded)
         winnings = {player.seat_number or 0: 0 for player, _ in rows}
-        active_rows = [row for row in rows if row[0].state != "folded"]
+        active_rows = [row for row in rows if row[0].state in {"active", "all_in"}]
         showdown = len(active_rows) > 1
         ranks: dict[int, object] = {}
         best_five: dict[int, tuple[Card, ...]] = {}
@@ -11929,27 +12192,82 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
                 best_five[player.seat_number] = cards
         for index, pot in enumerate(pots, start=1):
             if showdown:
-                best = max(ranks[seat] for seat in pot.eligible_seats)
+                best = max(ranks[seat] for seat in (pot.eligible_seats or tuple(ranks)))
                 winners = tuple(
-                    seat for seat in pot.eligible_seats if ranks[seat] == best
+                    seat for seat in (pot.eligible_seats or tuple(ranks)) if ranks[seat] == best
                 )
-            else:
+            elif active_rows:
                 winners = (active_rows[0][0].seat_number or 0,)
-            share, remainder = divmod(pot.amount, len(winners))
+            else:
+                winners = ()
+                game.forfeit_pool += pot.amount
+            share, remainder = divmod(pot.amount, len(winners)) if winners else (0, 0)
             for seat in winners:
                 winnings[seat] += share
-            clockwise = sorted(winners, key=lambda seat: ((seat - (game.button_seat or 1) - 1) % len(rows)))
+            clockwise = sorted(winners, key=lambda seat: (seat <= (game.button_seat or 1), seat))
             for seat in clockwise[:remainder]:
                 winnings[seat] += 1
             session.add(
                 TexasHoldemPotRecord(
                     game_id=game.id,
+                    hand_number=game.hand_number,
                     pot_number=index,
                     amount=pot.amount,
                     eligible_seats=list(pot.eligible_seats),
                     winner_seats=list(winners),
                 )
             )
+        if game.mode in {"brawl", "deathmatch"}:
+            details = []
+            for player, user in active_rows:
+                seat = player.seat_number
+                if showdown:
+                    details.append(f"{user.display_name}："
+                                   + " ".join(format_card(self._texas_card_from_payload(card)) for card in player.hole_cards or [])
+                                   + f"（{ranks[seat].category_name}；最佳五张："
+                                    + " ".join(format_card(card) for card in best_five[seat]) + "）")
+            message = f"【{self._texas_mode_label(game)}结算】"
+            if showdown:
+                message += "\n公共牌：" + " ".join(format_card(card) for card in board) + "\n" + "\n".join(details)
+            elif active_rows:
+                message += f"{active_rows[0][1].display_name}成为最后未弃牌玩家并赢得底池。"
+            else:
+                message += "本手无人争池，底池转入罚金池。"
+            for player, user in rows:
+                player.stack += winnings[player.seat_number or 0]
+                if winnings[player.seat_number or 0]:
+                    message += f"\n{user.display_name}赢得{winnings[player.seat_number or 0]}筹码"
+                player.street_contribution = player.total_contribution = 0
+                player.acted = False
+                player.raise_open = False
+                player.hole_cards = None
+                self._cancel_texas_private_delivery(session, player)
+            all_rows = self._texas_players(session, game.id, lock=True)
+            survivors = self._texas_survivors(all_rows)
+            eliminated = [row for row in all_rows if row[0].state not in {"eliminated", "withdrawn", "kicked", "left"} and row[0].stack == 0]
+            for index, (player, user) in enumerate(eliminated):
+                player.state = "eliminated"
+                player.eliminated_hand = game.hand_number
+                player.finish_rank = len(survivors) + index + 1
+                message += f"\n{user.display_name}淘汰（第{player.finish_rank}名）"
+            total = sum(player.original_buy_in + player.exit_extra_charge_amount for player, _ in all_rows)
+            if sum(player.stack + player.exit_refund_amount for player, _ in all_rows) + game.forfeit_pool != total:
+                raise RuntimeError("乱斗单手筹码不守恒")
+            if len(survivors) <= 1 or (
+                game.mode == "brawl" and game.brawl_max_hands_snapshot > 0
+                and game.hand_number >= game.brawl_max_hands_snapshot
+            ):
+                return self._finish_texas_brawl(session, game, all_rows, survivors, now, message)
+            old_button = game.button_seat or 0
+            game.hand_number += 1
+            seats = sorted(player.seat_number for player, _ in survivors)
+            game.button_seat = next((seat for seat in seats if seat > old_button), seats[0])
+            roster = "、".join(f"{player.seat_number}号 {user.display_name} {player.stack}" for player, user in survivors)
+            ids = self._deal_texas_hand(session, game, survivors, now)
+            message += "\n存活筹码榜：" + roster
+            message += f"\n盲注按带入 {game.brawl_small_blind_percent_snapshot}%/{game.brawl_big_blind_percent_snapshot}%（本桌 {game.small_blind_amount}/{game.big_blind_amount}），不涨盲、无前注、自由加注"
+            message += f"\n正在私聊发放第 {game.hand_number} 手底牌"
+            return TexasHoldemResult("dealing", game.id, len(survivors), ids, public_message=message)
         if sum(player.stack for player, _ in rows) + sum(contributions.values()) != sum(
             player.original_buy_in for player, _ in rows
         ):
@@ -12045,6 +12363,89 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
         )
         return TexasHoldemResult("settled", game.id, len(rows), public_message=message)
 
+    def _finish_texas_brawl(
+        self, session: Session, game: TexasHoldemGameRecord,
+        rows: list[tuple[TexasHoldemPlayerRecord, UserRecord]],
+        survivors: list[tuple[TexasHoldemPlayerRecord, UserRecord]], now: datetime,
+        message: str,
+    ) -> TexasHoldemResult:
+        gross = {player.seat_number: player.stack for player, _ in survivors}
+        if survivors:
+            highest = max(gross.values())
+            leaders = [seat for seat, amount in gross.items() if amount == highest]
+            # The button itself receives the first odd chip at the hand cap.
+            leaders.sort(key=lambda seat: (seat < (game.button_seat or 1), seat))
+            share, remainder = divmod(game.forfeit_pool, len(leaders))
+            for index, seat in enumerate(leaders):
+                gross[seat] += share + (index < remainder)
+        else:
+            # With nobody left, return the unclaimed pool proportionally to all entrants.
+            total_buy_in = sum(player.original_buy_in for player, _ in rows)
+            returns = {player.id: game.forfeit_pool * player.original_buy_in // total_buy_in
+                       for player, _ in rows}
+            remainder = game.forfeit_pool - sum(returns.values())
+            ordered = sorted(rows, key=lambda row: (row[0].seat_number < (game.button_seat or 1), row[0].seat_number))
+            for index, (player, user) in enumerate(ordered):
+                refund = returns[player.id] + (index < remainder)
+                if refund:
+                    self._apply_balance_change(user, refund, "texas_holdem_settlement", now)
+                player.exit_refund_amount += refund
+                if player.state not in {"withdrawn", "kicked"}:
+                    player.state = "finished"
+                    player.stack = player.exit_refund_amount
+            message += "\n无人存活：未分配资金按原带入比例退还，余数从按钮位顺时针分配。"
+        profits = {player.seat_number: max(0, gross[player.seat_number] - player.original_buy_in)
+                   for player, _ in survivors}
+        deductions = {seat: profit * game.rake_percent_snapshot // 100 for seat, profit in profits.items()}
+        rake = sum(deductions.values())
+        payouts = {seat: amount - deductions.get(seat, 0) for seat, amount in gross.items()}
+        refunds = sum(player.exit_refund_amount for player, _ in rows)
+        total = sum(player.original_buy_in + player.exit_extra_charge_amount for player, _ in rows)
+        if sum(payouts.values()) + refunds + rake != total:
+            raise RuntimeError("乱斗/赌命终局资金不守恒")
+        for player, user in survivors:
+            seat = player.seat_number
+            payout = payouts[seat]
+            if payout > 0:
+                self._apply_balance_change(user, payout, "texas_holdem_settlement", now)
+            player.stack = payout
+            player.state = "finished"
+            player.finish_rank = 1 + sum(value > gross[seat] for value in gross.values())
+        for player, _ in rows:
+            if player.state in {"withdrawn", "kicked"}:
+                player.stack = player.exit_refund_amount
+            elif player.state == "eliminated":
+                player.stack = 0
+            self._cancel_texas_private_delivery(session, player)
+        game.rake_amount = rake
+        game.active_key = None
+        game.state = "settled"
+        game.settlement_complete = True
+        game.finished_at = now
+        game.finish_reason = ("brawl_champion" if len(survivors) == 1 else
+                              "brawl_hand_limit" if survivors else "no_survivors")
+        game.current_seat = None
+        game.action_deadline = None
+        self._bump_department_game_plays(
+            session, [player.user_id for player, _ in rows], now,
+            group_chat_id=game.group_chat_id, game_type="texas_holdem", game_id=game.id)
+        message += f"\n\n【{self._texas_mode_label(game)}终局】总手数：{game.hand_number}"
+        if len(survivors) == 1:
+            message += f"\n冠军：{survivors[0][1].display_name}"
+        message += "\n【摸鱼币流水｜淘汰/退赛顺序】"
+        for player, user in sorted(rows, key=lambda row: (row[0].finish_rank or len(rows))):
+            net = player.stack - player.original_buy_in - player.exit_extra_charge_amount
+            state_label = {"finished": "完赛", "withdrawn": "退赛", "kicked": "超时踢出", "eliminated": "淘汰"}[player.state]
+            message += (f"\n第{player.finish_rank}名 {user.display_name}（{state_label}）：带入{player.original_buy_in}｜"
+                        f"退赛返还{player.exit_refund_amount}｜罚金{player.exit_penalty_amount}｜")
+            if player.exit_extra_charge_amount:
+                message += f"历史钱包补扣{player.exit_extra_charge_amount}｜"
+            message += f"结算返还{payouts.get(player.seat_number, 0)}｜净收益 {net:+d}"
+        total_label = "带入与历史补扣" if any(player.exit_extra_charge_amount for player, _ in rows) else "带入总额"
+        message += (f"\n系统抽水：{rake}（{game.rake_percent_snapshot}%）｜罚金池：{game.forfeit_pool}"
+                    f"\n流水校验：结算实得{sum(payouts.values())}+退赛总返还{refunds}+系统抽水{rake}={total_label}{total}")
+        return TexasHoldemResult("settled", game.id, len(rows), public_message=message)
+
     def _advance_texas_street(
         self,
         session: Session,
@@ -12080,7 +12481,7 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
         active_seats = tuple(
             player.seat_number
             for player, _ in rows
-            if player.state != "folded" and player.seat_number is not None
+            if player.state in {"active", "all_in"} and player.seat_number is not None
         )
         first = postflop_first_seat(active_seats, game.button_seat or 1)
         while first not in actionable:
@@ -12088,7 +12489,7 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
             first = ordered[(ordered.index(first) + 1) % len(ordered)]
         game.current_seat = first
         game.action_deadline = now + timedelta(
-            seconds=game.action_timeout_seconds_snapshot
+            seconds=self._texas_action_timeout(game)
         )
         return TexasHoldemResult(
             "street_advanced",
@@ -12129,16 +12530,19 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
             )
         ) is not None:
             return TexasHoldemResult("duplicate", game.id)
-        rows = self._texas_players(session, game.id, lock=True)
+        rows = self._texas_hand_players(session, game, lock=True)
         try:
             result = apply_betting_action(
                 self._texas_betting_round(game, rows),
                 player.seat_number or 0,
                 action,
                 amount,
+                allow_unrestricted_raise=game.mode != "cash",
             )
         except TexasHoldemRuleError as exc:
             return TexasHoldemResult(exc.code, game.id)
+        if not allow_expired:
+            player.consecutive_timeouts = 0
         by_seat = {updated.seat: updated for updated in result.state.players}
         for record, _ in rows:
             updated = by_seat[record.seat_number or 0]
@@ -12148,7 +12552,7 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
             record.total_contribution += committed
             record.acted = (record.seat_number or 0) in result.state.acted_seats
             record.raise_open = (record.seat_number or 0) in result.state.raise_open_seats
-            if updated.folded:
+            if updated.folded and record.state not in {"withdrawn", "kicked", "eliminated", "left"}:
                 record.state = "folded"
             elif updated.all_in:
                 record.state = "all_in"
@@ -12158,6 +12562,7 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
         session.add(
             TexasHoldemActionRecord(
                 game_id=game.id,
+                hand_number=game.hand_number,
                 user_id=user.id,
                 inbound_message_id=inbound_message_id,
                 street=game.street or game.state,
@@ -12173,7 +12578,7 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
             "remaining_stack": player.stack,
             "total_pot": sum(record.total_contribution for record, _ in rows),
         }
-        remaining = [record for record, _ in rows if record.state != "folded"]
+        remaining = [record for record, _ in rows if record.state in {"active", "all_in"}]
         if len(remaining) == 1:
             settled = self._settle_texas_holdem(
                 session, game, rows, now, reason="last_player"
@@ -12183,7 +12588,7 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
             advanced = self._advance_texas_street(session, game, rows, now)
             return replace(advanced, next_seat=game.current_seat, **action_values)
         game.action_deadline = now + timedelta(
-            seconds=game.action_timeout_seconds_snapshot
+            seconds=self._texas_action_timeout(game)
         )
         return TexasHoldemResult(
             "acted",
@@ -12209,6 +12614,7 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
         now = now.astimezone(BEIJING)
         with self.transaction():
             with self._session() as session:
+                self._lock_gameplay_gate(session)
                 game = self._active_texas_holdem_game(session, group_chat_id)
                 if game is None:
                     return TexasHoldemResult("no_game")
@@ -12237,6 +12643,7 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
         now = now.astimezone(BEIJING)
         with self.transaction():
             with self._session() as session:
+                self._lock_gameplay_gate(session)
                 game = session.scalar(
                     select(TexasHoldemGameRecord)
                     .where(
@@ -12248,24 +12655,20 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
                 )
                 if game is None:
                     return False
-                for player, user in self._texas_players(session, game.id, lock=True):
-                    self._apply_balance_change(
-                        user, player.original_buy_in, "texas_holdem_abort_refund", now
-                    )
+                rows = self._texas_players(session, game.id, lock=True)
+                for player, user in rows:
+                    delta = player.original_buy_in - player.exit_refund_amount + player.exit_extra_charge_amount
+                    if delta != 0:
+                        self._apply_balance_change(user, delta, "texas_holdem_abort_refund", now)
                     player.state = "cancelled"
-                    if player.private_outbound_id is not None:
-                        outbound = session.get(OutboundRecord, player.private_outbound_id)
-                        if outbound is not None and outbound.status in {"pending", "leased"}:
-                            outbound.status = "cancelled"
-                            outbound.lease_worker_id = None
-                            outbound.lease_token = None
-                            outbound.lease_expires_at = None
+                    self._cancel_texas_private_delivery(session, player)
                 if game.started_at is not None and game.start_quota_source in {None, "base"}:
                     counter = session.scalar(
                         select(TexasHoldemDailyStartRecord)
                         .where(
                             TexasHoldemDailyStartRecord.user_id == game.creator_user_id,
-                            TexasHoldemDailyStartRecord.play_date == game.started_at.date(),
+                            TexasHoldemDailyStartRecord.play_date == game.started_at.astimezone(BEIJING).date(),
+                            TexasHoldemDailyStartRecord.mode == game.mode,
                         )
                         .with_for_update()
                     )
@@ -12276,7 +12679,7 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
                         select(ShopDailyBonusRecord)
                         .where(
                             ShopDailyBonusRecord.user_id == game.creator_user_id,
-                            ShopDailyBonusRecord.usage_date == game.started_at.date(),
+                            ShopDailyBonusRecord.usage_date == game.started_at.astimezone(BEIJING).date(),
                         )
                         .with_for_update()
                     )
@@ -12298,6 +12701,7 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
         now = now.astimezone(BEIJING)
         with self.transaction():
             with self._session() as session:
+                self._lock_gameplay_gate(session)
                 game = self._active_texas_holdem_game(session, group_chat_id)
                 if game is None:
                     return []
@@ -12311,6 +12715,8 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
                             )
                             .where(
                                 TexasHoldemPlayerRecord.game_id == game.id,
+                                TexasHoldemPlayerRecord.state.in_(("active", "all_in")),
+                                TexasHoldemPlayerRecord.seat_number.in_(game.hand_seats) if game.hand_seats else True,
                                 TexasHoldemPlayerRecord.private_delivery_state
                                 == "failed",
                             )
@@ -12364,6 +12770,13 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
                     .with_for_update(of=TexasHoldemPlayerRecord)
                 ).one()
                 player, user = row
+                threshold = game.brawl_timeout_kick_threshold_snapshot if game.mode != "cash" else 0
+                if game.mode != "cash":
+                    player.consecutive_timeouts += 1
+                    if threshold > 0 and player.consecutive_timeouts >= threshold:
+                        result = self._withdraw_texas_brawl(
+                            session, game, player, user, None, now, kicked=True)
+                        return [result.public_message or f"{user.display_name}连续超时踢出。"]
                 action = (
                     "check"
                     if player.street_contribution >= game.current_bet
@@ -12381,7 +12794,8 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
                     allow_expired=True,
                 )
                 label = "超时自动过牌" if action == "check" else "超时弃牌"
-                message = f"{user.display_name}{label}。"
+                suffix = f"（连续超时 {player.consecutive_timeouts}/{threshold} 次）" if threshold else ""
+                message = f"{user.display_name}{label}{suffix}。"
                 if result.public_message:
                     message += "\n\n" + result.public_message
                 return [message]
@@ -12406,6 +12820,7 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
                     TexasHoldemGameRecord.active_key == "global",
                     UserRecord.platform_id == platform_id,
                     TexasHoldemPlayerRecord.hole_cards.is_not(None),
+                    TexasHoldemPlayerRecord.state.in_(("active", "all_in", "folded")),
                 )
                 .order_by(GroupChatRecord.name, TexasHoldemGameRecord.id)
             )
@@ -12438,7 +12853,7 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
     ) -> TexasHoldemSummary:
         del now
         with self._session() as session:
-            game = self._active_texas_holdem_game(session, group_chat_id)
+            game = self._active_texas_holdem_game(session, group_chat_id, lock=False)
             if game is None:
                 return TexasHoldemSummary(None)
             rows = self._texas_players(session, game.id)
@@ -12451,6 +12866,7 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
                     player.stack,
                     player.street_contribution,
                     player.total_contribution,
+                    player.consecutive_timeouts,
                 )
                 for player, user in rows
             )
@@ -12472,6 +12888,14 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
                 )
             return TexasHoldemSummary(
                 state=game.state,
+                mode=game.mode,
+                hand_number=game.hand_number,
+                forfeit_pool=game.forfeit_pool,
+                brawl_max_hands=game.brawl_max_hands_snapshot,
+                small_blind=game.small_blind_amount or (self._texas_brawl_blinds(game)[0] if game.mode != "cash"
+                    else max(1, (game.buy_in * game.small_blind_percent_snapshot + 99) // 100)),
+                big_blind=game.big_blind_amount or (self._texas_brawl_blinds(game)[1] if game.mode != "cash"
+                    else max(2, (game.buy_in * game.big_blind_percent_snapshot + 99) // 100)),
                 game_id=game.id,
                 group_chat_id=game.group_chat_id,
                 buy_in=game.buy_in,
@@ -12938,14 +13362,18 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
                     ),
                     None,
                 )
-                if actor is None:
+                if actor is not None and actor.state in {"eliminated", "withdrawn", "kicked", "finished", "cancelled"}:
+                    commands = ()
+                    role = {"eliminated": "已淘汰", "withdrawn": "已退赛", "kicked": "超时踢出",
+                            "finished": "已完赛", "cancelled": "已取消"}[actor.state]
+                elif actor is None:
                     commands = ("/加入",) if texas_game.state == "signup" else ()
                     role = "nonparticipant"
                 elif texas_game.state == "signup":
                     commands = ("/开始", "/退出")
                     role = "participant"
                 elif texas_game.state == "dealing":
-                    commands = ("私聊 /看牌",)
+                    commands = ("私聊 /看牌", "/退出") if texas_game.mode != "cash" else ("私聊 /看牌",)
                     role = (
                         f"参与者（座位 {actor.seat_number}号，"
                         f"筹码 {actor.stack}）"
@@ -12977,6 +13405,8 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
                         tuple(user.display_name for _, user in rows),
                         commands,
                         texas_game.signup_deadline,
+                        mode=texas_game.mode,
+                        round_number=texas_game.hand_number,
                     )
                 )
 
@@ -13369,10 +13799,17 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
                         stack=player.stack,
                         street_contribution=player.street_contribution,
                         total_contribution=player.total_contribution,
+                        consecutive_timeouts=player.consecutive_timeouts,
                     )
                     for player in texas.players
                 ),
                 signup_deadline=summary.signup_deadline,
+                mode=texas.mode,
+                hand_number=texas.hand_number,
+                forfeit_pool=texas.forfeit_pool,
+                brawl_max_hands=texas.brawl_max_hands,
+                small_blind=texas.small_blind,
+                big_blind=texas.big_blind,
                 button_seat=texas.button_seat,
                 current_seat=texas.current_seat,
                 board=texas.board,
@@ -21112,7 +21549,7 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
         )
 
     def _lock_gameplay_gate(self, session: Session) -> None:
-        self.get_random_event_settings()
+        self._ensure_random_event_settings_record(session)
         record = session.scalar(
             select(RandomEventSettingsRecord)
             .where(RandomEventSettingsRecord.id == 1)
@@ -29817,7 +30254,7 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
             )
             used_today["blame_game"] = int(blame_used or 0)
             texas_used = session.scalar(
-                select(TexasHoldemDailyStartRecord.count).where(
+                select(func.sum(TexasHoldemDailyStartRecord.count)).where(
                     TexasHoldemDailyStartRecord.user_id == user.id,
                     TexasHoldemDailyStartRecord.play_date == play_date,
                 )
@@ -35921,6 +36358,25 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
             session.flush()
             return record
 
+    def _lock_outbound_for_completion(
+        self, session: Session, message_id: UUID | str, worker_id: str,
+        lease_token: UUID | str, now: datetime,
+    ) -> OutboundRecord | None:
+        statement = select(OutboundRecord).where(
+            OutboundRecord.id == UUID(str(message_id)),
+            OutboundRecord.status == "leased",
+            OutboundRecord.lease_worker_id == worker_id,
+            OutboundRecord.lease_token == UUID(str(lease_token)),
+            OutboundRecord.lease_expires_at > now,
+        )
+        kind = session.scalar(statement.with_only_columns(OutboundRecord.delivery_kind))
+        if kind is None:
+            return None
+        # Texas exits can update an outbound reference while holding the gate.
+        if kind == "texas_holdem_card":
+            self._lock_gameplay_gate(session)
+        return session.scalar(statement.with_for_update())
+
     def confirm_sent(
         self,
         message_id: UUID | str,
@@ -35930,17 +36386,7 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
         now: datetime,
     ) -> bool:
         with self._session() as session:
-            record = session.scalar(
-                select(OutboundRecord)
-                .where(
-                    OutboundRecord.id == UUID(str(message_id)),
-                    OutboundRecord.status == "leased",
-                    OutboundRecord.lease_worker_id == worker_id,
-                    OutboundRecord.lease_token == UUID(str(lease_token)),
-                    OutboundRecord.lease_expires_at > now,
-                )
-                .with_for_update()
-            )
+            record = self._lock_outbound_for_completion(session, message_id, worker_id, lease_token, now)
             if record is None:
                 return False
             record.status = "sent"
@@ -35974,6 +36420,10 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
                             finally:
                                 self._active_session.reset(active_token)
             elif record.delivery_kind == "texas_holdem_card":
+                game_id = session.scalar(select(TexasHoldemPlayerRecord.game_id).where(
+                    TexasHoldemPlayerRecord.private_outbound_id == record.id))
+                if game_id is not None:
+                    session.get(TexasHoldemGameRecord, game_id, with_for_update=True)
                 player = session.scalar(
                     select(TexasHoldemPlayerRecord)
                     .where(TexasHoldemPlayerRecord.private_outbound_id == record.id)
@@ -36009,17 +36459,7 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
         now: datetime,
     ) -> bool:
         with self._session() as session:
-            record = session.scalar(
-                select(OutboundRecord)
-                .where(
-                    OutboundRecord.id == UUID(str(message_id)),
-                    OutboundRecord.status == "leased",
-                    OutboundRecord.lease_worker_id == worker_id,
-                    OutboundRecord.lease_token == UUID(str(lease_token)),
-                    OutboundRecord.lease_expires_at > now,
-                )
-                .with_for_update()
-            )
+            record = self._lock_outbound_for_completion(session, message_id, worker_id, lease_token, now)
             if record is None:
                 return False
             record.status = "failed"
@@ -36047,12 +36487,16 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
                             finally:
                                 self._active_session.reset(active_token)
             elif record.delivery_kind == "texas_holdem_card":
+                game_id = session.scalar(select(TexasHoldemPlayerRecord.game_id).where(
+                    TexasHoldemPlayerRecord.private_outbound_id == record.id))
+                if game_id is not None:
+                    session.get(TexasHoldemGameRecord, game_id, with_for_update=True)
                 player = session.scalar(
                     select(TexasHoldemPlayerRecord)
                     .where(TexasHoldemPlayerRecord.private_outbound_id == record.id)
                     .with_for_update()
                 )
-                if player is not None:
+                if player is not None and player.state in {"active", "all_in"}:
                     game = session.get(
                         TexasHoldemGameRecord, player.game_id, with_for_update=True
                     )

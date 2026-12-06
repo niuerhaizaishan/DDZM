@@ -574,6 +574,18 @@
           <label>行动时限（秒）<input id="texas-holdem-action-timeout" type="number" min="10" max="3600" required></label>
           <label>小盲（带入 %）<input id="texas-holdem-small-blind" type="number" min="1" max="99" required></label>
           <label>大盲（带入 %）<input id="texas-holdem-big-blind" type="number" min="2" max="100" required></label>
+          <label>乱斗最低带入<input id="texas-holdem-brawl-minimum-buy-in" type="number" min="1" max="99999" required></label>
+          <label>乱斗最高带入<input id="texas-holdem-brawl-maximum-buy-in" type="number" min="1" max="99999" required></label>
+          <label>乱斗每日发起次数<input id="texas-holdem-brawl-daily-start-limit" type="number" min="1" max="100" required></label>
+          <label>兼容档期（保留，不参与运行）<input id="texas-holdem-brawl-blind-increase-hands" type="number" min="1" max="100" required></label>
+          <label>赌命每日发起次数<input id="texas-holdem-deathmatch-daily-start-limit" type="number" min="1" max="100" required></label>
+          <label>乱斗手数上限（0 为不限）<input id="texas-holdem-brawl-max-hands" type="number" min="0" max="100" required></label>
+          <label>乱斗 / 赌命小盲比例（%）<input id="texas-holdem-brawl-small-blind-percent" type="number" min="1" max="99" required></label>
+          <label>乱斗 / 赌命大盲比例（%）<input id="texas-holdem-brawl-big-blind-percent" type="number" min="2" max="100" required></label>
+          <label>乱斗 / 赌命行动时限（秒）<input id="texas-holdem-brawl-action-timeout-seconds" type="number" min="10" max="3600" required></label>
+          <label>连续超时踢出次数（0 为关闭）<input id="texas-holdem-brawl-timeout-kick-threshold" type="number" min="0" max="10" required></label>
+          <label>退赛 / 踢出扣原始带入（%）<input id="texas-holdem-brawl-exit-penalty-percent" type="number" min="0" max="100" required></label>
+
           <label>德州扑克抽水（%）<input id="texas-holdem-rake" type="number" min="0" max="100" required></label>
         </div>
         <small class="muted">从群聊指令局与 Club 摸鱼币场赢家净收益中按整数币向下取整抽取；本金退回与 Club 休闲场不抽水。</small>

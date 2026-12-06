@@ -1582,18 +1582,29 @@ def create_app(
             "small_blind_percent",
             "big_blind_percent",
             "rake_percent",
+            "brawl_minimum_buy_in",
+            "brawl_maximum_buy_in",
+            "brawl_daily_start_limit",
+            "brawl_blind_increase_hands",
+            "deathmatch_daily_start_limit",
+            "brawl_max_hands",
+            "brawl_small_blind_percent",
+            "brawl_big_blind_percent",
+            "brawl_action_timeout_seconds",
+            "brawl_timeout_kick_threshold",
+            "brawl_exit_penalty_percent",
+
         }
-        legacy_required = required - {"rake_percent"}
+        optional_defaults = {"rake_percent": 20, "brawl_minimum_buy_in": 50,
+                             "brawl_maximum_buy_in": 200, "brawl_daily_start_limit": 1,
+                             "brawl_blind_increase_hands": 2,
+                             "deathmatch_daily_start_limit": 1, "brawl_max_hands": 20, "brawl_small_blind_percent": 5, "brawl_big_blind_percent": 10, "brawl_action_timeout_seconds": 60, "brawl_timeout_kick_threshold": 3, "brawl_exit_penalty_percent": 50}
+        legacy_required = required - optional_defaults.keys()
         if not legacy_required <= set(request) or not set(request) <= required:
-            raise HTTPException(
-                status.HTTP_422_UNPROCESSABLE_ENTITY, "invalid settings"
-            )
-        if "rake_percent" not in request:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "invalid settings")
+        if optional_defaults.keys() - request.keys():
             current = _relay_core(core.get_texas_holdem_settings)
-            request = {
-                **request,
-                "rake_percent": current.get("rake_percent", 20),
-            }
+            request = {**{key: current.get(key, default) for key, default in optional_defaults.items()}, **request}
         integer_fields = required - {"enabled"}
         if not isinstance(request["enabled"], bool) or any(
             not isinstance(request[key], int) or isinstance(request[key], bool)
@@ -1616,6 +1627,17 @@ def create_app(
             < request["big_blind_percent"]
             <= 100
             and 0 <= request["rake_percent"] <= 100
+            and 1 <= request["brawl_minimum_buy_in"] <= request["brawl_maximum_buy_in"] <= 99999
+            and 1 <= request["brawl_daily_start_limit"] <= 100
+            and 1 <= request["brawl_blind_increase_hands"] <= 100
+            and 1 <= request["deathmatch_daily_start_limit"] <= 100
+            and 0 <= request["brawl_max_hands"] <= 100
+            and 1 <= request["brawl_small_blind_percent"] <= 99
+            and 2 <= request["brawl_big_blind_percent"] <= 100
+            and 10 <= request["brawl_action_timeout_seconds"] <= 3600
+            and 0 <= request["brawl_timeout_kick_threshold"] <= 10
+            and 0 <= request["brawl_exit_penalty_percent"] <= 100
+            and request["brawl_small_blind_percent"] < request["brawl_big_blind_percent"] <= 100
         ):
             raise HTTPException(
                 status.HTTP_422_UNPROCESSABLE_ENTITY, "invalid settings"

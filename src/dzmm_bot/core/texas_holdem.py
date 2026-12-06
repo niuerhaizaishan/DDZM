@@ -32,6 +32,39 @@ class TexasHoldemRuleError(ValueError):
         super().__init__(code)
 
 
+def brawl_stage(hand_number: int, hands_per_stage: int) -> int:
+    if hand_number < 1 or hands_per_stage < 1:
+        raise ValueError("invalid brawl stage parameters")
+    first_increase = max(2, hands_per_stage) + 1
+    if hand_number < first_increase:
+        return 0
+    return min(3, 1 + (hand_number - first_increase) // hands_per_stage)
+
+
+def brawl_blinds(
+    buy_in: int, small_blind_percent: int, big_blind_percent: int,
+    hand_number: int, blind_increase_hands: int,
+) -> tuple[int, int]:
+    if buy_in < 1 or not 1 <= small_blind_percent < big_blind_percent <= 100:
+        raise ValueError("invalid brawl blind parameters")
+    base_sb = max(1, (buy_in * small_blind_percent + 99) // 100)
+    base_bb = max(2, (buy_in * big_blind_percent + 99) // 100)
+    stage = brawl_stage(hand_number, blind_increase_hands)
+    numerator = (2, 3, 4, 6)[stage]
+    sb, bb = (base_sb * numerator + 1) // 2, (base_bb * numerator + 1) // 2
+    if buy_in >= 2:
+        bb = min(buy_in, bb)
+        sb = min(sb, max(1, bb // 2))
+    return max(1, min(sb, bb - 1)), bb
+
+
+def brawl_ante(buy_in: int, hand_number: int, hands_per_stage: int) -> int:
+    if hand_number == 1:
+        return 0
+    rate = (1, 2, 3, 5)[brawl_stage(hand_number, hands_per_stage)]
+    return (buy_in * rate + 99) // 100
+
+
 @dataclass(frozen=True, slots=True)
 class Card:
     suit: str
@@ -289,6 +322,8 @@ def apply_betting_action(
     seat: int,
     action: str,
     amount: int | None = None,
+    *,
+    allow_unrestricted_raise: bool = False,
 ) -> BettingActionResult:
     if round_state.current_seat != seat:
         raise TexasHoldemRuleError("not_your_turn")
@@ -327,7 +362,7 @@ def apply_betting_action(
             if amount is None or isinstance(amount, bool):
                 raise TexasHoldemRuleError("raise_amount_required")
             target = amount
-            if seat not in raise_open:
+            if not allow_unrestricted_raise and seat not in raise_open:
                 raise TexasHoldemRuleError("raise_not_reopened")
             if target <= round_state.current_bet:
                 raise TexasHoldemRuleError("raise_too_small")
@@ -337,7 +372,7 @@ def apply_betting_action(
         else:
             committed = player.stack
             target = player.street_bet + committed
-            if target > round_state.current_bet and seat not in raise_open:
+            if target > round_state.current_bet and not allow_unrestricted_raise and seat not in raise_open:
                 raise TexasHoldemRuleError("raise_not_reopened")
         if committed <= 0:
             raise TexasHoldemRuleError("empty_all_in")
@@ -346,7 +381,7 @@ def apply_betting_action(
                 raise TexasHoldemRuleError("raise_too_small")
         else:
             raise_size = target - round_state.current_bet
-            full_raise = raise_size >= round_state.last_full_raise
+            full_raise = allow_unrestricted_raise or raise_size >= round_state.last_full_raise
             if not full_raise and committed != player.stack:
                 raise TexasHoldemRuleError("raise_too_small")
             new_current_bet = target

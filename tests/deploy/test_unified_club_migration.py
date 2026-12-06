@@ -12,7 +12,11 @@ ROOT = Path(__file__).resolve().parents[2]
 
 def test_unified_club_is_joined_to_the_workstation_migration_chain():
     scripts = ScriptDirectory.from_config(Config(str(ROOT / "alembic.ini")))
-    assert scripts.get_heads() == ["20261124_117_referral_rounds"]
+    heads = scripts.get_heads()
+    assert len(heads) == 1
+    assert "20261124_117_referral_rounds" in {
+        revision.revision for revision in scripts.iterate_revisions(heads[0], "base")
+    }
     assert scripts.get_revision(
         "20261124_117_referral_rounds"
     ).down_revision == "20261123_116_random_event_15"

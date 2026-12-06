@@ -750,6 +750,18 @@ def test_texas_holdem_settings_core_api_round_trip_and_validates_ranges(client, 
         "small_blind_percent": 5,
         "big_blind_percent": 10,
         "rake_percent": 20,
+        "brawl_minimum_buy_in": 50,
+        "brawl_maximum_buy_in": 200,
+        "brawl_daily_start_limit": 1,
+        "brawl_blind_increase_hands": 2,
+        "deathmatch_daily_start_limit": 1,
+        "brawl_max_hands": 20,
+        "brawl_small_blind_percent": 5,
+        "brawl_big_blind_percent": 10,
+        "brawl_action_timeout_seconds": 60,
+        "brawl_timeout_kick_threshold": 3,
+        "brawl_exit_penalty_percent": 50,
+
     }
     payload = {
         "enabled": False,
@@ -766,7 +778,7 @@ def test_texas_holdem_settings_core_api_round_trip_and_validates_ranges(client, 
     }
     assert client.patch(
         "/internal/game/texas-holdem/settings", headers=headers, json=payload
-    ).json() == payload
+    ).json() == {**initial.json(), **payload}
     invalid = {**payload, "minimum_players": 9, "maximum_players": 2}
     assert client.patch(
         "/internal/game/texas-holdem/settings", headers=headers, json=invalid
@@ -785,6 +797,43 @@ def test_texas_holdem_settings_core_api_rejects_boolean_rake_percent(
     assert client.patch(
         "/internal/game/texas-holdem/settings", headers=headers, json=payload
     ).status_code == 422
+
+
+@pytest.mark.parametrize("field,value", [("brawl_minimum_buy_in", True),
+    ("brawl_minimum_buy_in", 201), ("brawl_maximum_buy_in", 49),
+    ("brawl_daily_start_limit", 101), ("brawl_blind_increase_hands", 0)])
+def test_core_brawl_settings_validate_and_preserve_legacy_fields(client, headers, field, value):
+    initial = client.get("/internal/game/texas-holdem/settings", headers=headers).json()
+    invalid = client.patch("/internal/game/texas-holdem/settings", headers=headers, json={**initial, field: value})
+    assert invalid.status_code == 422
+    updated = {**initial, "brawl_minimum_buy_in": 80, "brawl_daily_start_limit": 7}
+    assert client.patch("/internal/game/texas-holdem/settings", headers=headers, json=updated).json() == updated
+    legacy = {key: val for key, val in initial.items() if not key.startswith("brawl_")}
+    result = client.patch("/internal/game/texas-holdem/settings", headers=headers, json=legacy)
+    assert result.status_code == 200
+    assert result.json()["brawl_minimum_buy_in"] == 80 and result.json()["brawl_daily_start_limit"] == 7
+
+
+@pytest.mark.parametrize("mode", ["brawl","deathmatch"])
+def test_core_brawl_public_summary_exposes_progress_without_cards(app_context, headers, mode):
+    repo = app_context.repository
+    repo.bootstrap_primary_group("https://example.com/chat?c=brawl-api", NOW)
+    for platform in ("brawl-api-1", "brawl-api-2", "brawl-api-3"):
+        repo.create_user(platform, platform, NOW, 500)
+    repo.upsert_direct_chats([(f"brawl-api-{i}", f"direct-brawl-api-{i}") for i in range(1, 4)], NOW)
+    repo.start_texas_holdem_signup("brawl-api-1", 100, NOW, mode=mode)
+    for i in (2, 3):
+        repo.join_texas_holdem(f"brawl-api-{i}", NOW)
+    repo.start_texas_holdem_hand("brawl-api-1", NOW)
+    repo.leave_texas_holdem("brawl-api-3", NOW)
+    response = app_context.client.get("/internal/gameplay/current", headers=headers)
+    assert response.status_code == 200
+    item = next(item for item in response.json()["items"] if item["game_type"] == "texas_holdem")
+    assert item["mode"] == mode and item["hand_number"] == 1 and item["forfeit_pool"] > 0
+    assert (item["small_blind"],item["big_blind"],item["brawl_max_hands"]) == (5,10,20)
+    assert all("consecutive_timeouts" in p for p in item["participants"])
+    assert {p["state"] for p in item["participants"]} == {"active", "withdrawn"}
+    assert "hole_cards" not in response.text and '"deck"' not in response.text
 
 
 def test_club_game_economy_settings_core_api_round_trip(client, headers):
@@ -4567,3 +4616,35 @@ def test_birthday_flow_end_to_end(client, headers, app_context):
     # 寿星：礼金 20 + 随礼 10 + 打卡双倍 10 = 140；同事：随礼 -10
     assert balances["e2e-a"] == 100 + 20 + 10 + 10
     assert balances["e2e-b"] == 100 - 10
+
+
+@pytest.mark.parametrize("field,value", [
+    ("deathmatch_daily_start_limit",0),("deathmatch_daily_start_limit",101),
+    ("brawl_max_hands",-1),("brawl_max_hands",101),("brawl_small_blind_percent",0),
+    ("brawl_small_blind_percent",100),("brawl_small_blind_percent",10),
+    ("brawl_small_blind_percent",11),("brawl_big_blind_percent",5),
+    ("brawl_big_blind_percent",0),("brawl_big_blind_percent",101),
+    ("brawl_small_blind_percent",True),("brawl_small_blind_percent",False),
+    ("brawl_big_blind_percent",True),("brawl_big_blind_percent",False),
+    ("brawl_action_timeout_seconds",9),("brawl_action_timeout_seconds",3601),
+    ("brawl_timeout_kick_threshold",-1),("brawl_timeout_kick_threshold",11),
+    ("brawl_exit_penalty_percent",-1),("brawl_exit_penalty_percent",101),
+    ("brawl_max_hands",True),("brawl_small_blind_percent",1.5),
+])
+def test_v3_texas_settings_reject_invalid_values_without_changes(client,headers,field,value):
+    path = "/internal/game/texas-holdem/settings"
+    initial = client.get(path,headers=headers).json()
+    assert client.patch(path,headers=headers,json={**initial,field:value}).status_code == 422
+    assert client.get(path,headers=headers).json() == initial
+
+
+def test_v3_texas_legacy_patch_preserves_all_new_fields(client,headers):
+    path = "/internal/game/texas-holdem/settings"
+    initial = client.get(path,headers=headers).json()
+    updates = {"deathmatch_daily_start_limit":7,"brawl_max_hands":0,"brawl_small_blind_percent":99,
+               "brawl_big_blind_percent":100,"brawl_action_timeout_seconds":90,
+               "brawl_timeout_kick_threshold":0,"brawl_exit_penalty_percent":75}
+    changed = client.patch(path,headers=headers,json={**initial,**updates})
+    assert changed.status_code == 200
+    legacy = {k:v for k,v in initial.items() if k not in updates}
+    assert client.patch(path,headers=headers,json=legacy).json() == {**initial,**updates}

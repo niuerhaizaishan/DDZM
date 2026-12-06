@@ -103,7 +103,7 @@ _DARK_MARKET_QUERY_ALIASES = {
 }
 
 _COMMAND_ALIASES = {
-    "/开始摸鱼躲藏", "/躲", "/me", "/装备称号", "/编辑称号",
+    "/开始摸鱼躲藏", "/躲", "/me", "/装备称号", "/编辑称号", "/规则",
     "/买彩票", "/问", "/问吧", "/回答", "/答", "/罚",
     "/今日最受欢迎", "/发情值排名", "/最受欢迎", "/我的发情值",
     "/选择", "/确认优选投稿", "/确认广告位",
@@ -185,6 +185,8 @@ class GroupCommandHandler:
             command = "/摸鱼躲猫猫"
         if command == "/me":
             command = "/我"
+        if command == "/规则":
+            command = "/帮助"
         if command in {"/装备称号", "/编辑称号"}:
             command = "/佩戴称号"
         if command == "/买彩票":
@@ -1025,7 +1027,7 @@ class GroupCommandHandler:
                 )
             if summary.game_type == "texas_holdem":
                 return self._texas_holdem_leave(
-                    message.sender_platform_id, received_at, group_chat_id
+                    message.sender_platform_id, received_at, group_chat_id, message.platform_message_id
                 )
             if summary.game_type == "blame_bomb":
                 return self._blame_leave(
@@ -3723,6 +3725,10 @@ class GroupCommandHandler:
         self, platform_id: str, content: str, received_at, group_chat_id=None
     ) -> str:
         parts = content.split()
+        mode = ({"乱斗": "brawl", "乱斗局": "brawl", "赌命": "deathmatch", "读命": "deathmatch",
+                 "赌命局": "deathmatch", "读命局": "deathmatch"}.get(parts[1], "cash") if len(parts) > 1 else "cash")
+        if mode != "cash":
+            parts = [parts[0], parts[2] if len(parts) == 3 else "100"] if len(parts) in {2, 3} else []
         if len(parts) != 2:
             return self._reply("/德州扑克", "usage", received_at)
         try:
@@ -3734,12 +3740,13 @@ class GroupCommandHandler:
             platform_id,
             buy_in,
             received_at,
+            mode=mode,
             **({} if group_chat_id is None else {"group_chat_id": group_chat_id}),
         )
         values = {
             "{带入}": buy_in,
-            "{最低带入}": settings.minimum_buy_in,
-            "{最高带入}": settings.maximum_buy_in,
+            "{最低带入}": settings.brawl_minimum_buy_in if mode != "cash" else settings.minimum_buy_in,
+            "{最高带入}": settings.brawl_maximum_buy_in if mode != "cash" else settings.maximum_buy_in,
             "{最少人数}": settings.minimum_players,
         }
         if result.status == "created":
@@ -3750,6 +3757,19 @@ class GroupCommandHandler:
             "invalid_buy_in", "insufficient_balance", "daily_limit",
             "already_active", "multiplayer_active",
         } else "multiplayer_active"
+        if scenario == "created" and mode != "cash":
+            threshold = settings.brawl_timeout_kick_threshold
+            values.update({
+                "{行动限时}": settings.brawl_action_timeout_seconds,
+                "{踢出提示}": f"，连续超时{threshold}次踢出（视同中途退出）" if threshold else "，已关闭超时踢出",
+                "{退赛比例}": settings.brawl_exit_penalty_percent,
+            })
+            if mode == "brawl":
+                hands = settings.brawl_max_hands
+                values["{手数规则}"] = f"最多{hands}手，剩1人提前结束" if hands else "不限手数，剩1人结束"
+                scenario = "created_brawl"
+            else:
+                scenario = "created_deathmatch"
         return self._reply("/德州扑克", scenario, received_at, values)
 
     def _texas_holdem_join(
@@ -3800,17 +3820,21 @@ class GroupCommandHandler:
         )
 
     def _texas_holdem_leave(
-        self, platform_id: str, received_at, group_chat_id=None
+        self, platform_id: str, received_at, group_chat_id=None, inbound_message_id=None
     ) -> str:
         result = self._repository.leave_texas_holdem(
             platform_id,
             received_at,
+            inbound_message_id=inbound_message_id,
             **({} if group_chat_id is None else {"group_chat_id": group_chat_id}),
         )
+        if result.mode in {"brawl", "deathmatch"} and result.status != "signup_left" and result.public_message:
+            return result.public_message
         scenario = {
             "signup_left": "texas_signup_left",
             "acted": "texas_folded",
             "settled": "texas_folded",
+            "street_advanced": "texas_folded",
         }.get(result.status, "texas_cannot_leave")
         acknowledgement = self._reply("/退出", scenario, received_at)
         if result.public_message:
@@ -3851,7 +3875,7 @@ class GroupCommandHandler:
             received_at,
             **({} if group_chat_id is None else {"group_chat_id": group_chat_id}),
         )
-        if result.status in {"acted", "street_advanced", "settled"}:
+        if result.status in {"acted", "street_advanced", "settled", "dealing"}:
             user = self._repository.find_user(platform_id)
             acknowledgement = self._reply(
                 command,
@@ -5631,7 +5655,7 @@ class GroupCommandHandler:
             "德州扑克": (
                 "【德州扑克】",
                 (
-                    ("/德州扑克", "/德州扑克 带入金额：创建 2 至 9 人单局现金桌"),
+                    ("/德州扑克", "/德州扑克 带入金额：创建 2 至 9 人单局现金桌；/德州扑克 乱斗 [金额]（或乱斗局）：默认100，20手封顶；/德州扑克 赌命 [金额]（读命/赌命局/读命局）：剩1人结束。三模式每日次数独立；乱斗/赌命盲注按带入5%/10%向上取整、不涨盲、无前注、自由加注，60秒超时、连续3次踢出"),
                     ("/加入", "/加入：按本局统一带入加入报名"),
                     ("/开始", "/开始：至少2人后由任一参与者开始发牌"),
                     ("/看牌", "私聊 /看牌：仅查看自己的两张底牌"),
@@ -5640,7 +5664,7 @@ class GroupCommandHandler:
                     ("/加注", "/加注 金额：加到本轮总下注金额"),
                     ("/全下", "/全下：投入剩余全部筹码"),
                     ("/弃牌", "/弃牌：放弃本手牌"),
-                    ("/退出", "/退出：开局前退出退款；开局后立即弃牌"),
+                    ("/退出", "/退出：开局前全额退款；现金桌开局后弃牌；乱斗/赌命永久退赛，按开局比例扣原始带入，不足则扣完剩余筹码；踢出同罚，终局仅正收益抽水"),
                 ),
             ),
             "我有你没有": (
@@ -6252,6 +6276,11 @@ class GroupCommandHandler:
         definition = template_definition(command, scenario)
         template_record = self._repository.get_reply_template(command, scenario)
         template = template_record.template if template_record is not None else definition.default
+        if command == "/结束游戏" and scenario == "texas_cannot_end" and template in {
+            "德州扑克发起人和参与者不能结束整局；你可以发送 /退出 按弃牌处理。",
+            "德州扑克发起人和参与者不能结束整局；/弃牌 放弃本手。现金桌 /退出 按弃牌处理；乱斗/赌命 /退出 将退赛并按开局比例扣原始带入，不足从余额补扣。",
+        }:
+            template = definition.default
         context = {
             "{日期}": received_at.date().isoformat(),
             "{货币}": self._repository.get_game_settings().currency_name,

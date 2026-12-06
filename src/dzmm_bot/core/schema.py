@@ -1325,6 +1325,33 @@ class TruthTradeAnswerRecord(Base):
 
 class TexasHoldemSettingsRecord(Base):
     __tablename__ = "texas_holdem_settings"
+    __table_args__ = (
+        CheckConstraint("deathmatch_daily_start_limit BETWEEN 1 AND 100", name="ck_texas_holdem_settings_deathmatch_daily_start_limit"),
+        CheckConstraint("brawl_max_hands BETWEEN 0 AND 100", name="ck_texas_holdem_settings_brawl_max_hands"),
+        CheckConstraint("brawl_small_blind_percent BETWEEN 1 AND 99", name="ck_texas_holdem_settings_brawl_small_blind_percent"),
+        CheckConstraint("brawl_big_blind_percent > brawl_small_blind_percent AND brawl_big_blind_percent <= 100", name="ck_texas_holdem_settings_brawl_big_blind_percent"),
+        CheckConstraint("brawl_action_timeout_seconds BETWEEN 10 AND 3600", name="ck_texas_holdem_settings_brawl_action_timeout_seconds"),
+        CheckConstraint("brawl_timeout_kick_threshold BETWEEN 0 AND 10", name="ck_texas_holdem_settings_brawl_timeout_kick_threshold"),
+        CheckConstraint("brawl_exit_penalty_percent BETWEEN 0 AND 100", name="ck_texas_holdem_settings_brawl_exit_penalty_percent"),
+
+        CheckConstraint("brawl_minimum_buy_in >= 1", name="ck_texas_holdem_settings_brawl_minimum_buy_in"),
+        CheckConstraint("brawl_maximum_buy_in >= brawl_minimum_buy_in AND brawl_maximum_buy_in <= 99999", name="ck_texas_holdem_settings_brawl_maximum_buy_in"),
+        CheckConstraint('brawl_daily_start_limit BETWEEN 1 AND 100', name="ck_texas_holdem_settings_brawl_daily_start_limit"),
+        CheckConstraint('brawl_blind_increase_hands BETWEEN 1 AND 100', name="ck_texas_holdem_settings_brawl_blind_increase_hands"),
+    )
+
+    brawl_minimum_buy_in: Mapped[int] = mapped_column(Integer, default=50, server_default="50", nullable=False)
+    brawl_maximum_buy_in: Mapped[int] = mapped_column(Integer, default=200, server_default="200", nullable=False)
+    brawl_daily_start_limit: Mapped[int] = mapped_column(Integer, default=1, server_default="1", nullable=False)
+    brawl_blind_increase_hands: Mapped[int] = mapped_column(Integer, default=2, server_default="2", nullable=False)
+
+    deathmatch_daily_start_limit: Mapped[int] = mapped_column(Integer, default=1, server_default="1", nullable=False)
+    brawl_max_hands: Mapped[int] = mapped_column(Integer, default=20, server_default="20", nullable=False)
+    brawl_small_blind_percent: Mapped[int] = mapped_column(Integer, default=5, server_default="5", nullable=False)
+    brawl_big_blind_percent: Mapped[int] = mapped_column(Integer, default=10, server_default="10", nullable=False)
+    brawl_action_timeout_seconds: Mapped[int] = mapped_column(Integer, default=60, server_default="60", nullable=False)
+    brawl_timeout_kick_threshold: Mapped[int] = mapped_column(Integer, default=3, server_default="3", nullable=False)
+    brawl_exit_penalty_percent: Mapped[int] = mapped_column(Integer, default=50, server_default="50", nullable=False)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, default=1)
     enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
@@ -1363,6 +1390,18 @@ class ClubGameEconomySettingRecord(Base):
 class TexasHoldemGameRecord(Base):
     __tablename__ = "texas_holdem_games"
     __table_args__ = (
+        CheckConstraint("brawl_max_hands_snapshot BETWEEN 0 AND 100", name="ck_texas_holdem_games_brawl_max_hands_snapshot"),
+        CheckConstraint("brawl_small_blind_percent_snapshot BETWEEN 1 AND 99", name="ck_texas_holdem_games_brawl_small_blind_percent_snapshot"),
+        CheckConstraint("brawl_big_blind_percent_snapshot > brawl_small_blind_percent_snapshot AND brawl_big_blind_percent_snapshot <= 100", name="ck_texas_holdem_games_brawl_big_blind_percent_snapshot"),
+        CheckConstraint("brawl_action_timeout_seconds_snapshot BETWEEN 10 AND 3600", name="ck_texas_holdem_games_brawl_action_timeout_seconds_snapshot"),
+        CheckConstraint("brawl_timeout_kick_threshold_snapshot BETWEEN 0 AND 10", name="ck_texas_holdem_games_brawl_timeout_kick_threshold_snapshot"),
+        CheckConstraint("brawl_exit_penalty_percent_snapshot BETWEEN 0 AND 100", name="ck_texas_holdem_games_brawl_exit_penalty_percent_snapshot"),
+
+        CheckConstraint("mode IN ('cash', 'brawl', 'deathmatch')", name="ck_texas_holdem_games_mode"),
+        CheckConstraint('hand_number >= 1', name="ck_texas_holdem_games_hand_number"),
+        CheckConstraint('forfeit_pool >= 0', name="ck_texas_holdem_games_forfeit_pool"),
+        CheckConstraint('brawl_blind_increase_hands_snapshot BETWEEN 1 AND 100', name="ck_texas_holdem_games_brawl_blind_increase_hands_snapshot"),
+
         Index(
             "ux_texas_holdem_one_active",
             "group_chat_id",
@@ -1378,6 +1417,19 @@ class TexasHoldemGameRecord(Base):
             "rake_amount >= 0", name="ck_texas_holdem_games_rake_amount"
         ),
     )
+
+    mode: Mapped[str] = mapped_column(String(16), default='cash', server_default="cash", nullable=False)
+    hand_number: Mapped[int] = mapped_column(Integer, default=1, server_default="1", nullable=False)
+    forfeit_pool: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
+    brawl_blind_increase_hands_snapshot: Mapped[int] = mapped_column(Integer, default=2, server_default="2", nullable=False)
+    hand_seats: Mapped[list[int] | None] = mapped_column(JSON)
+
+    brawl_max_hands_snapshot: Mapped[int] = mapped_column(Integer, default=20, server_default="20", nullable=False)
+    brawl_small_blind_percent_snapshot: Mapped[int] = mapped_column(Integer, default=5, server_default="5", nullable=False)
+    brawl_big_blind_percent_snapshot: Mapped[int] = mapped_column(Integer, default=10, server_default="10", nullable=False)
+    brawl_action_timeout_seconds_snapshot: Mapped[int] = mapped_column(Integer, default=60, server_default="60", nullable=False)
+    brawl_timeout_kick_threshold_snapshot: Mapped[int] = mapped_column(Integer, default=3, server_default="3", nullable=False)
+    brawl_exit_penalty_percent_snapshot: Mapped[int] = mapped_column(Integer, default=50, server_default="50", nullable=False)
 
     id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
     group_chat_id: Mapped[UUID] = mapped_column(
@@ -1435,9 +1487,25 @@ class TexasHoldemGameRecord(Base):
 class TexasHoldemPlayerRecord(Base):
     __tablename__ = "texas_holdem_players"
     __table_args__ = (
+        CheckConstraint("consecutive_timeouts >= 0", name="ck_texas_holdem_players_consecutive_timeouts"),
+        CheckConstraint("exit_extra_charge_amount >= 0", name="ck_texas_holdem_players_exit_extra_charge_amount"),
+
+        CheckConstraint('exit_refund_amount >= 0', name="ck_texas_holdem_players_exit_refund_amount"),
+        CheckConstraint('exit_penalty_amount >= 0', name="ck_texas_holdem_players_exit_penalty_amount"),
+        CheckConstraint('eliminated_hand IS NULL OR eliminated_hand >= 1', name="ck_texas_holdem_players_eliminated_hand"),
+        CheckConstraint('finish_rank IS NULL OR finish_rank >= 1', name="ck_texas_holdem_players_finish_rank"),
+
         UniqueConstraint("game_id", "user_id"),
         UniqueConstraint("game_id", "seat_number"),
     )
+
+    exit_refund_amount: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
+    exit_penalty_amount: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
+    eliminated_hand: Mapped[int | None] = mapped_column(Integer)
+    finish_rank: Mapped[int | None] = mapped_column(Integer)
+
+    consecutive_timeouts: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
+    exit_extra_charge_amount: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
 
     id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
     game_id: Mapped[UUID] = mapped_column(ForeignKey("texas_holdem_games.id"), nullable=False)
@@ -1459,7 +1527,12 @@ class TexasHoldemPlayerRecord(Base):
 
 class TexasHoldemActionRecord(Base):
     __tablename__ = "texas_holdem_actions"
-    __table_args__ = (UniqueConstraint("inbound_message_id"),)
+    __table_args__ = (
+        CheckConstraint('hand_number >= 1', name="ck_texas_holdem_actions_hand_number"),
+        UniqueConstraint("inbound_message_id"),
+    )
+
+    hand_number: Mapped[int] = mapped_column(Integer, default=1, server_default="1", nullable=False)
 
     id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
     game_id: Mapped[UUID] = mapped_column(ForeignKey("texas_holdem_games.id"), nullable=False)
@@ -1474,7 +1547,12 @@ class TexasHoldemActionRecord(Base):
 
 class TexasHoldemPotRecord(Base):
     __tablename__ = "texas_holdem_pots"
-    __table_args__ = (UniqueConstraint("game_id", "pot_number"),)
+    __table_args__ = (
+        CheckConstraint('hand_number >= 1', name="ck_texas_holdem_pots_hand_number"),
+        UniqueConstraint("game_id", "hand_number", "pot_number", name="uq_texas_pots_hand"),
+    )
+
+    hand_number: Mapped[int] = mapped_column(Integer, default=1, server_default="1", nullable=False)
 
     id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
     game_id: Mapped[UUID] = mapped_column(ForeignKey("texas_holdem_games.id"), nullable=False)
@@ -1486,7 +1564,12 @@ class TexasHoldemPotRecord(Base):
 
 class TexasHoldemDailyStartRecord(Base):
     __tablename__ = "texas_holdem_daily_starts"
-    __table_args__ = (UniqueConstraint("user_id", "play_date"),)
+    __table_args__ = (
+        CheckConstraint("mode IN ('cash', 'brawl', 'deathmatch')", name="ck_texas_holdem_daily_starts_mode"),
+        UniqueConstraint("user_id", "play_date", "mode", name="uq_texas_daily_mode"),
+    )
+
+    mode: Mapped[str] = mapped_column(String(16), default='cash', server_default="cash", nullable=False)
 
     id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
     user_id: Mapped[UUID] = mapped_column(ForeignKey("users.id"), nullable=False)
