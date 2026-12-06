@@ -3727,12 +3727,12 @@ class GroupCommandHandler:
         parts = content.split()
         mode = ({"乱斗": "brawl", "乱斗局": "brawl", "赌命": "deathmatch", "读命": "deathmatch",
                  "赌命局": "deathmatch", "读命局": "deathmatch"}.get(parts[1], "cash") if len(parts) > 1 else "cash")
-        if mode != "cash":
-            parts = [parts[0], parts[2] if len(parts) == 3 else "100"] if len(parts) in {2, 3} else []
-        if len(parts) != 2:
+        args = parts[1:] if mode == "cash" else parts[2:]
+        if (mode == "cash" and not args) or len(args) > (2 if mode == "brawl" else 1):
             return self._reply("/德州扑克", "usage", received_at)
         try:
-            buy_in = int(parts[1])
+            buy_in = int(args[0]) if args else 100
+            max_hands = int(args[1]) if len(args) == 2 else None
         except ValueError:
             return self._reply("/德州扑克", "usage", received_at)
         settings = self._repository.get_texas_holdem_settings()
@@ -3741,6 +3741,7 @@ class GroupCommandHandler:
             buy_in,
             received_at,
             mode=mode,
+            brawl_max_hands=max_hands,
             **({} if group_chat_id is None else {"group_chat_id": group_chat_id}),
         )
         values = {
@@ -3754,7 +3755,7 @@ class GroupCommandHandler:
             values["{昵称}"] = "玩家" if user is None else user.display_name
         scenario = result.status if result.status in {
             "created", "not_joined", "direct_chat_required", "disabled",
-            "invalid_buy_in", "insufficient_balance", "daily_limit",
+            "invalid_buy_in", "invalid_hand_limit", "insufficient_balance", "daily_limit",
             "already_active", "multiplayer_active",
         } else "multiplayer_active"
         if scenario == "created" and mode != "cash":
@@ -3765,7 +3766,7 @@ class GroupCommandHandler:
                 "{退赛比例}": settings.brawl_exit_penalty_percent,
             })
             if mode == "brawl":
-                hands = settings.brawl_max_hands
+                hands = result.brawl_max_hands
                 values["{手数规则}"] = f"最多{hands}手，剩1人提前结束" if hands else "不限手数，剩1人结束"
                 scenario = "created_brawl"
             else:
@@ -5655,7 +5656,7 @@ class GroupCommandHandler:
             "德州扑克": (
                 "【德州扑克】",
                 (
-                    ("/德州扑克", "/德州扑克 带入金额：创建 2 至 9 人单局现金桌；/德州扑克 乱斗 [金额]（或乱斗局）：默认100，20手封顶；/德州扑克 赌命 [金额]（读命/赌命局/读命局）：剩1人结束。三模式每日次数独立；乱斗/赌命盲注按带入5%/10%向上取整、不涨盲、无前注、自由加注，60秒超时、连续3次踢出"),
+                    ("/德州扑克", "/德州扑克 带入金额：创建 2 至 9 人单局现金桌；/德州扑克 乱斗 [金额] [手数]（或乱斗局）：默认带入100、最多20手，可指定1–100手；/德州扑克 赌命 [金额]（读命/赌命局/读命局）：剩1人结束。三模式每日次数独立；乱斗/赌命盲注按带入5%/10%向上取整、不涨盲、无前注、自由加注，60秒超时、连续3次踢出"),
                     ("/加入", "/加入：按本局统一带入加入报名"),
                     ("/开始", "/开始：至少2人后由任一参与者开始发牌"),
                     ("/看牌", "私聊 /看牌：仅查看自己的两张底牌"),
@@ -6276,7 +6277,15 @@ class GroupCommandHandler:
         definition = template_definition(command, scenario)
         template_record = self._repository.get_reply_template(command, scenario)
         template = template_record.template if template_record is not None else definition.default
-        if command == "/结束游戏" and scenario == "texas_cannot_end" and template in {
+        if command == "/德州扑克":
+            if scenario in {"created_brawl", "created_deathmatch"}:
+                template = template.replace("代入筹码", "带入筹码")
+            elif scenario == "usage" and template in {
+                "请发送 /德州扑克 带入金额，例如 /德州扑克 20。",
+                "请发送 /德州扑克 带入金额，或 /德州扑克 乱斗 [金额] /德州扑克 赌命 [金额]（默认100；乱斗局、读命、赌命局、读命局均可）。乱斗/赌命默认盲注按带入5%/10%向上取整，不涨盲、无前注、自由加注。",
+            }:
+                template = definition.default
+        elif command == "/结束游戏" and scenario == "texas_cannot_end" and template in {
             "德州扑克发起人和参与者不能结束整局；你可以发送 /退出 按弃牌处理。",
             "德州扑克发起人和参与者不能结束整局；/弃牌 放弃本手。现金桌 /退出 按弃牌处理；乱斗/赌命 /退出 将退赛并按开局比例扣原始带入，不足从余额补扣。",
         }:

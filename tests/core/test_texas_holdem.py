@@ -600,8 +600,39 @@ def test_brawl_command_creation_defaults_and_ranges(brawl_table, command, amount
             f"【德州扑克报名】{player_name} 发起了一局乱斗局，统一带入 {amount} 摸鱼币。"
             "当前 1 人，请发送 /加入；至少 2 人后任一参与者发送 /开始。\n"
             "【乱斗】最多20手，剩1人提前结束。自由加注。行动限时60秒，连续超时3次踢出（视同中途退出）。\n"
-            "/弃牌 放弃本手；/退出 离桌，中途退出扣除代入筹码的50%！"
+            "/弃牌 放弃本手；/退出 离桌，中途退出扣除带入筹码的50%！"
         )
+
+
+@pytest.mark.parametrize("hand_limit", [1, 10, 100])
+def test_brawl_command_sets_this_table_hand_limit(brawl_table, hand_limit):
+    t = brawl_table
+    reply = _texas_command_service(t)("brawl-1", f"/德州扑克 乱斗 200 {hand_limit}")
+    assert f"【乱斗】最多{hand_limit}手" in reply
+    assert t.repo.texas_holdem_summary(t.now).brawl_max_hands == hand_limit
+    assert t.repo.get_texas_holdem_settings().brawl_max_hands == 20
+
+
+@pytest.mark.parametrize("suffix", ["乱斗 200 0", "乱斗 200 101", "乱斗 200 1.5", "赌命 200 10", "200 10"])
+def test_invalid_hand_limit_leaves_balance_and_signup_unchanged(brawl_table, suffix):
+    t = brawl_table
+    reply = _texas_command_service(t)("brawl-1", f"/德州扑克 {suffix}")
+    assert "/德州扑克 乱斗 200 10" in reply
+    assert t.repo.texas_holdem_summary(t.now).state is None
+    assert t.repo.find_user("brawl-1").balance == 1000
+
+
+def test_brawl_settles_at_custom_hand_limit_even_if_default_changes(brawl_table):
+    t = brawl_table
+    _texas_command_service(t)("brawl-1", "/德州扑克 乱斗 200 10")
+    assert t.repo.join_texas_holdem("brawl-2", t.now).status == "joined"
+    t.repo.set_texas_holdem_settings(**replace(t.repo.get_texas_holdem_settings(), brawl_max_hands=1).__dict__)
+    assert t.repo.start_texas_holdem_hand("brawl-1", t.now).status == "dealing"
+    _brawl_deliver(t)
+    for _ in range(9):
+        assert _brawl_act(t, "fold").status == "dealing"
+        _brawl_deliver(t)
+    assert _brawl_act(t, "fold").status == "settled"
 
 
 @pytest.mark.parametrize("command", ["/帮助 德州扑克", "/规则 德州扑克", "/德州扑克"])
@@ -611,6 +642,7 @@ def test_brawl_help_explains_percent_blinds(brawl_table, command):
     reply = GroupCommandHandler(t.repo).handle(InboundMessage(str(uuid4()), "brawl-1", command, t.now))
     assert "5%/10%" in reply
     assert "不涨盲、无前注、自由加注" in reply
+    assert "/德州扑克 乱斗 [金额] [手数]" in reply
     assert "/德州扑克 赌命 [金额]" in reply and "/ 德州扑克" not in reply
 
 
@@ -1095,8 +1127,16 @@ def test_multihand_signup_copy_with_configured_rules(brawl_table, mode, descript
         f"【德州扑克报名】{player_name} 发起了一局{mode}局，统一带入 200 摸鱼币。"
         "当前 1 人，请发送 /加入；至少 2 人后任一参与者发送 /开始。\n"
         f"{description}自由加注。{timeout_text}\n"
-        f"/弃牌 放弃本手；/退出 离桌，中途退出扣除代入筹码的{penalty}%！"
+        f"/弃牌 放弃本手；/退出 离桌，中途退出扣除带入筹码的{penalty}%！"
     )
+
+
+@pytest.mark.parametrize("mode,scenario", [("乱斗", "created_brawl"), ("赌命", "created_deathmatch")])
+def test_signup_fixes_spelling_in_saved_templates(brawl_table, mode, scenario):
+    t = brawl_table
+    t.repo.set_reply_template("/德州扑克", scenario, "自定义文案：中途退出扣除代入筹码的{退赛比例}%！")
+    reply = _texas_command_service(t)("brawl-1", f"/德州扑克 {mode}")
+    assert reply == "自定义文案：中途退出扣除带入筹码的50%！"
 
 
 @pytest.mark.parametrize("mode", ["brawl", "deathmatch"])

@@ -1878,6 +1878,7 @@ class TexasHoldemResult:
     next_seat: int | None = None
     total_pot: int = 0
     mode: str = "cash"
+    brawl_max_hands: int | None = None
 
 
 @dataclass(frozen=True)
@@ -2879,7 +2880,7 @@ _COMMAND_DEFINITIONS = (
     ("/蹦蹦数字炸弹", "/蹦蹦数字炸弹；/蹦蹦数字炸弹 积分赛", "创建普通报名局，或创建固定8人、12轮积分赛"),
     ("/报数", "/报数 数字（仅私聊）", "提交蹦蹦数字炸弹本轮 1–100 整数"),
     ("/跳过", "/跳过 编号 [编号...]", "排除蹦蹦数字炸弹中尚未报数的参与者"),
-    ("/德州扑克", "/德州扑克 带入金额；/德州扑克 乱斗 [金额]；/德州扑克 赌命 [金额]", "创建德州扑克现金桌、乱斗或赌命报名"),
+    ("/德州扑克", "/德州扑克 带入金额；/德州扑克 乱斗 [金额] [手数]；/德州扑克 赌命 [金额]", "创建德州扑克现金桌、乱斗或赌命报名"),
     ("/看牌", "/看牌 [群序号]（仅私聊）", "私聊查看自己的德州扑克底牌"),
     ("/过牌", "/过牌", "德州扑克当前行动过牌"),
     ("/跟注", "/跟注", "德州扑克当前行动跟注"),
@@ -11565,12 +11566,18 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
         buy_in: int,
         now: datetime,
         group_chat_id: UUID = PRIMARY_GROUP_CHAT_ID,
-        *, mode: str = "cash",
+        *,
+        mode: str = "cash",
+        brawl_max_hands: int | None = None,
     ) -> TexasHoldemResult:
         now = now.astimezone(BEIJING)
         settings = self.get_texas_holdem_settings()
         if mode not in {"cash", "brawl", "deathmatch"}:
             return TexasHoldemResult("invalid_mode")
+        if brawl_max_hands is not None and (
+            mode != "brawl" or type(brawl_max_hands) is not int or not 1 <= brawl_max_hands <= 100
+        ):
+            return TexasHoldemResult("invalid_hand_limit")
         minimum = settings.brawl_minimum_buy_in if mode != "cash" else settings.minimum_buy_in
         maximum = settings.brawl_maximum_buy_in if mode != "cash" else settings.maximum_buy_in
         daily_limit = {"cash": settings.daily_start_limit, "brawl": settings.brawl_daily_start_limit, "deathmatch": settings.deathmatch_daily_start_limit}[mode]
@@ -11621,7 +11628,7 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
                     buy_in=buy_in,
                     mode=mode,
                     brawl_blind_increase_hands_snapshot=settings.brawl_blind_increase_hands,
-                    brawl_max_hands_snapshot=settings.brawl_max_hands,
+                    brawl_max_hands_snapshot=settings.brawl_max_hands if brawl_max_hands is None else brawl_max_hands,
                     brawl_small_blind_percent_snapshot=settings.brawl_small_blind_percent,
                     brawl_big_blind_percent_snapshot=settings.brawl_big_blind_percent,
                     brawl_action_timeout_seconds_snapshot=settings.brawl_action_timeout_seconds,
@@ -11654,7 +11661,10 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
                         joined_at=now,
                     )
                 )
-                return TexasHoldemResult("created", game.id, 1)
+                return TexasHoldemResult(
+                    "created", game.id, 1,
+                    brawl_max_hands=game.brawl_max_hands_snapshot if mode == "brawl" else None,
+                )
 
     def join_texas_holdem(
         self,
