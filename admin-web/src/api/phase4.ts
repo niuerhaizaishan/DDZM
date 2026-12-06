@@ -1,6 +1,7 @@
 // Contracts: admin/app.py, newcomer_management.py, workstation_management.py and
 // static/{admin,stocks,relationships,newcomer,workstation-admin,honors}.js.
 import { api, ApiError } from './client';
+import { createUuid } from '../utils/uuid';
 import type { Data } from './phase3';
 import { encode, type Page, type Versioned } from './workbench';
 import { query } from './phase3';
@@ -31,7 +32,7 @@ export function createWriter() {
   const pending=new Map<string,string>();
   return async <T=Data>(path:string,method:string,body?:unknown,version?:number):Promise<T> => {
     const fingerprint=JSON.stringify([path,method,body,version]);
-    const key=pending.get(fingerprint)||crypto.randomUUID();pending.set(fingerprint,key);
+    const key=pending.get(fingerprint)||createUuid();pending.set(fingerprint,key);
     try {
       const result=await api<T>(path,{method,body,headers:{'Idempotency-Key':key,...(version===undefined?{}:{'If-Match':String(version)})}});
       pending.delete(fingerprint);return result;

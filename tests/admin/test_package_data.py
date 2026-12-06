@@ -84,6 +84,17 @@ def test_admin_bundle_contains_shop_card_controls():
 
 def test_admin_mutations_do_not_call_unqualified_crypto_random_uuid():
     root = Path(__file__).resolve().parents[2]
-    script = (root / "src/dzmm_bot/admin/static/admin.js").read_text()
+    script = (root / "src/dzmm_bot/admin/static/admin.js").read_text(encoding="utf-8")
 
     assert re.search(r"(?<![\w.])crypto\.randomUUID\(", script) is None
+
+    for source_file in (root / "admin-web/src").rglob("*"):
+        if source_file.is_file() and source_file.suffix in {".ts", ".tsx", ".js", ".vue"}:
+            content = source_file.read_text(encoding="utf-8")
+            assert re.search(r"(?<![\w.])crypto\.randomUUID\(", content) is None, str(source_file)
+
+    built_assets = sorted((root / "src/dzmm_bot/admin/static/app/assets").glob("*.js"))
+    assert built_assets
+    for asset in built_assets:
+        content = asset.read_text(encoding="utf-8")
+        assert re.search(r"(?<![\w.])crypto\.randomUUID\(", content) is None, str(asset)

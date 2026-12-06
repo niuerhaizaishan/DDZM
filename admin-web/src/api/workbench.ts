@@ -1,11 +1,12 @@
 // Contracts transcribed from admin/app.py and static/admin.js. No invented search parameters.
 import { api } from './client';
+import { createUuid } from '../utils/uuid';
 export interface Page<T> { items: T[]; total: number; page: number; page_size: number; version?: number }
 export interface Versioned { version: number }
 export const encode = encodeURIComponent;
-export const configHeaders = (version: number) => ({ 'If-Match': String(version), 'Idempotency-Key': crypto.randomUUID() });
+export const configHeaders = (version: number) => ({ 'If-Match': String(version), 'Idempotency-Key': createUuid() });
 export const mutate = <T = Versioned>(path: string, method: string, body?: unknown, version?: number) => api<T>(path, {
-  method, body, headers: version === undefined ? { 'Idempotency-Key': crypto.randomUUID() } : configHeaders(version),
+  method, body, headers: version === undefined ? { 'Idempotency-Key': createUuid() } : configHeaders(version),
 });
 export async function allPages<T>(path: string, signal?: AbortSignal): Promise<Page<T>> {
   const items: T[] = [];
