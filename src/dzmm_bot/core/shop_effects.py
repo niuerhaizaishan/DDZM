@@ -1,9 +1,13 @@
 from dataclasses import replace
 
-from .shop_cards import SYSTEM_SHOP_ITEMS, SystemShopItem, item_by_key
+from .shop_cards import INTIMACY_RESET_KEY, SYSTEM_SHOP_ITEMS, SystemShopItem, item_by_key
 
 
 EFFECT_LABELS = {
+    "stock_naming": "股票冠名",
+    INTIMACY_RESET_KEY: "亲密度清零",
+    "chop_critical": "春药（下一次凿必定暴击）",
+    "chop_quota": "伟哥（使用后每日凿次数+1）",
     "none": "无效果",
     "gift": "赠送币",
     "scratch": "随机奖励",
@@ -15,6 +19,10 @@ EFFECT_LABELS = {
     "adult_common": "临时状态",
 }
 EFFECT_FIELDS = {
+    "stock_naming": (),
+    INTIMACY_RESET_KEY: (),
+    "chop_critical": (),
+    "chop_quota": (),
     "none": (),
     "gift": ("reward",),
     "scratch": ("reward_min", "reward_max"),

@@ -1,3 +1,4 @@
+from .relationships import RELATIONSHIP_COMMANDS
 from dataclasses import dataclass, replace
 from datetime import datetime
 import logging
@@ -12,6 +13,8 @@ from .ai_mentions import ai_mention_content
 from .chinese_input import canonicalize_command_content
 from .repository import CoreRepository
 from .equipment import EQUIPMENT_COMMANDS
+from .newcomer_player import COMMANDS as NEWCOMER_COMMANDS, handle as handle_newcomer, is_player_command
+from .newcomer_integration import welcome as newcomer_welcome, take_notices
 from .schema import PRIMARY_GROUP_CHAT_ID
 from .random_event_submissions import (
     RandomEventSubmissionHandler,
@@ -26,6 +29,7 @@ _DIRECT_COMMANDS = {
     "/报数", "/发红包", "/抢红包", "/余额", "/我的物品", "/我",
     "/帮助", "/当前游戏", "/我的档案", "/我的部门人数", "/打卡", "/推荐昵称",
     "/编辑档案", "/编辑档案形象", "/商店", "/购买",
+    "/股市", "/我的持仓", "/我的持股",
     "/使用", "/邀请参与", "/取消使用", "/同意使用", "/拒绝使用",
     "/加入", "/退出", "/开始",
     "/答案", "/继续", "/收手", "/投降", "/跳过", "/结束游戏", "/看牌", "/上场",
@@ -40,6 +44,10 @@ _DIRECT_COMMANDS = {
     "/看骰", "/跳开", "/我的罚款",
     "/设置性别", "/修改性别",
 }
+_DIRECT_COMMANDS.update(RELATIONSHIP_COMMANDS)
+_DIRECT_COMMANDS.update(NEWCOMER_COMMANDS)
+_DIRECT_COMMANDS.update({"/色色星盘", "/转", "/选", "/发起惩罚", "/确认惩罚", "/股票冠名", "/定义股东收藏品"})
+
 _RANDOM_EVENT_INDEPENDENT_COMMANDS = {
     "/象棋",
     "/斗地主",
@@ -128,8 +136,18 @@ class CoreService:
             )
             if not inserted:
                 return ReceiveResult(stored.id, False)
+            with self._repository._session() as session:
+                session.info["newcomer_inbound"] = message
+                session.info["inbound_message_id"] = stored.id
+            if group_context is not None:
+                welcome_text = newcomer_welcome(self._repository, message, stored.id, group_context.group_chat_id)
+                if welcome_text:
+                    self._repository.enqueue_system_outbound(
+                        welcome_text, group_chat_id=group_context.group_chat_id,
+                        destination_chatroom_id=group_context.chatroom_id,
+                    )
             if message.content_type == "system":
-                # 平台入群系统消息：只做拉新归因，不进指令/游戏/水群逻辑，也不回复
+                # 平台入群系统消息同时供拉新归因和新手欢迎使用。
                 try:
                     self._repository.record_referral_from_system(
                         message, message.received_at
@@ -155,6 +173,17 @@ class CoreService:
                 )
                 return ReceiveResult(stored.id, True)
             if message.source_type == "direct":
+                if message.content_type == "text" and is_player_command(message.content):
+                    self._repository.ensure_command_definitions()
+                    if self._repository.is_command_enabled("/新手"):
+                        if message.chatroom_id:
+                            self._repository.upsert_direct_chats([(message.sender_platform_id, message.chatroom_id)], message.received_at)
+                        direct_reply = handle_newcomer(self._repository, message, None)
+                        self._enqueue_replies(
+                            stored.id, direct_reply,
+                            default_destination_chatroom_id=message.chatroom_id,
+                        )
+                    return ReceiveResult(stored.id, True)
                 parts = message.content.strip().split(maxsplit=1)
                 command = parts[0] if parts else ""
                 draft_step = self._repository.performance_draft_step(
@@ -237,6 +266,7 @@ class CoreService:
                             direct_reply = self._dark_market_draft_reply(draft_reply)
                 else:
                     return ReceiveResult(stored.id, True)
+                direct_reply = self._with_newcomer_notices(message, direct_reply)
                 self._enqueue_replies(
                     stored.id,
                     direct_reply,
@@ -426,6 +456,10 @@ class CoreService:
                 )
             if reply is None:
                 reply = self._command_handler.handle(message)
+            if is_player_command(message.content):
+                self._discard_newcomer_notices(message)
+            else:
+                reply = self._with_newcomer_notices(message, reply)
             if isinstance(reply, list):
                 replies.extend(
                     item if isinstance(item, CommandReply) else CommandReply(item)
@@ -696,6 +730,41 @@ class CoreService:
             "cover": "请发送公演封面图片，或发送 /跳过。",
             "confirm": "预约信息已填写完成，发送 /确认 提交审核。",
         }.get(result.current_step)
+
+    def _discard_newcomer_notices(self, message):
+        with self._repository._session() as session:
+            from sqlalchemy import select
+            from .schema import UserRecord
+            uid = session.scalar(select(UserRecord.id).where(UserRecord.platform_id == message.sender_platform_id))
+            session.info.get("newcomer_notices", {}).pop(uid, None)
+
+    def _with_newcomer_notices(self, message, reply):
+        with self._repository._session() as session:
+            from .newcomer_games import process
+            process(self._repository, session, deliver_notices=False)
+            if message.source_type == "direct":
+                return reply
+            if isinstance(reply, CommandReply) and reply.delivery_kind == "direct":
+                return reply
+            contexts = session.info.get("newcomer_notice_contexts", {})
+            if contexts:
+                from sqlalchemy import select
+                from .schema import UserRecord
+                uid = session.scalar(select(UserRecord.id).where(
+                    UserRecord.platform_id == message.sender_platform_id
+                ))
+                if uid in contexts:
+                    return reply
+        notice = take_notices(self._repository, message.sender_platform_id, message.received_at)
+        if not notice:
+            return reply
+        if isinstance(reply, str):
+            return reply + "\n" + notice
+        if isinstance(reply, CommandReply) and reply.content_type == "text" and reply.recall_after_seconds is None:
+            return replace(reply, text=reply.text + "\n" + notice)
+        if isinstance(reply, list):
+            return [*reply, CommandReply(notice)]
+        return [reply, CommandReply(notice)] if reply else notice
 
     def _enqueue_replies(
         self,

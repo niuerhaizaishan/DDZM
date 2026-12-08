@@ -92,7 +92,9 @@ def test_outbound_reference_and_submission_migrations_round_trip(
         connection.execute(text("INSERT INTO random_event_settings (id) VALUES (1)"))
     command.stamp(config, "20260813_41")
 
-    command.upgrade(config, "head")
+    # This fixture models only the outbound/submission schema at revisions 42–43.
+    # The later 30-coin/20-round data migration has its own complete fixture.
+    command.upgrade(config, "20260815_43")
 
     inspector = inspect(engine)
     outbound_columns = {
@@ -133,7 +135,7 @@ def test_outbound_reference_and_submission_migrations_round_trip(
         counter = connection.execute(
             text("SELECT id, next_number FROM random_event_submission_counters")
         ).one()
-    assert settings == (1, 30, 99, 20, 30, 10)
+    assert settings == (1, 30, 99, 10, 6, 10)
     assert counter == (1, 1)
 
     command.downgrade(config, "20260813_41")

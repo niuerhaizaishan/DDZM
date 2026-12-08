@@ -17,12 +17,45 @@ from .schema import (
     NumberBombRoundPlayerRecord, NumberBombRoundRecord, TexasHoldemGameRecord,
     TexasHoldemPlayerRecord, TruthTradeGameRecord, TruthTradePlayerRecord, TruthTradeQuestionRecord,
     UndercoverGamePlayerRecord, UndercoverGameRecord, UndercoverSessionRecord,
+    IntimacyRecord, RelationshipControlRecord, RelationshipIntimacyEventRecord,
 )
+
+
+def _pair_key(a, b):
+    return ':'.join(sorted((str(a), str(b))))
+
+
+def _add_game_intimacy(session: Session, game_type: str, game_id: UUID, user_ids: Sequence[UUID], completed_at: datetime) -> None:
+    control = session.get(RelationshipControlRecord, 1)
+    settings = (control.settings if control is not None else {})
+    if not settings.get('growth_enabled', True):
+        return
+    amount = int(settings.get('game_intimacy_gain', 1))
+    ids = sorted(set(user_ids), key=str)
+    for index, left in enumerate(ids):
+        for right in ids[index + 1:]:
+            pair = _pair_key(left, right)
+            source_key = f'{game_type}:{game_id}'
+            if session.scalar(select(RelationshipIntimacyEventRecord.id).where(
+                RelationshipIntimacyEventRecord.source == 'game',
+                RelationshipIntimacyEventRecord.source_key == source_key,
+                RelationshipIntimacyEventRecord.pair == pair,
+            )) is not None:
+                continue
+            row = session.get(IntimacyRecord, pair)
+            if row is None:
+                row = IntimacyRecord(pair=pair, user_a=left, user_b=right, value=0)
+                session.add(row)
+                session.flush()
+            gain = min(amount, max(0, 100 - int(row.value)))
+            row.value += gain
+            row.last_growth_at = completed_at
+            session.add(RelationshipIntimacyEventRecord(pair=pair, source='game', source_key=source_key, gain=gain, created_at=completed_at))
 
 
 def record_game_participations(
     session: Session, game_type: str, game_id: UUID, group_chat_id: UUID,
-    user_ids: Sequence[UUID], completed_at: datetime,
+    user_ids: Sequence[UUID], completed_at: datetime, *, award_intimacy: bool = False,
 ) -> list[UUID]:
     dialect = session.get_bind().dialect.name
     if dialect not in {"postgresql", "sqlite"}:
@@ -38,6 +71,12 @@ def record_game_participations(
         ))
         if inserted is not None:
             added.append(inserted)
+    if award_intimacy and added:
+        all_users = list(session.scalars(select(GameParticipationRecord.user_id).where(
+            GameParticipationRecord.game_type == game_type,
+            GameParticipationRecord.game_id == game_id,
+        )))
+        _add_game_intimacy(session, game_type, game_id, all_users, completed_at)
     return added
 
 

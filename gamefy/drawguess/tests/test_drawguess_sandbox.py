@@ -6,6 +6,17 @@ import pytest
 from playwright.sync_api import expect, sync_playwright
 
 
+def _serve_club_economy(route):
+    if '/api/club/economy-settings' not in route.request.url:
+        return False
+    route.fulfill(json=[
+        {'game': game, 'coin_stakes': [5, 10, 20], 'rake_percent': 20}
+        for game in ('mahjong', 'chess', 'doudizhu', 'drawguess', 'texas', 'zhajinhua', 'blackjack', 'niuniu')
+    ], headers={"Access-Control-Allow-Origin": "*"})
+    return True
+
+
+
 ROOM = "11111111-1111-4111-8111-111111111111"
 
 
@@ -33,6 +44,8 @@ def install_routes(context, publish, state, actions, saved=None, room_count=1):
     saved = saved if saved is not None else {}
 
     def route(request):
+        if _serve_club_economy(request):
+            return
         url = request.request.url
         path = urlsplit(url).path
         headers = {"Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "*"}

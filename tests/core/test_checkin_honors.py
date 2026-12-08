@@ -91,7 +91,7 @@ def test_overlapping_weekly_awards_show_latest_and_keep_history(context):
     assert gods[0]["valid_from"] == later.isoformat()
     assert gods[0]["expires_at"] == (later + timedelta(days=30)).isoformat()
     assert gods[0]["id"] != next(item["id"] for item in first["awards"] if item["key"] == "checkin_god")
-    assert len(second["awards"]) == 29
+    assert len(second["awards"]) == 32
 
 
 def test_legacy_configuration_upgrades_without_changing_settled_history(context):
@@ -104,7 +104,7 @@ def test_legacy_configuration_upgrades_without_changing_settled_history(context)
         next(rule for rule in old["rules"] if rule["key"] == "checkin_king")["minimum"] = 30
         config.snapshot = old
     config = repository.get_honor_config(SETTLED)
-    assert len(config["configuration"]["rules"]) == 29
+    assert len(config["configuration"]["rules"]) == 32
     assert next(rule for rule in config["current"]["rules"] if rule["key"] == "checkin_king")["minimum"] == 7
     add_checkins(repository, factory, "male-1", 7)
     result = repository.settle_honors(WEEK, "admin", SETTLED)

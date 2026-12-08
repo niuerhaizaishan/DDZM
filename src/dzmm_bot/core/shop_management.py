@@ -15,6 +15,8 @@ from .schema import (
     ShopItemUseRecord, ShopSceneJobRecord, UserItemRecord, beijing_now,
 )
 from .shop_effects import effect_dictionary, effective_config, validate_effect_config
+from .stock_naming import CARD_KEY
+from .shop_cards import INTIMACY_RESET_KEY
 
 
 FIELD_LABELS = {
@@ -255,6 +257,20 @@ class ShopManagementMixin:
                     after, validation_errors = self._validate_shop_values(after, rank_orders)
                     for field, message, suggestion in validation_errors:
                         issue(field, after.get(field, after.get("effect_config", {}).get(field) if isinstance(after.get("effect_config"), dict) else None), message, suggestion)
+                    if item and item.system_key == CARD_KEY:
+                        if after.get("name") != item.name:
+                            issue("name", after["name"], "股票冠名卡的名称固定", "保留股票冠名卡名称")
+                        if after.get("effect_type") != CARD_KEY:
+                            issue("effect_type", after.get("effect_type"), "股票冠名卡的效果固定", "保留股票冠名效果")
+                    elif after.get("effect_type") == CARD_KEY:
+                        issue("effect_type", CARD_KEY, "股票冠名效果仅供系统冠名卡使用", "选择其他效果")
+                    if item and item.system_key == INTIMACY_RESET_KEY:
+                        if after.get("name") != item.name:
+                            issue("name", after["name"], "亲密度清零卡的名称固定", "保留原名称")
+                        if after.get("effect_type") != INTIMACY_RESET_KEY:
+                            issue("effect_type", after.get("effect_type"), "亲密度清零卡的效果固定", "保留亲密度清零效果")
+                    elif after.get("effect_type") == INTIMACY_RESET_KEY:
+                        issue("effect_type", INTIMACY_RESET_KEY, "此效果仅供亲密度清零卡使用", "选择其他效果")
                     sensitive = sensitive or (
                         after.get("effect_type") != (before or {}).get("effect_type")
                         or after.get("effect_config") != (before or {}).get("effect_config", {})
@@ -262,6 +278,8 @@ class ShopManagementMixin:
                     if len(errors) == start_errors:
                         final_names[number if item else f"new:{line}"] = after["name"]
                 elif operation == "delete":
+                    if item.system_key == CARD_KEY:
+                        issue("operation", "删除", "股票冠名卡有专用指令", "可通过停用将其下架")
                     impact = holdings.get(item.id, {"holders": 0, "quantity": 0})
                     if impact["quantity"] > 0 or item.id in active_ids:
                         issue("operation", "删除", f"仍有 {impact['holders']} 人持有 {impact['quantity']} 件，或存在未完成流程", "先下架，待背包存量和使用流程处理完毕后删除")

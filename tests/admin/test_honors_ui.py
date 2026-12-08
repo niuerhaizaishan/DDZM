@@ -124,6 +124,40 @@ const report = {week_start: "2026-10-05", config_version: 1, can_settle: true,
   await vm.runInContext("previewHonorPeriod()", context);
   assert.equal(vm.runInContext("honorPreview", context), null);
   assert.equal(node("#honor-settle-button").disabled, true);
+  const backfillReport = {...report, mode: "backfill", settled: true,
+    source_effective_week: "2026-10-12", expected_revision: 1};
+  let finishNormal;
+  const paths = [];
+  context.requestGame = async (path) => {
+    paths.push(path);
+    if (path.includes("/backfill/")) return backfillReport;
+    return new Promise((done) => { finishNormal = done; });
+  };
+  const oldNormalPreview = vm.runInContext("previewHonorPeriod()", context);
+  await vm.runInContext("previewHonorPeriod(null, true)", context);
+  finishNormal(report);
+  await oldNormalPreview;
+  assert.ok(paths.some((path) => path.includes("/backfill/preview?week_start=")));
+  assert.equal(vm.runInContext("honorPreview.mode", context), "backfill");
+  assert.equal(node("#honor-backfill-reason-field").hidden, false);
+  assert.equal(node("#honor-settle-button").textContent, "确认补发上周荣誉");
+  context.window = {confirm: () => true};
+  const sent = [];
+  context.loadHonorPeriods = async () => {};
+  context.loadHonorHistory = async () => {};
+  context.requestGame = async (path, options) => { sent.push({path, body: JSON.parse(options.body)}); };
+  node("#honor-backfill-reason").value = " ";
+  await vm.runInContext("settleHonorPeriod()", context);
+  assert.equal(sent.length, 0);
+  node("#honor-backfill-reason").value = " 补发遗漏 ";
+  await vm.runInContext("settleHonorPeriod()", context);
+  assert.equal(sent[0].path, "/api/game/honors/backfill");
+  assert.equal(sent[0].body.reason, "补发遗漏");
+  assert.equal(sent[0].body.expected_revision, 1);
+  assert.equal(vm.runInContext("honorPreview", context), null);
+  assert.equal(node("#honor-backfill-reason-field").hidden, true);
+  await vm.runInContext("settleHonorPeriod()", context);
+  assert.equal(sent.length, 1);
   context.employeeProfileModal.dataset.platformId = "one";
   context.requestGame = async (path) => path.includes("/users/") ? {
     name: "糯糯", user_id: "uuid-one", equipped: "公司最靓的仔", items: [], history_counts: {charm_m: 1},

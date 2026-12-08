@@ -787,6 +787,10 @@ def test_texas_holdem_settings_core_api_rejects_boolean_rake_percent(
     ).status_code == 422
 
 
+
+
+
+
 def test_club_game_economy_settings_core_api_round_trip(client, headers):
     assert client.get(
         "/internal/game/club/economy-settings"
@@ -842,7 +846,6 @@ def test_club_game_economy_settings_core_api_round_trip(client, headers):
             },
         ).status_code == 422
 
-
 def test_legacy_texas_settings_updates_shared_club_rake(client, headers):
     payload = client.get(
         "/internal/game/texas-holdem/settings", headers=headers
@@ -890,6 +893,8 @@ def test_dark_market_core_api_configures_lists_details_and_force_delists(
         "fee_percent": 7,
         "disclosure_duration_value": 6,
         "disclosure_duration_unit": "hour",
+        "push_enabled": True,
+        "push_times": ["20:00", "10:00"],
         "rank_limits": [
             {"rank_id": item["rank_id"], "daily_limit": item["daily_limit"]}
             for item in limits
@@ -900,6 +905,8 @@ def test_dark_market_core_api_configures_lists_details_and_force_delists(
         "/internal/game/dark-market/settings", headers=headers, json=payload
     )
     assert updated.status_code == 200
+    assert updated.json()["push_enabled"] is True
+    assert updated.json()["push_times"] == ["10:00", "20:00"]
     assert (
         updated.json()["duration_hours"],
         updated.json()["fee_percent"],
@@ -2237,6 +2244,10 @@ def test_game_management_lists_commands_employees_and_shop_items(client, headers
     assert commands.status_code == 200
     actual_commands = {record["command"] for record in commands.json()}
     assert actual_commands == {
+            "/色色星盘", "/转", "/选", "/发起惩罚", "/确认惩罚",
+            "/新手",
+            "/股市", "/股票冠名", "/定义股东收藏品", "/亲密度", "/我的亲密度", "/绑定关系", "/同意绑定", "/拒绝绑定", "/撤回绑定",
+            "/我的关系", "/关系详情", "/关系申请", "/修改关系", "/解除关系", "/确认解除关系",
             "/推荐昵称",
             "/工位背包", "/工位收益表", "/升级工位", "/精修工位", "/切换工位", "/购买装备", "/升级装备", "/装备", "/卸下", "/我的工位", "/工位游戏",
             "/事件投票", "/事件投票情况", "/随机事件时间表", "/象棋", "/斗地主", "/你画我猜", "/club", "/麻将", "/q", "/ban", "/是", "/黑历史", "/删除黑历史", "/下一页",
@@ -2272,7 +2283,7 @@ def test_game_management_lists_commands_employees_and_shop_items(client, headers
     assert updated_item.json()["category"] == "收藏"
     assert updated_item.json()["daily_purchase_limit"] == 2
     item_page = items.json()
-    assert item_page["total"] == 24
+    assert item_page["total"] == 28
     assert item_page["pages"] == 2
     assert item_page["items"][0] == {
         "public_number": created_item.json()["public_number"],
@@ -2373,9 +2384,9 @@ def test_game_management_returns_paginated_employees_and_items(
     assert len(employees.json()["items"]) == 1
     assert employees.json()["items"][0]["employee_number"] == 1
     assert items.status_code == 200
-    assert items.json()["total"] == 44
+    assert items.json()["total"] == 48
     assert items.json()["pages"] == 3
-    assert len(items.json()["items"]) == 4
+    assert len(items.json()["items"]) == 8
 
 
 def test_shop_admin_activity_and_control_endpoints(app_context, headers):
@@ -2793,6 +2804,23 @@ def test_truth_trade_settings_are_managed_over_core_api(client, headers):
         },
     )
     assert invalid.status_code == 422
+
+
+@pytest.mark.parametrize("tier", [0, 1, 2])
+def test_custom_estrus_heat_values_round_trip_and_apply(client, headers, app_context, tier):
+    from dzmm_bot.core.schema import EstrusSettingsRecord
+
+    path = "/internal/game/estrus/settings"
+    payload = client.get(path, headers=headers).json()
+    payload.update(heat_value_0=3, heat_value_1=7, heat_value_2=13)
+    for index in range(3):
+        payload[f"heat_p{index}"] = 100 if index == tier else 0
+    response = client.patch(path, headers=headers, json=payload)
+    assert response.status_code == 200, response.text
+    assert client.get(path, headers=headers).json()[f"heat_value_{tier}"] == (3, 7, 13)[tier]
+    with app_context.session_factory() as session:
+        gain, _ = app_context.repository._roll_estrus_pair(session.get(EstrusSettingsRecord, 1))
+    assert gain == (3, 7, 13)[tier]
 
 
 def test_estrus_settings_are_managed_over_core_api(client, headers):
@@ -3737,7 +3765,12 @@ def test_worker_command_completion_requires_all_fencing_fields(client, headers):
     }
 
 
-def test_random_event_settings_are_available_through_internal_api(client, headers):
+def test_random_event_settings_are_available_through_internal_api(client, headers, app_context):
+    group = app_context.repository.bootstrap_primary_group(
+        "https://www.aikda.com/chat?c=api-event-origin", NOW
+    )
+    group_id = str(group.id)
+    invite_urls = {group_id: "https://www.aikda.com/invite/event-code"}
     response = client.patch(
         "/internal/game/random-events/settings",
         headers=headers,
@@ -3751,6 +3784,8 @@ def test_random_event_settings_are_available_through_internal_api(client, header
             "blocked_message": "当前有随机事件发生，监事不会处理。",
             "global_completion_reward": 30,
             "tipping_duration_seconds": 75,
+            "signup_notice_group_ids": [group_id],
+            "signup_invite_urls": invite_urls,
         },
     )
 
@@ -3760,6 +3795,23 @@ def test_random_event_settings_are_available_through_internal_api(client, header
     assert response.json()["in_progress_allowed_commands"] == ["/退出", "/打卡"]
     assert response.json()["global_completion_reward"] == 30
     assert response.json()["tipping_duration_seconds"] == 75
+    assert response.json()["signup_notice_group_ids"] == [group_id]
+    assert response.json()["signup_invite_urls"] == invite_urls
+    invalid_group = client.patch(
+        "/internal/game/random-events/settings",
+        headers=headers,
+        json={**response.json(), "signup_notice_group_ids": ["00000000-0000-0000-0000-000000000042"]},
+    )
+    assert invalid_group.status_code == 422
+    invalid_invite = client.patch(
+        "/internal/game/random-events/settings",
+        headers=headers,
+        json={**response.json(), "signup_invite_urls": {group_id: group.chat_url}},
+    )
+    assert invalid_invite.status_code == 422
+    refreshed = client.get("/internal/game/random-events/settings", headers=headers).json()
+    assert refreshed["signup_notice_group_ids"] == [group_id]
+    assert refreshed["signup_invite_urls"] == invite_urls
     for duration in (9, 3601):
         invalid = client.patch(
             "/internal/game/random-events/settings",
@@ -3923,8 +3975,20 @@ def test_random_event_scene_api_returns_named_events(client, headers):
 
 
 def test_today_random_event_can_be_added_and_removed_through_internal_api(
-    client, headers
+    client, headers, app_context
 ):
+    repository = app_context.repository
+    primary = repository.bootstrap_primary_group(
+        "https://www.aikda.com/chat?c=manual-event-main", NOW
+    )
+    target = repository.create_group_chat(
+        "活动测试群", "https://www.aikda.com/chat?c=manual-event-target",
+        True, True, True, True, NOW,
+    )
+    disabled = repository.create_group_chat(
+        "未开启随机事件群", "https://www.aikda.com/chat?c=manual-event-disabled",
+        True, True, False, True, NOW,
+    )
     scene = client.post(
         "/internal/game/random-events/scenes",
         headers=headers,
@@ -3938,19 +4002,28 @@ def test_today_random_event_can_be_added_and_removed_through_internal_api(
         },
     ).json()
 
+    path = "/internal/game/random-events/today"
+    payload = {
+        "scene_id": scene["id"],
+        "event_name": "咖啡事故",
+        "scheduled_at": "2026-08-04T21:00:00+08:00",
+    }
+    assert client.post(path, headers=headers, json=payload).status_code == 422
+    invalid_group = client.post(
+        path, headers=headers, json={**payload, "group_chat_id": str(disabled.id)}
+    )
+    assert invalid_group.status_code == 422
     created = client.post(
-        "/internal/game/random-events/today",
-        headers=headers,
-        json={
-            "scene_id": scene["id"],
-            "event_name": "咖啡事故",
-            "scheduled_at": "2026-08-04T21:00:00+08:00",
-        },
+        path, headers=headers, json={**payload, "group_chat_id": str(target.id)}
     )
 
     assert created.status_code == 200
     assert created.json()["scene_name"] == "茶水间"
     assert created.json()["event_name"] == "咖啡事故"
+    assert created.json()["group_chat_id"] == str(target.id)
+    assert repository.list_today_random_event_schedules(NOW, primary.id) == []
+    schedule, = repository.list_today_random_event_schedules(NOW, target.id)
+    assert str(schedule.id) == created.json()["id"]
     assert client.delete(
         f"/internal/game/random-events/today/{created.json()['id']}", headers=headers
     ).json() == {"accepted": True}

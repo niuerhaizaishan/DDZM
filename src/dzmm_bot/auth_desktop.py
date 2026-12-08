@@ -20,6 +20,14 @@ ProfileInUseProbe = Callable[[], bool]
 AsyncSleep = Callable[[float], Awaitable[None]]
 
 
+def _get_process_group(pid: int) -> int:
+    return os.getpgid(pid)
+
+
+def _signal_process_group(group: int, sig: int) -> None:
+    os.killpg(group, sig)
+
+
 class AuthDesktopController:
     def __init__(
         self,
@@ -32,8 +40,8 @@ class AuthDesktopController:
         browser_executable: str = "google-chrome",
         novnc_port: int = 16080,
         process_factory: ProcessFactory = asyncio.create_subprocess_exec,
-        getpgid: Callable[[int], int] = os.getpgid,
-        killpg: Callable[[int, int], None] = os.killpg,
+        getpgid: Callable[[int], int] = _get_process_group,
+        killpg: Callable[[int, int], None] = _signal_process_group,
         x_readiness_probe: XReadinessProbe | None = None,
         readiness_probe: ReadinessProbe | None = None,
         process_alive: Callable[[int], bool] | None = None,

@@ -20,11 +20,12 @@ from .schema import (
     HonorWearRecord, InboundRecord, PerformanceParticipantRecord,
     PerformanceReservationRecord, PerformanceTipRecord, PRIMARY_GROUP_CHAT_ID,
     RandomEventParticipantRecord, RandomEventRecord,
-    RandomEventSubmissionRecord, RandomEventTipRecord, RankRecord, UserRecord,
+    RandomEventSubmissionRecord, RandomEventTipRecord, RankRecord, StockExchangeRecord, UserRecord,
     GameParticipationRecord, KingGameRecord, KingGameRoundRecord,
     NumberBombGameRecord, NumberBombRoundRecord, NumberBombRoundPlayerRecord,
     TexasHoldemGameRecord, TexasHoldemPlayerRecord,
 )
+from .stocks import weekly_stock_performance
 
 
 TITLE_SPECS = (
@@ -57,6 +58,9 @@ TITLE_SPECS = (
     ("bot_friend", "总监事之友", "bot_mention", None, 1, 1),
     ("checkin_god", "牛马之神", "streak", None, 1, 30),
     ("checkin_immortal", "牛马之仙", "streak", None, 1, 100),
+    ("stock_profit", "股神", "stock_profit", None, 1, 1),
+    ("stock_loss", "股市灾星", "stock_loss", None, 1, 1),
+    ("stock_control", "控股之王", "stock_control", None, 1, 1),
 )
 CHECKIN_TITLES = {"checkin_king", "checkin_god", "checkin_immortal"}
 TITLE_VALID_DAYS = {"checkin_god": 30, "checkin_immortal": 100}
@@ -64,7 +68,7 @@ SUPPORTED_METRICS = {
     "streak", "weekly_checkin", "chatter", "slacker", "tip_received", "tip_given", "performance",
     "submission", "chopped", "market_spend", "market_sales", "market_income",
     "game_count", "boomerang", "punished", "lucky", "poker_profit", "poker_count",
-    "poker_loss", "bot_mention",
+    "poker_loss", "bot_mention", "stock_profit", "stock_loss", "stock_control",
 }
 METRIC_LABELS = {
     "weekly_checkin": "本统计周截至周日连续打卡天数，最多七天；默认七天全勤，所有达标者均获得",
@@ -87,6 +91,9 @@ METRIC_LABELS = {
     "poker_count": "本周已完成结算的德州扑克整局参与次数",
     "poker_loss": "本周已结算德州扑克累计净亏损（先合计再排名）",
     "bot_mention": "所选群内成功完成且有回复内容的 AI 互动次数，同一请求重试只计一次",
+    "stock_profit": "全市场本周净盈利，按期初及期末收盘持仓估值、买入扣款和卖出到账计算",
+    "stock_loss": "全市场本周净亏损，含持仓涨跌和已支付的交易手续费",
+    "stock_control": "全市场当周最后一次收盘时，作为最大股东的股票数量",
 }
 
 
@@ -180,6 +187,16 @@ class HonorSettleInput(BaseModel):
     preview_digest: str = Field(min_length=64, max_length=64)
 
 
+class HonorBackfillInput(HonorSettleInput):
+    reason: str = Field(min_length=1, max_length=300)
+    expected_revision: int = Field(ge=1)
+
+
+class HonorBackfillRequest(HonorBackfillInput):
+    actor: str = Field(min_length=1, max_length=128)
+
+
+
 class HonorCorrectionInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -197,12 +214,6 @@ class HonorConfigRequest(HonorConfigInput):
 
 
 class HonorSettleRequest(HonorSettleInput):
-    actor: str = Field(min_length=1, max_length=128)
-
-
-class HonorBackfillRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
     actor: str = Field(min_length=1, max_length=128)
 
 
@@ -523,7 +534,8 @@ class HonorsMixin:
                 wear = session.get(HonorWearRecord, award.user_id)
                 if wear is not None and wear.award_id == award.id:
                     session.delete(wear)
-                self._honor_audit(session, "honor_permanent_revoke", actor, {
+                event = "honor_newcomer_revoke" if award.source == "newcomer" else "honor_permanent_revoke"
+                self._honor_audit(session, event, actor, {
                     "award_id": str(award.id), "user_id": str(award.user_id), "title": award.title_name, "reason": reason,
                 }, now)
             return self._honor_award_view(award, True)
@@ -673,6 +685,17 @@ class HonorsMixin:
             UserRecord.platform_id.not_in(BOT_PLATFORM_IDS),
         ))}
         scores = {metric: defaultdict(int) for metric in SUPPORTED_METRICS}
+        market = session.get(StockExchangeRecord, 1)
+        if market is not None:
+            net, leaders = weekly_stock_performance(market.state, start.date(), end.date())
+            for employee in users:
+                income = net.get(str(employee), 0)
+                if income > 0:
+                    scores["stock_profit"][employee] = income
+                elif income < 0:
+                    scores["stock_loss"][employee] = -income
+                if str(employee) in leaders:
+                    scores["stock_control"][employee] = leaders[str(employee)]
 
         sync_game_participations(session, start, end, groups)
         for user_id, count in session.execute(select(GameParticipationRecord.user_id, func.count()).where(
@@ -808,12 +831,12 @@ class HonorsMixin:
             scores["slacker"][user_id] = total
         return users, scores, qualifying
 
-    def _honor_report(self, session, week, now):
+    def _honor_report(self, session, week, now, revision=None):
         if week.weekday() != 0:
             raise ValueError("统计周期必须从周一开始")
         if week > week_of(now):
             raise ValueError("不能预览未来周期")
-        revision = self._honor_config_for(session, week)
+        revision = revision or self._honor_config_for(session, week)
         if revision is None:
             raise ValueError("该周期早于称号系统启用时间，不能补算")
         config = honor_configuration(revision.snapshot)
@@ -878,37 +901,7 @@ class HonorsMixin:
                                        snapshot=report, settled_at=now, revision=1)
             session.add(period)
             session.flush()
-            rankings = {}
-            for gender in ("male", "female"):
-                candidates = report["tip_rankings"][gender]
-                ranking = []
-                for score in dict.fromkeys(candidate["score"] for candidate in candidates):
-                    tied = [candidate for candidate in candidates if candidate["score"] == score]
-                    while tied:
-                        selected = choice(tied)
-                        ranking.append(selected)
-                        tied.remove(selected)
-                rankings[("tip_given", gender)] = ranking
-            for entry in report["entries"]:
-                candidates = [candidate for candidate in entry["candidates"] if candidate["eligible"]]
-                if entry["all_qualified"]:
-                    self._honor_add_awards(session, period, entry, candidates, week)
-                    continue
-                ranking_key = (entry["metric"], entry["gender"])
-                if ranking_key not in rankings:
-                    ranking = []
-                    for score in dict.fromkeys(candidate["score"] for candidate in candidates):
-                        tied = [candidate for candidate in candidates if candidate["score"] == score]
-                        while tied:
-                            selected = choice(tied)
-                            ranking.append(selected)
-                            tied.remove(selected)
-                    rankings[ranking_key] = ranking
-                ranking = rankings[ranking_key]
-                winner = ranking[entry["place"] - 1] if len(ranking) >= entry["place"] else None
-                if winner and winner["user_id"] not in {candidate["user_id"] for candidate in candidates}:
-                    winner = None
-                self._honor_add_awards(session, period, entry, [winner] if winner else [], week)
+            self._honor_issue_awards(session, period, report, week)
             self._honor_audit(session, "honor_settlement", actor,
                               {"period_id": str(period.id), "week_start": week.isoformat(), "config_version": period.config_version}, now)
             session.flush()
@@ -990,6 +983,8 @@ class HonorsMixin:
             return
         awards = self._honor_period_view(session, period)["awards"]
         lines = [f"【每周荣誉榜】{period.week_start:%Y-%m-%d} — {period.week_start + timedelta(days=6):%Y-%m-%d}"]
+        if period.snapshot.get("backfill"):
+            lines[0] += "（补发）"
         if scheduled:
             lines[0] += "（周一定时公告）"
         lines.extend(honor_award_lines(awards))
@@ -1162,7 +1157,7 @@ class HonorsMixin:
             if award is None:
                 raise LookupError("获奖记录不存在")
             if award.source != "weekly":
-                raise ValueError("永久称号请使用撤回功能")
+                raise ValueError("此称号请使用撤回功能")
             period = session.get(HonorPeriodRecord, award.period_id)
             if period.revision != expected_revision:
                 raise HonorConflict("结算结果已被修改，请刷新后重试")
@@ -1193,4 +1188,101 @@ class HonorsMixin:
                               {"reason": reason.strip(), "before": before, "after": self._honor_award_view(award, True)}, now)
             session.flush()
             self._honor_clear_invalid_wear(session, now, notify=True)
+            return self._honor_period_view(session, period)
+
+
+    def _honor_issue_awards(self, session, period, report, week):
+        rankings = {}
+        for gender in ("male", "female"):
+            candidates = report["tip_rankings"][gender]
+            ranking = []
+            for score in dict.fromkeys(candidate["score"] for candidate in candidates):
+                tied = [candidate for candidate in candidates if candidate["score"] == score]
+                while tied:
+                    selected = choice(tied)
+                    ranking.append(selected)
+                    tied.remove(selected)
+            rankings[("tip_given", gender)] = ranking
+        for entry in report["entries"]:
+            candidates = [candidate for candidate in entry["candidates"] if candidate["eligible"]]
+            if entry["all_qualified"]:
+                self._honor_add_awards(session, period, entry, candidates, week)
+                continue
+            ranking_key = (entry["metric"], entry["gender"])
+            if ranking_key not in rankings:
+                ranking = []
+                for score in dict.fromkeys(candidate["score"] for candidate in candidates):
+                    tied = [candidate for candidate in candidates if candidate["score"] == score]
+                    while tied:
+                        selected = choice(tied)
+                        ranking.append(selected)
+                        tied.remove(selected)
+                rankings[ranking_key] = ranking
+            ranking = rankings[ranking_key]
+            winner = ranking[entry["place"] - 1] if len(ranking) >= entry["place"] else None
+            if winner and winner["user_id"] not in {candidate["user_id"] for candidate in candidates}:
+                winner = None
+            self._honor_add_awards(session, period, entry, [winner] if winner else [], week)
+
+
+    def _honor_backfill_report(self, session, week, now):
+        if week != week_of(now) - timedelta(days=7):
+            raise ValueError("补发仅支持上一个完整统计周")
+        period = session.scalar(select(HonorPeriodRecord).where(HonorPeriodRecord.week_start == week))
+        if period is None:
+            raise ValueError("该周期尚未结算，请使用正常预览与结算")
+        if period.snapshot["configuration"]["enabled"] or period.snapshot.get("backfill"):
+            raise HonorConflict("该周期不是评选关闭造成的空结算，不能补发")
+        if period.announced_at or period.scheduled_announced_at or session.scalar(select(HonorAwardRecord.id).where(
+            HonorAwardRecord.period_id == period.id, HonorAwardRecord.user_id.is_not(None),
+        ).limit(1)):
+            raise HonorConflict("该周期已授予称号或已公告，不能覆盖补发")
+        revision = self._honor_config_for(session, week_of(now))
+        if revision is None or not revision.snapshot["enabled"]:
+            raise ValueError("本周生效规则尚未开启荣誉评选，不能补发")
+        report = self._honor_report(session, week, now, revision=revision)
+        report.pop("preview_digest")
+        report.update(mode="backfill", period_id=str(period.id), expected_revision=period.revision,
+                      source_week=week_of(now).isoformat(), source_effective_week=revision.effective_week.isoformat())
+        report["preview_digest"] = sha256(json.dumps(report, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+        return period, report
+
+
+    def preview_honor_backfill(self, week, now):
+        with self.transaction(), self._session() as session:
+            self._honor_lock(session, now)
+            _, report = self._honor_backfill_report(session, week, now)
+            return {**report, "settled": True, "can_settle": True}
+
+
+    def backfill_honors(self, week, actor, now, preview_digest, expected_revision, reason):
+        if not reason.strip() or len(reason) > 300:
+            raise ValueError("补发必须填写原因（最多 300 字）")
+        with self.transaction(), self._session() as session:
+            self._honor_lock(session, now)
+            existing = session.scalar(select(HonorPeriodRecord).where(HonorPeriodRecord.week_start == week))
+            previous = existing.snapshot.get("backfill", {}) if existing else {}
+            if previous.get("preview_digest") == preview_digest and previous.get("original_revision") == expected_revision:
+                return self._honor_period_view(session, existing)
+            period, report = self._honor_backfill_report(session, week, now)
+            if period.revision != expected_revision or report["preview_digest"] != preview_digest:
+                raise HonorConflict("统计数据、规则或结算结果已变动，请重新预览补发")
+            before = {"config_version": period.config_version, "revision": period.revision,
+                      "snapshot": deepcopy(period.snapshot)}
+            for award in session.scalars(select(HonorAwardRecord).where(HonorAwardRecord.period_id == period.id)):
+                session.delete(award)
+            session.flush()
+            report["backfill"] = {"original_config_version": period.config_version,
+                                  "original_revision": period.revision, "preview_digest": preview_digest,
+                                  "reason": reason.strip(), "actor": actor, "backfilled_at": now.isoformat()}
+            period.snapshot = report
+            period.config_version = report["config_version"]
+            period.revision += 1
+            self._honor_issue_awards(session, period, report, week)
+            self._honor_audit(session, "honor_backfill", actor,
+                              {"period_id": str(period.id), "week_start": week.isoformat(), "reason": reason.strip(),
+                               "before": before, "config_version": period.config_version,
+                               "revision": period.revision}, now)
+            session.flush()
+            self._honor_announce(session, period, now)
             return self._honor_period_view(session, period)

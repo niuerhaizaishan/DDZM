@@ -5,6 +5,11 @@ import websockets
 
 
 class AdminCorePort(Protocol):
+    def star_disk_config(self) -> dict: ...
+    def star_disk_write(self, operation: str, payload: dict) -> dict: ...
+    def star_disk_workbook(self, template: bool) -> bytes: ...
+    def star_disk_import_preview(self, data: bytes, actor: str) -> dict: ...
+
     def workstation_admin_get(self, resource: str, params: dict | None = None) -> dict: ...
     def workstation_admin_write(self, resource: str, payload: dict) -> dict: ...
 
@@ -127,6 +132,11 @@ class AdminCorePort(Protocol):
     def set_board_membership(self, platform_id: str, member: bool) -> dict: ...
 
     def get_game_settings(self) -> dict: ...
+    def get_stock_settings(self) -> dict: ...
+    def set_stock_settings(self, settings: dict) -> dict: ...
+    def get_stock_naming(self) -> dict: ...
+    def edit_stock_naming(self, code: str, request: dict) -> dict: ...
+    def fund_stock_pool(self, request: dict) -> dict: ...
 
     def set_game_settings(self, settings: dict) -> dict: ...
 
@@ -189,6 +199,8 @@ class AdminCorePort(Protocol):
     def get_texas_holdem_settings(self) -> dict: ...
 
     def set_texas_holdem_settings(self, settings: dict) -> dict: ...
+
+
 
     def get_club_economy_settings(self) -> dict: ...
 
@@ -309,6 +321,8 @@ class AdminCorePort(Protocol):
     def integration_match(self, payload: dict) -> dict: ...
 
     def integration_balance(self, platform_id: str) -> dict: ...
+    def integration_intimacy(self, platform_id_a: str, platform_id_b: str) -> dict: ...
+    def integration_award_intimacy(self, payload: dict) -> dict: ...
 
     def integration_game_quota(self, platform_id: str) -> dict: ...
 
@@ -422,6 +436,36 @@ class AdminCorePort(Protocol):
 
 
 class CoreClient:
+    def star_disk_config(self) -> dict:
+        return self._get("/internal/admin/star-disk/config")
+
+    def star_disk_write(self, operation: str, payload: dict) -> dict:
+        method = {"settings": "PUT", "preview": "POST", "confirm": "POST"}[operation]
+        response = self._client.request(method, f"/internal/admin/star-disk/{operation}", json=payload)
+        response.raise_for_status()
+        return response.json()
+
+    def star_disk_workbook(self, template: bool) -> bytes:
+        response = self._client.get("/internal/admin/star-disk/workbook", params={"template": template})
+        response.raise_for_status()
+        return response.content
+
+    def star_disk_import_preview(self, data: bytes, actor: str) -> dict:
+        response = self._client.post("/internal/admin/star-disk/workbook/preview",
+            params={"actor": actor}, content=data, headers={"Content-Type": "application/octet-stream"})
+        response.raise_for_status()
+        return response.json()
+
+    def newcomer_get(self, resource: str, params: dict | None = None) -> dict:
+        response = self._client.get(f"/internal/game/newcomer/{resource}", params=params)
+        response.raise_for_status()
+        return response.json()
+
+    def newcomer_write(self, resource: str, payload: dict) -> dict:
+        response = self._client.post(f"/internal/game/newcomer/{resource}", json=payload)
+        response.raise_for_status()
+        return response.json()
+
     def gamefy_workstation_action(self, authorization: str, payload: dict, *, quote=False) -> dict:
         response = self._client.post('/internal/gamefy/workstation/' + ('quote' if quote else 'actions'),
             headers={"Authorization": authorization}, json=payload)
@@ -759,6 +803,51 @@ class CoreClient:
     def get_game_settings(self) -> dict:
         return self._get("/internal/game/settings")
 
+    def lookup_stock(self, symbol: str) -> dict:
+        response = self._client.get("/internal/stocks/lookup", params={"symbol": symbol})
+        response.raise_for_status()
+        return response.json()
+
+    def get_stock_dashboard(self) -> dict:
+        return self._get("/internal/stocks/dashboard")
+
+    def get_stock_naming(self) -> dict:
+        return self._get("/internal/stocks/naming")
+
+    def edit_stock_naming(self, code: str, request: dict) -> dict:
+        return self._patch(f"/internal/stocks/naming/profiles/{code}", request)
+
+    def send_stock_report(self, request: dict) -> dict:
+        response = self._client.post("/internal/stocks/reports/send", json=request)
+        response.raise_for_status()
+        return response.json()
+
+    def get_relationship_dashboard(self) -> dict:
+        return self._get("/internal/relationships/dashboard")
+
+    def set_relationship_settings(self, request: dict) -> dict:
+        response = self._client.patch("/internal/relationships/settings", json=request)
+        response.raise_for_status()
+        return response.json()
+
+    def relationship_action(self, request: dict) -> dict:
+        response = self._client.post("/internal/relationships/actions", json=request)
+        response.raise_for_status()
+        return response.json()
+
+    def get_stock_settings(self) -> dict:
+        return self._get("/internal/stocks/settings")
+
+    def set_stock_settings(self, settings: dict) -> dict:
+        response = self._client.patch("/internal/stocks/settings", json=settings)
+        response.raise_for_status()
+        return response.json()
+
+    def fund_stock_pool(self, request: dict) -> dict:
+        response = self._client.post("/internal/stocks/fund", json=request)
+        response.raise_for_status()
+        return response.json()
+
     def set_game_settings(self, settings: dict) -> dict:
         response = self._client.patch("/internal/game/settings", json=settings)
         response.raise_for_status()
@@ -846,6 +935,8 @@ class CoreClient:
         )
         response.raise_for_status()
         return response.json()
+
+
 
     def get_club_economy_settings(self) -> dict:
         return self._get("/internal/game/club/economy-settings")
@@ -1156,6 +1247,12 @@ class CoreClient:
 
     def integration_match(self, payload: dict) -> dict:
         return self._post("/internal/integration/users/match", payload)
+
+    def integration_intimacy(self, platform_id_a: str, platform_id_b: str) -> dict:
+        return self._get('/internal/integration/intimacy', {'platform_id_a': platform_id_a, 'platform_id_b': platform_id_b})
+
+    def integration_award_intimacy(self, payload: dict) -> dict:
+        return self._post('/internal/integration/intimacy/add', payload)
 
     def integration_balance(self, platform_id: str) -> dict:
         return self._get(

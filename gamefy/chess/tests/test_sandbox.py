@@ -8,6 +8,17 @@ import pytest
 from playwright.sync_api import sync_playwright, expect
 
 
+def _serve_club_economy(route):
+    if '/api/club/economy-settings' not in route.request.url:
+        return False
+    route.fulfill(json=[
+        {'game': game, 'coin_stakes': [5, 10, 20], 'rake_percent': 20}
+        for game in ('mahjong', 'chess', 'doudizhu', 'drawguess', 'texas', 'zhajinhua', 'blackjack', 'niuniu')
+    ], headers={"Access-Control-Allow-Origin": "*"})
+    return True
+
+
+
 @pytest.mark.parametrize("width,role", [(390, "red"), (1280, "black")])
 def test_claim_chat_and_reopen_in_platform_sandbox(width, role):
     publish = Path(__file__).resolve().parents[1] / "publish"
@@ -29,6 +40,8 @@ def test_claim_chat_and_reopen_in_platform_sandbox(width, role):
         };""")
 
         def route(request):
+            if _serve_club_economy(request):
+                return
             url = request.request.url
             headers = {"Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "*"}
             if request.request.method == "OPTIONS":
@@ -133,6 +146,8 @@ def test_embedded_finished_exit_posts_leave_and_closes_module_without_reload():
         """)
 
         def route(request):
+            if _serve_club_economy(request):
+                return
             url = request.request.url
             path = urlsplit(url).path
             headers = {"Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "*"}

@@ -1,6 +1,7 @@
 import os
 from pathlib import Path
 import subprocess
+import sys
 
 from alembic import command
 from alembic.config import Config
@@ -24,7 +25,7 @@ def test_club_niuniu_economy_migration_generates_postgresql_sql():
     }
     result = subprocess.run(
         [
-            str(ROOT / ".venv/bin/alembic"),
+            sys.executable, "-m", "alembic",
             "upgrade",
             f"{PREVIOUS_REVISION}:{REVISION}",
             "--sql",

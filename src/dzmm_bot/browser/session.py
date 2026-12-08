@@ -157,30 +157,48 @@ class BrowserSession:
             return self._gateway
         self.profile_path.mkdir(parents=True, exist_ok=True)
         self._playwright = self._playwright_factory()
-        self._context = self._playwright.chromium.launch_persistent_context(
-            user_data_dir=str(self.profile_path),
-            headless=True,
-            args=[
-                "--remote-debugging-address=127.0.0.1",
-                f"--remote-debugging-port={self.cdp_port}",
-                "--restore-last-session",
-            ],
-        )
-        page = next(
-            (
-                restored
-                for restored in self._context.pages
-                if restored.url != "about:blank"
-            ),
-            self._context.pages[0],
-        )
-        if self.login_url and page.url == "about:blank":
-            page.goto(self.login_url)
-        self._gateway = self._new_gateway()
-        if self._group_targets_configured:
-            self._gateway.configure_group_rooms(self._group_targets)
-        self._open_group_chat()
-        return self._gateway
+        try:
+            self._context = self._playwright.chromium.launch_persistent_context(
+                user_data_dir=str(self.profile_path),
+                headless=True,
+                args=[
+                    "--remote-debugging-address=127.0.0.1",
+                    f"--remote-debugging-port={self.cdp_port}",
+                    "--restore-last-session",
+                ],
+            )
+            page = next(
+                (
+                    restored
+                    for restored in self._context.pages
+                    if restored.url != "about:blank"
+                ),
+                self._context.pages[0],
+            )
+            if self.login_url and page.url == "about:blank":
+                page.goto(self.login_url)
+            self._gateway = self._new_gateway()
+            if self._group_targets_configured:
+                self._gateway.configure_group_rooms(self._group_targets)
+            self._open_group_chat()
+            return self._gateway
+        except Exception:
+            # A failed navigation (for example a transient TLS outage) can
+            # leave Playwright's dispatcher loop alive.  Clean up the
+            # partially-created session so the next retry can start a fresh
+            # sync Playwright instance instead of reporting that it is being
+            # used inside an asyncio loop.
+            try:
+                if self._context is not None:
+                    self._context.close()
+            finally:
+                if self._playwright is not None:
+                    self._playwright.stop()
+                self._gateway = None
+                self._context = None
+                self._playwright = None
+                self._attached = False
+            raise
 
     def _open_group_chat(self) -> None:
         if self.chat_url is None or self._gateway is None:

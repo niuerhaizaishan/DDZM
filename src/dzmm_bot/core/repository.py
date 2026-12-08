@@ -1,3 +1,10 @@
+from .stocks import StockExchangeMixin
+from .stock_shareholders import capture_stock_close, shareholder_collectibles, spend_shareholder_critical
+from .stock_naming import (
+    CARD_DESCRIPTION, CARD_KEY, CARD_NAME, CARD_NUMBER, LEGACY_CARD_DESCRIPTIONS,
+    StockNamingMixin, available_codes,
+)
+from .relationships import RelationshipsMixin, RELATIONSHIP_COMMANDS
 from collections.abc import Iterator, Sequence
 from copy import deepcopy
 from contextlib import contextmanager
@@ -114,7 +121,9 @@ from .dark_market import (
     render_listing_detail,
     render_listing_summary,
 )
-from .group_games import GROUP_GAME_TYPES, normalized_group_game_types
+from .group_games import GROUP_GAME_LABELS, GROUP_GAME_TYPES, normalized_group_game_types
+from .star_disk_models import StarDiskGame, StarDiskPlayer
+from .star_disk_game import force_star_disk_end, run_star_disk_jobs, star_disk_summary
 from .chess_repository import ChessRepositoryMixin
 from .doudizhu_repository import DoudizhuRepositoryMixin
 from .drawguess_repository import DrawguessRepositoryMixin
@@ -172,6 +181,9 @@ from .liar_dice import (
 )
 from .shop_cards import item_by_key
 from .shop_cards import (
+    CATEGORY_FUNCTION,
+    INTIMACY_RESET_KEY,
+    INTIMACY_RESET_LEGACY_DESCRIPTION,
     SYSTEM_SHOP_ITEMS,
     item_category,
     item_daily_purchase_limit,
@@ -297,6 +309,7 @@ from .schema import (
     KingGameSettingsRecord,
     DepartmentAllowanceRecord,
     DepartmentGamePlayRecord,
+    RelationshipIntimacyEventRecord,
     LiarDiceGameRecord,
     LiarDicePlayerRecord,
     LiarDiceRoundRecord,
@@ -375,6 +388,7 @@ from .schema import (
     ShopCommonSenseStateRecord,
     ShopDailyBonusRecord,
     ShopItemUseRecord,
+    StockExchangeRecord,
     ShopMultiplayerDailyStartRecord,
     ShopPurchaseDailyUsageRecord,
     ShopPurchaseRecord,
@@ -596,6 +610,7 @@ _DEFAULT_SEASON_TITLE_MINIMUM_RANK_ORDER = 8
 _DEFAULT_SEASON_TITLE_DAILY_REWARD = 5
 _BALANCE_SOURCE_LABELS = {
     "onboarding": "入职奖励",
+    "newcomer_reward": "新手任务奖励",
     "checkin": "每日打卡",
     "season_title_daily": "赛季称号每日权益",
     "checkin_backfill": "每日打卡（补录）",
@@ -641,6 +656,9 @@ _BALANCE_SOURCE_LABELS = {
     "dark_market_complaint_refund": "暗网投诉退款",
     "dark_market_complaint_penalty": "暗网投诉卖家罚款",
     "shop_purchase": "商店购买",
+    "relationship_freeze": "关系申请费用冻结",
+    "relationship_unfreeze": "关系申请费用退回",
+    "relationship_end": "主动解除关系费用",
     "equipment_purchase": "装备商城购买",
     "workstation_upgrade": "工位部件升级",
     "shop_gift": "赠送卡到账",
@@ -1011,6 +1029,8 @@ class PlatformNicknameRefreshClaim:
 class RandomEventSettings:
     schedule_times: list[str]
     signup_notice_template: str
+    signup_notice_group_ids: list[UUID]
+    signup_invite_urls: dict[UUID, str]
     signup_timeout_minutes: int
     reminder_interval_minutes: int
     signup_allowed_commands: list[str]
@@ -1506,6 +1526,9 @@ class EstrusSettings:
     target_daily_limit: int
     chopper_fixed_coins: int | None
     target_fixed_coins: int | None
+    heat_value_0: int = 0
+    heat_value_1: int = 5
+    heat_value_2: int = 10
 
 
 @dataclass(frozen=True)
@@ -1534,6 +1557,12 @@ class EstrusChopResult:
     daily_received_limit: int = 0
     candidate_labels: tuple[str, ...] = ()
     stopped_reason: str | None = None
+    potion_consumed: int = 0
+    potion_remaining: int = 0
+    intimacy_gain: int = 0
+    intimacy_now: int | None = None
+    intimacy_reached: bool = False
+    shareholder_critical_stock: str | None = None
 
 
 # /凿 特殊目标：群体称呼、自称与机器人不是可凿对象，给出专属文案而不是
@@ -1897,6 +1926,8 @@ class DarkMarketSettings:
     disclosure_duration_unit: str
     version: int
     rank_limits: tuple[DarkMarketRankLimit, ...]
+    push_enabled: bool = True
+    push_times: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -2727,11 +2758,15 @@ class GroupBanInProgressError(RuntimeError):
 
 _COMMAND_DEFINITIONS = (
     *EQUIPMENT_COMMAND_DEFINITIONS,
+    ("/股市", "/股市 [页码／行情 编号／买入 编号 金额／卖出 编号 金额或全部]", "查看群友股票行情、持仓与权益，使用摸鱼币交易"),
+    ("/股票冠名", "/股票冠名 编号 名称 收藏品", "一次提交股名与收藏品，成功后消耗1张冠名卡"),
+    ("/定义股东收藏品", "/定义股东收藏品 [股票编号] 收藏品名称", "冠名者修改最大股东收藏品；冠名多支时填写编号"),
     ("/我的称号", "/我的称号", "查看当前可佩戴称号和历史获得次数"),
     ("/定义赛季称号", "/定义赛季称号 称号", "达到上赛季结季职位门槛后，定义当前赛季专属称号与每日权益"),
     ("/佩戴称号", "/佩戴称号 序号", "选择佩戴称号（/装备称号、/编辑称号 等效），序号 0 取消佩戴"),
     ("/荣誉榜", "/荣誉榜", "查看当前周期的荣誉称号获得者"),
     ("/荣誉历史", "/荣誉历史", "查看个人历史荣誉记录"),
+    ("/新手", "/新手 [全部]", "查看72小时新手任务、替代路线和毕业进度"),
     ("/入职", "/入职 名字", "登记群成员为摸鱼公司员工"),
     ("/我的物品", "/我的物品", "查看自己持有的物品"),
     ("/购买", "/购买 商品序号", "购买一件商店商品"),
@@ -2824,6 +2859,11 @@ _COMMAND_DEFINITIONS = (
     ("/扣", "/扣", "在我有你没有中选择扣除一颗心"),
     ("/不扣", "/不扣", "在我有你没有中选择保留心数"),
     ("/国王游戏", "/国王游戏", "创建国王游戏报名局"),
+    ("/色色星盘", "/色色星盘", "创建4–8人星盘报名局"),
+    ("/转", "/转", "当前玩家转动星盘并抽取本轮组合"),
+    ("/选", "/选 玩家号 [玩家号]", "选择星盘本轮参与者"),
+    ("/发起惩罚", "/发起惩罚 玩家号", "发起星盘本轮违规投票"),
+    ("/确认惩罚", "/确认惩罚", "确认星盘本轮违规投票"),
     ("/国王游戏数据", "/国王游戏数据", "查看当前国王游戏实时统计"),
     ("/公开", "/公开 编号 [编号...]", "国王游戏中公开本轮编号；暗网成交后也可私聊用于公开身份"),
     ("/大话骰子", "/大话骰子", "创建大话骰子报名局"),
@@ -3106,7 +3146,7 @@ class CompanyLotteryOverview:
     employees: tuple[CompanyLotteryEmployeeTotal, ...]
 
 
-class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMixin, MahjongRepositoryMixin, MistrealmRepositoryMixin, DrawguessRepositoryMixin, DoudizhuRepositoryMixin, ChessRepositoryMixin, ShopManagementMixin, HonorsMixin, SeasonTitlesMixin, EquipmentMixin):
+class CoreRepository(RelationshipsMixin, ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMixin, MahjongRepositoryMixin, MistrealmRepositoryMixin, DrawguessRepositoryMixin, DoudizhuRepositoryMixin, ChessRepositoryMixin, ShopManagementMixin, HonorsMixin, SeasonTitlesMixin, EquipmentMixin, StockNamingMixin, StockExchangeMixin):
     def __init__(
         self,
         session_factory: sessionmaker[Session],
@@ -3859,6 +3899,9 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
                 KingGameRecord.group_chat_id == group_id,
                 KingGameRecord.active_key.is_not(None),
             ),
+            "star_disk": select(StarDiskGame.id).where(
+                StarDiskGame.group_chat_id == group_id, StarDiskGame.active_key.is_not(None),
+            ),
             "liar_dice": select(LiarDiceGameRecord.id).where(
                 LiarDiceGameRecord.group_chat_id == group_id,
                 LiarDiceGameRecord.active_key.is_not(None),
@@ -3916,6 +3959,8 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
         with self._session_factory.begin() as session:
             from .mistrealm_events import observe
             observe(session)
+            from .newcomer_games import observe as observe_newcomer_games
+            observe_newcomer_games(self, session)
             token = self._active_session.set(session)
             try:
                 yield
@@ -3931,6 +3976,8 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
         with self._session_factory.begin() as session:
             from .mistrealm_events import observe
             observe(session)
+            from .newcomer_games import observe as observe_newcomer_games
+            observe_newcomer_games(self, session)
             yield session
 
     def accept_inbound(
@@ -4017,7 +4064,7 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
                 )
             )
             dialect_name = session.get_bind().dialect.name
-            for command, syntax, description in _COMMAND_DEFINITIONS:
+            for command, syntax, description in (*_COMMAND_DEFINITIONS, *((c, c, "亲密度与双向称谓关系；发送指令查看用法") for c in sorted(RELATIONSHIP_COMMANDS))):
                 values = {"command": command, "syntax": syntax, "description": description}
                 if dialect_name == "postgresql":
                     statement = postgresql_insert(CommandDefinitionRecord).values(**values)
@@ -4030,6 +4077,12 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
                         index_elements=[CommandDefinitionRecord.command]
                     )
                 )
+            session.execute(update(CommandDefinitionRecord).where(
+                CommandDefinitionRecord.command == "/股票冠名",
+                CommandDefinitionRecord.is_custom.is_(False),
+                CommandDefinitionRecord.description == "使用商品003后填写股名，确认即生效并扣卡",
+            ).values(syntax="/股票冠名 编号 名称 收藏品",
+                     description="一次提交股名与收藏品，成功后消耗1张冠名卡"))
         self.ensure_reply_templates()
 
     def ensure_reply_templates(self) -> None:
@@ -4226,20 +4279,7 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
                 raise ValueError("小说链接格式不正确")
             return resource_id
         if reply_type == "group_invite":
-            try:
-                parsed = urlsplit(content.strip())
-                hostname = parsed.hostname
-            except ValueError:
-                raise ValueError("群聊邀请链接格式不正确") from None
-            match = re.fullmatch(r"/invite/([A-Za-z0-9_-]+)", parsed.path)
-            if (
-                parsed.scheme not in {"http", "https"}
-                or not hostname or any(character.isspace() for character in hostname)
-                or parsed.username is not None or parsed.password is not None
-                or parsed.query or parsed.fragment or match is None
-            ):
-                raise ValueError("群聊邀请链接格式不正确")
-            return match.group(1)
+            return _group_invite_resource_id(content)
         if reply_type == "character":
             try:
                 parsed = urlsplit(content.strip())
@@ -4560,6 +4600,9 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
         vote_fallback_minutes: int | None = None,
         vote_allow_change: bool | None = None,
         now: datetime | None = None,
+        *,
+        signup_notice_group_ids: list[UUID] | None = None,
+        signup_invite_urls: dict[UUID, str] | None = None,
     ) -> RandomEventSettings:
         if not isinstance(schedule_times, list) or not schedule_times:
             raise ValueError("每日固定场次至少需要一个时间")
@@ -4613,6 +4656,31 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
                     vote_fallback_minutes=_DEFAULT_RANDOM_EVENT_VOTE_FALLBACK_MINUTES,
                 )
                 session.add(record)
+            configured_groups = set(signup_notice_group_ids or ()) | set(signup_invite_urls or ())
+            if configured_groups:
+                existing_groups = set(
+                    session.scalars(
+                        select(GroupChatRecord.id).where(
+                            GroupChatRecord.id.in_(configured_groups),
+                            GroupChatRecord.deleted_at.is_(None),
+                        )
+                    )
+                )
+                if existing_groups != configured_groups:
+                    raise ValueError("跨群提醒包含不存在或已删除的群聊")
+            if signup_notice_group_ids is not None:
+                record.signup_notice_group_ids = list(dict.fromkeys(map(str, signup_notice_group_ids)))
+            if signup_invite_urls is not None:
+                invite_urls = {
+                    str(group_id): url.strip()
+                    for group_id, url in signup_invite_urls.items()
+                    if url.strip()
+                }
+                for url in invite_urls.values():
+                    _group_invite_resource_id(url)
+                    if urlsplit(url).scheme != "https":
+                        raise ValueError("群聊邀请链接必须使用 HTTPS")
+                record.signup_invite_urls = invite_urls
             signup_allowed_commands = _validate_random_event_allowed_commands(
                 record.signup_allowed_commands
                 if signup_allowed_commands is None
@@ -5520,6 +5588,13 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
             if user_id is None:
                 return False
             checks = (
+                select(StarDiskPlayer.user_id)
+                .join(StarDiskGame, StarDiskGame.id == StarDiskPlayer.game_id)
+                .where(
+                    StarDiskPlayer.user_id == user_id,
+                    StarDiskGame.active_key.is_not(None),
+                    *(() if group_chat_id is None else (StarDiskGame.group_chat_id == group_chat_id,)),
+                ),
                 select(RandomEventParticipantRecord.id)
                 .join(
                     RandomEventRecord,
@@ -9600,6 +9675,7 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
 
     @classmethod
     def _ensure_dark_market_defaults(cls, session: Session) -> None:
+        from .dark_market import DEFAULT_PUSH_TIMES
         if session.get(DarkMarketSettingsRecord, 1) is None:
             session.add(
                 DarkMarketSettingsRecord(
@@ -9610,6 +9686,8 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
                     fee_percent=5,
                     disclosure_duration_value=10,
                     disclosure_duration_unit="minute",
+                    push_enabled=True,
+                    push_times=list(DEFAULT_PUSH_TIMES),
                     version=0,
                 )
             )
@@ -9631,6 +9709,7 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
     def _dark_market_settings(
         session: Session, record: DarkMarketSettingsRecord
     ) -> DarkMarketSettings:
+        from .dark_market import DEFAULT_PUSH_TIMES
         rows = session.execute(
             select(DarkMarketRankLimitRecord, RankRecord)
             .join(RankRecord, RankRecord.id == DarkMarketRankLimitRecord.rank_id)
@@ -9644,6 +9723,8 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
             disclosure_duration_value=record.disclosure_duration_value,
             disclosure_duration_unit=record.disclosure_duration_unit,
             version=record.version,
+            push_enabled=record.push_enabled,
+            push_times=tuple(record.push_times or DEFAULT_PUSH_TIMES),
             rank_limits=tuple(
                 DarkMarketRankLimit(
                     rank_id=rank.id,
@@ -9675,7 +9756,14 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
         rank_limits: dict[UUID, int],
         expected_version: int,
         now: datetime,
+        push_enabled: bool | None = None,
+        push_times: list[str] | None = None,
     ) -> DarkMarketSettings:
+        from .dark_market import DEFAULT_PUSH_TIMES, normalized_push_times
+        if push_times is not None:
+            push_times = normalized_push_times(push_times)
+        if push_enabled is not None and not isinstance(push_enabled, bool):
+            raise ValueError('定时推送开关须为布尔值')
         if not 1 <= duration_hours <= 24:
             raise ValueError("交易时长必须为 1–24 小时")
         if not 1 <= fee_percent <= 100:
@@ -9713,6 +9801,17 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
                         raise ValueError("暗网群聊不可用")
                 elif enabled:
                     raise ValueError("暗网群聊不可用")
+                new_push_enabled = record.push_enabled if push_enabled is None else push_enabled
+                new_push_times = (record.push_times or list(DEFAULT_PUSH_TIMES)) if push_times is None else push_times
+                if new_push_enabled and not new_push_times:
+                    raise ValueError('开启定时推送时请至少设置一个时间')
+                if new_push_enabled and announcement_group_id is None:
+                    raise ValueError('开启定时推送时请配置暗网播报群')
+                if (record.push_enabled != new_push_enabled or record.push_times != new_push_times
+                        or record.announcement_group_id != announcement_group_id):
+                    record.last_push_at = now
+                record.push_enabled = new_push_enabled
+                record.push_times = new_push_times
                 record.enabled = enabled
                 record.announcement_group_id = announcement_group_id
                 record.duration_hours = duration_hours
@@ -9883,6 +9982,9 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
             )
             if draft is None:
                 return DarkMarketDraftResult("no_draft")
+            if draft.step == "preview" and draft.expires_at > now:
+                from .newcomer import record_task
+                record_task(session, user.id, "3-3", now, f"draft-cancel:{draft.id}")
             session.delete(draft)
             return DarkMarketDraftResult("cancelled")
 
@@ -10377,6 +10479,11 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
                     f"暗网商品 #{public_number} 出现新的最高报价：{amount} 摸鱼币。",
                     now,
                 )
+                if listing.seller_user_id != bidder.id:
+                    from .newcomer import record_task
+                    session.info.setdefault("newcomer_notice_contexts", {})[bidder.id] = (group.id, now)
+                    record_task(session, bidder.id, "3-3", now, f"bid:{listing.id}:{inbound_id}",
+                                current_task="v2:4-3")
                 return DarkMarketBidResult(
                     "accepted", public_number, amount, amount, minimum_amount
                 )
@@ -10801,6 +10908,7 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
                 return DarkMarketReceiptResult("rejected", listing.public_number)
 
     def run_dark_market_jobs(self, now: datetime) -> None:
+        self._run_dark_market_scheduled_push(now)
         with self.transaction():
             with self._session() as session:
                 session.execute(
@@ -10903,6 +11011,33 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
                     ):
                         disclosure.state = "anonymous"
                         disclosure.finished_at = now
+
+    def _run_dark_market_scheduled_push(self, now: datetime) -> None:
+        now = now.astimezone(BEIJING)
+        with self.transaction(), self._session() as session:
+            self._lock_gameplay_gate(session)
+            self._ensure_dark_market_defaults(session)
+            settings = session.get(DarkMarketSettingsRecord, 1, with_for_update=True)
+            if not settings.enabled or not settings.push_enabled or not settings.push_times:
+                return
+            due = [now.replace(hour=int(value[:2]), minute=int(value[3:]), second=0, microsecond=0)
+                   for value in settings.push_times]
+            due = [at for at in due if at <= now and (settings.last_push_at is None or at > settings.last_push_at)]
+            if not due:
+                return
+            group = session.get(GroupChatRecord, settings.announcement_group_id) if settings.announcement_group_id else None
+            if (not group or group.deleted_at is not None or not group.listening_enabled
+                    or not group.announcements_enabled or not group.chatroom_id):
+                return
+            # Wait until the current activity ends, then render a fresh list.
+            if self._active_random_event(session, group.id) or self.active_performance_state(group.id):
+                return
+            result = self.browse_dark_market(group.id, now)
+            if result.status in ('shown', 'empty') and not self.has_pending_dark_market_list_delivery(group.chatroom_id):
+                text = self._render_reply_template('/查看暗网', result.status, now, {'{商品列表}': result.text or ''})
+                self.enqueue_system_outbound(text, group_chat_id=group.id, destination_chatroom_id=group.chatroom_id)
+            # Multiple missed times produce only one current market update.
+            settings.last_push_at = max(due)
 
     def force_delist_dark_market_listing(
         self, listing_id: UUID, now: datetime
@@ -11500,6 +11635,8 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
         platform_id: str,
         now: datetime,
         group_chat_id: UUID = PRIMARY_GROUP_CHAT_ID,
+        *,
+        inbound_message_id: UUID | None = None,
     ) -> TexasHoldemResult:
         now = now.astimezone(BEIJING)
         with self.transaction():
@@ -11527,6 +11664,13 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
                         player.state = "folded"
                         player.raise_open = False
                         player.acted = True
+                        if inbound_message_id is not None:
+                            session.add(TexasHoldemActionRecord(
+                                game_id=game.id, user_id=user.id,
+                                inbound_message_id=inbound_message_id,
+                                street=game.street or game.state, action="fold",
+                                committed_amount=0, created_at=now,
+                            ))
                         rows = self._texas_players(session, game.id, lock=True)
                         if len([record for record, _ in rows if record.state != "folded"]) == 1:
                             return self._settle_texas_holdem(
@@ -11534,7 +11678,7 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
                             )
                         return TexasHoldemResult("acted", game.id, len(rows))
                     return self._act_texas_holdem_locked(
-                        session, game, player, user, "fold", None, None, now
+                        session, game, player, user, "fold", None, inbound_message_id, now
                     )
                 self._apply_balance_change(user, player.original_buy_in, "texas_holdem_refund", now)
                 player.state = "left"
@@ -11756,21 +11900,16 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
                 action_text = "所有可行动玩家均已全下，自动发完公共牌并结算。"
                 if result.public_message:
                     action_text += "\n\n" + result.public_message
-            session.add(
-                OutboundRecord(
-                    group_chat_id=game.group_chat_id,
-                    destination_chatroom_id=group.chatroom_id,
-                    delivery_key=group.chatroom_id,
-                    delivery_kind="group",
-                    text=(
-                        "【德州扑克】底牌已全部送达，进入翻牌前。\n"
-                        f"座位：{roster}\n"
-                        f"小盲 {game.small_blind_amount}，大盲 {game.big_blind_amount}"
-                        f"\n\n{action_text}"
-                    ),
-                    created_at=now,
-                    updated_at=now,
-                )
+            opening = (
+                "【德州扑克】底牌已全部送达，进入翻牌前。\n"
+                f"座位：{roster}\n"
+                f"小盲 {game.small_blind_amount}，大盲 {game.big_blind_amount}｜"
+                f"开局时间：{(game.started_at or now).astimezone(BEIJING):%m-%d %H:%M:%S}"
+            )
+            self.enqueue_system_outbound(
+                opening + "\n" + action_text,
+                group_chat_id=game.group_chat_id,
+                destination_chatroom_id=group.chatroom_id,
             )
 
     def _texas_betting_round(
@@ -11830,51 +11969,33 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
         currency = (
             settings.currency_name if settings is not None else _DEFAULT_CURRENCY_NAME
         )
-        street_name = {
-            "preflop": "翻牌前",
-            "flop": "翻牌",
-            "turn": "转牌",
-            "river": "河牌",
-        }[game.state]
         actions: list[str] = []
         if to_call == 0:
-            actions.append("/过牌 —— 不投入筹码，轮到下一位")
+            actions.append("/过牌 —— 不投入筹码")
         elif player.stack <= to_call:
             actions.append(f"/跟注 —— 投入{player.stack}并全下")
         else:
-            actions.append(
-                f"/跟注 —— 投入{to_call}，补到本轮{game.current_bet}"
-            )
+            actions.append(f"/跟注 —— 投入{to_call}")
         maximum_target = player.street_contribution + player.stack
         minimum_raise_target = game.current_bet + game.last_full_raise
         if player.raise_open and maximum_target >= minimum_raise_target:
             actions.append(
-                f"/加注 {minimum_raise_target} —— "
-                f"最低加到本轮总额{minimum_raise_target}"
+                f"/加注 {minimum_raise_target} —— 最低加到本轮总额{minimum_raise_target}"
             )
         if player.stack > 0 and (
             maximum_target <= game.current_bet or player.raise_open
         ):
             actions.append(f"/全下 —— 投入剩余{player.stack}")
-        actions.extend(
-            (
-                "/弃牌 —— 放弃本手，已投入筹码不退",
-                "/退出 —— 效果与弃牌相同",
-            )
-        )
+        actions.append("/退出 —— 放弃本手，已投入筹码不退")
         timeout_action = "自动弃牌" if to_call else "自动过牌"
-        return (
-            f"【轮到行动｜{street_name}】\n"
-            f"{player.seat_number}号 {user.display_name}\n\n"
-            f"底池：{sum(record.total_contribution for record, _ in rows)}{currency}\n"
-            f"本轮最高下注：{game.current_bet}\n"
-            f"你已投入：{player.street_contribution}\n"
-            f"需要补齐：{to_call}\n"
-            f"剩余筹码：{player.stack}\n\n"
-            "可操作：\n"
-            + "\n".join(actions)
-            + f"\n\n请在{game.action_timeout_seconds_snapshot}秒内行动；"
-            f"超时将{timeout_action}。"
+        return "\n".join(
+            [
+                f"下一位：{player.seat_number}号 {user.display_name}",
+                f"底池：{sum(record.total_contribution for record, _ in rows)}{currency}",
+                f"已投入：{player.street_contribution} | 需补齐：{to_call}",
+                *actions,
+                f"请在{game.action_timeout_seconds_snapshot}秒内行动；超时将{timeout_action}。",
+            ]
         )
 
     def _texas_layout_for_game(
@@ -12097,7 +12218,7 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
             public_message=(
                 f"进入{ {'flop': '翻牌', 'turn': '转牌', 'river': '河牌'}[next_street] }："
                 + " ".join(format_card(card) for card in layout.board[:reveal_count])
-                + "\n\n"
+                + "\n"
                 + self._texas_action_prompt(session, game, rows)
             ),
         )
@@ -12582,9 +12703,14 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
                     return ActiveGameplaySummary("conflict", state="conflict")
                 return active[0]
             group_chat_id = PRIMARY_GROUP_CHAT_ID
-        del now
         with self._session() as session:
             active: list[ActiveGameplaySummary] = []
+
+            star_disk = session.scalar(select(StarDiskGame).where(
+                StarDiskGame.group_chat_id == group_chat_id, StarDiskGame.active_key.is_not(None),
+            ))
+            if star_disk is not None:
+                active.append(star_disk_summary(session, star_disk, platform_id, now))
 
             king_game = session.scalar(
                 select(KingGameRecord).where(
@@ -13353,6 +13479,18 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
         summary = self.active_gameplay_summary("", now, group_chat_id)
         if summary.game_type is None:
             return GameplayAdminSummary(group_chat_id, group_name)
+        if summary.game_type == "star_disk":
+            return GameplayAdminSummary(
+                group_chat_id=group_chat_id, group_name=group_name,
+                game_type="star_disk", game_id=summary.game_id, state=summary.state,
+                participants=tuple(GameplayAdminParticipant(i, name) for i, name in enumerate(summary.participant_names, 1)),
+                signup_deadline=summary.phase_deadline if summary.state == "signup" else None,
+                action_deadline=summary.phase_deadline if summary.state != "signup" else None,
+                round_number=summary.round_number,
+                current_seat=((summary.round_number - 1) % len(summary.participant_names) + 1
+                              if summary.round_number else None),
+                current_speaker_name=summary.current_speaker_name,
+            )
         if summary.game_type == "texas_holdem":
             texas = self.texas_holdem_summary(now, group_chat_id)
             return GameplayAdminSummary(
@@ -13564,6 +13702,7 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
         if group_chat_id is None:
             group_chat_id = PRIMARY_GROUP_CHAT_ID
         game_names = {
+            "star_disk": "色色星盘",
             "king_game": "国王游戏",
             "liar_dice": "大话骰子",
             "never_have_i_ever": "我有你没有",
@@ -13584,6 +13723,16 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
                 self._lock_gameplay_gate(session)
                 ended = False
                 ended_random_event = False
+                if game_type == "star_disk":
+                    game = session.get(StarDiskGame, game_id, with_for_update=True)
+                    if game is None or game.active_key is None or game.group_chat_id != group_chat_id:
+                        return False
+                    message = force_star_disk_end(self, session, game, now)
+                    self.enqueue_system_outbound(
+                        message, group_chat_id=group_chat_id,
+                        destination_chatroom_id=self.group_chat_destination(group_chat_id),
+                    )
+                    return True
                 if game_type == "king_game":
                     game = session.get(KingGameRecord, game_id, with_for_update=True)
                     if (
@@ -14264,7 +14413,7 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
         if state in {"completed", "forced_ended"}:
             record_game_participations(
                 session, "king_game", game.id, game.group_chat_id,
-                resolved_game_users(session, "king_game", game.id), now,
+                resolved_game_users(session, "king_game", game.id), now, award_intimacy=True,
             )
 
     def _king_game_statistics_locked(
@@ -14448,7 +14597,7 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
         if state in {"completed", "forced_ended"}:
             record_game_participations(
                 session, "liar_dice", game.id, game.group_chat_id,
-                resolved_game_users(session, "liar_dice", game.id), now,
+                resolved_game_users(session, "liar_dice", game.id), now, award_intimacy=True,
             )
 
     def _liar_dice_result_locked(
@@ -15506,11 +15655,11 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
         """发情值按概率抽样，币额按后台选择使用随机或固定金额。"""
         heat_roll = self._estrus_random.random() * 100
         if heat_roll < settings.heat_p0:
-            heat_gain = 0
+            heat_gain = settings.heat_value_0
         elif heat_roll < settings.heat_p0 + settings.heat_p1:
-            heat_gain = 5
+            heat_gain = settings.heat_value_1
         else:
-            heat_gain = 10
+            heat_gain = settings.heat_value_2
         if settings.target_fixed_coins is not None:
             coins = settings.target_fixed_coins
         else:
@@ -15545,6 +15694,9 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
                 target_daily_limit=int(row.target_daily_limit),
                 chopper_fixed_coins=row.chopper_fixed_coins,
                 target_fixed_coins=row.target_fixed_coins,
+                heat_value_0=int(row.heat_value_0),
+                heat_value_1=int(row.heat_value_1),
+                heat_value_2=int(row.heat_value_2),
             )
 
     def set_estrus_settings(
@@ -15570,6 +15722,9 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
         target_daily_limit: int = 0,
         chopper_fixed_coins: int | None = None,
         target_fixed_coins: int | None = None,
+        heat_value_0: int = 0,
+        heat_value_1: int = 5,
+        heat_value_2: int = 10,
     ) -> EstrusSettings:
         if sum((heat_p0, heat_p1, heat_p2)) != 100:
             raise ValueError("发情值三档概率之和必须等于 100")
@@ -15604,6 +15759,9 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
             ("发情值 0 档概率", heat_p0, 0, 100),
             ("发情值 1 档概率", heat_p1, 0, 100),
             ("发情值 2 档概率", heat_p2, 0, 100),
+            ("发情值 0 档数值", heat_value_0, 0, 1000),
+            ("发情值 1 档数值", heat_value_1, 0, 1000),
+            ("发情值 2 档数值", heat_value_2, 0, 1000),
             ("摸鱼币 0 档概率", coin_p0, 0, 100),
             ("摸鱼币 1 档概率", coin_p1, 0, 100),
             ("摸鱼币 2 档概率", coin_p2, 0, 100),
@@ -15626,6 +15784,9 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
                 row.heat_p0 = heat_p0
                 row.heat_p1 = heat_p1
                 row.heat_p2 = heat_p2
+                row.heat_value_0 = heat_value_0
+                row.heat_value_1 = heat_value_1
+                row.heat_value_2 = heat_value_2
                 row.coin_p0 = coin_p0
                 row.coin_p1 = coin_p1
                 row.coin_p2 = coin_p2
@@ -15941,7 +16102,7 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
         collapsed = re.sub(r"\s*\n+\s*", "", text)[:CLIMAX_MAX_CHARS]
         return collapsed or None
 
-    def execute_estrus_chop(
+    def _execute_estrus_chop(
         self,
         chopper_platform_id: str,
         *,
@@ -15949,12 +16110,15 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
         target_name: str | None = None,
         note: str | None = None,
         times: int = 1,
+        prepaid_potion: bool = False,
+        stock: StockExchangeRecord | None = None,
         now: datetime,
         group_chat_id: UUID,
     ) -> EstrusChopResult:
         now = now.astimezone(BEIJING)
         with self.transaction():
             with self._session() as session:
+                relationship_settings = self._relationship_control(session, lock=True).settings
                 settings = self._estrus_settings_row(session)
                 if not settings.enabled:
                     return EstrusChopResult("disabled")
@@ -16080,15 +16244,27 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
                         )
                         or 0
                     )
-                    if given_today >= quota:
+                free_used = given_today
+                if quota is not None:
+                    free_used -= int(session.scalar(select(func.count()).select_from(EstrusChopRecord).where(
+                        EstrusChopRecord.chopper_user_id == chopper.id,
+                        EstrusChopRecord.created_at >= day_start,
+                        EstrusChopRecord.created_at < day_start + timedelta(days=1),
+                        EstrusChopRecord.potion_used.is_(True),
+                    )) or 0)
+                requested_times = times
+                free_remaining = max(0, quota - free_used) if quota is not None else times
+                if quota is not None and times > free_remaining:
+                    bonus_available = self._chop_bonus_remaining(session, chopper, now)
+                    available = free_remaining + int(prepaid_potion) + bonus_available
+                    if available == 0:
                         return EstrusChopResult(
                             "chopper_limit",
                             chopper_name=chopper.display_name,
                             today_chops_given=given_today,
                             daily_chops_limit=quota,
                         )
-                    # 连凿自动截断到今日剩余配额
-                    times = min(times, quota - given_today)
+                    times = min(times, available)
                 state = self._estrus_state_row(
                     session, group_chat_id, target.id
                 )
@@ -16135,7 +16311,23 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
                 g_spot_hits = 0
                 climax_count = 0
                 executed = 0
+                total_intimacy_gain = 0
+                intimacy_now = None
+                intimacy_reached = False
                 stopped_reason = None
+                shareholder_critical = None
+                if stock is not None:
+                    market = deepcopy(stock.state)
+                    captured = capture_stock_close(market, stock.settings["symbols"], now)
+                    shareholder_critical = spend_shareholder_critical(
+                        market, stock.settings["symbols"], chopper, target, now
+                    )
+                    if captured or shareholder_critical:
+                        stock.state = market
+                forced_critical = not shareholder_critical and self._critical_chop_available(
+                    session, chopper, now
+                )
+                chop_event_token = uuid4().hex
                 for _ in range(times):
                     if (
                         target_daily_limit > 0
@@ -16143,10 +16335,11 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
                     ):
                         stopped_reason = "target_limit"
                         break
-                    if (
+                    critical = (shareholder_critical is not None and executed == 0) or forced_critical or (
                         g_spot_percent > 0
                         and self._estrus_random.random() * 100 < g_spot_percent
-                    ):
+                    )
+                    if critical:
                         g_spot_hits += 1
                         heat_gain = g_spot_bonus
                         coins = self._roll_estrus_coins(settings)
@@ -16174,9 +16367,7 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
                         state.heat = 0
                         state.total_climaxes = int(state.total_climaxes) + 1
                         state.today_climaxes = int(state.today_climaxes) + 1
-                        self._apply_balance_change(
-                            target, 10, "estrus_climax_reward", now
-                        )
+                        self._apply_balance_change(target, 10, "estrus_climax_reward", now)
                     if coins > 0:
                         self._apply_balance_change(
                             target, coins, "estrus_gain", now
@@ -16186,11 +16377,31 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
                             chopper, -coins_deducted, "estrus_chop_cost", now
                         )
                     state.updated_at = now
+                    base_gain = int(relationship_settings.get(
+                        'critical_intimacy_gain' if critical else 'chop_intimacy_gain',
+                        2 if critical else 1,
+                    ))
+                    intimacy_gain, intimacy_now = self._relationship_growth(
+                        session, chopper.id, target.id, amount=base_gain,
+                        source='chop', source_key=f'{chop_event_token}:{executed}', now=now,
+                    )
+                    if climax_triggered:
+                        climax_gain, intimacy_now = self._relationship_growth(
+                            session, chopper.id, target.id,
+                            amount=int(relationship_settings.get('climax_intimacy_gain', 5)),
+                            source='climax', source_key=f'{chop_event_token}:{executed}', now=now,
+                        )
+                        intimacy_gain += climax_gain
+                    total_intimacy_gain += intimacy_gain
+                    if intimacy_now is not None and intimacy_gain and intimacy_now - intimacy_gain < relationship_settings['threshold'] <= intimacy_now:
+                        intimacy_reached = True
                     session.add(
                         EstrusChopRecord(
                             group_chat_id=group_chat_id,
                             chopper_user_id=chopper.id,
                             target_user_id=target.id,
+                            potion_used=executed >= free_remaining,
+                            intimacy_gain=intimacy_gain,
                             heat_gain=heat_gain,
                             coins=coins,
                             coins_deducted=coins_deducted,
@@ -16200,10 +16411,13 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
                         )
                     )
                     total_heat_gain += heat_gain
-                    total_coins += coins + (10 if climax_triggered else 0)
+                    total_coins += coins
                     total_coins_deducted += coins_deducted
                     received_today += 1
                     executed += 1
+                    if forced_critical:
+                        self._spend_critical_chop(session, chopper, now)
+                        forced_critical = False
                 if executed == 0 and stopped_reason == "target_limit":
                     return EstrusChopResult(
                         "target_limit",
@@ -16212,6 +16426,11 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
                         today_chops_received=received_today,
                         daily_received_limit=target_daily_limit,
                     )
+                if stopped_reason is None and executed < requested_times:
+                    stopped_reason = "chopper_limit"
+                potion_consumed = max(0, executed - free_remaining)
+                to_consume = max(0, potion_consumed - int(prepaid_potion))
+                self._spend_chop_bonus(session, chopper, to_consume, now)
                 # 连凿中无论爆表几次，高潮长文只生成一段（最后一击视角）
                 climax_text = None
                 if climax_count > 0:
@@ -16235,6 +16454,11 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
                     note=note,
                     times_requested=times,
                     times_executed=executed,
+                    potion_consumed=potion_consumed,
+                    potion_remaining=self._chop_bonus_remaining(session, chopper, now),
+                    intimacy_gain=total_intimacy_gain,
+                    intimacy_now=intimacy_now,
+                    intimacy_reached=intimacy_reached,
                     heat_gain=total_heat_gain,
                     # 单凿爆表显示满值 X/X（heat 已清零）；连凿显示当前累计
                     heat_now=(
@@ -16249,6 +16473,7 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
                     climax_count=climax_count,
                     climax_text=climax_text,
                     g_spot_hits=g_spot_hits,
+                    shareholder_critical_stock=shareholder_critical,
                     today_climaxes=int(state.today_climaxes),
                     total_climaxes=int(state.total_climaxes),
                     stopped_reason=stopped_reason,
@@ -16583,7 +16808,7 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
         if state == "finished":
             record_game_participations(
                 session, "truth_trade", game.id, game.group_chat_id,
-                truth_trade_game_users(session, game), now,
+                truth_trade_game_users(session, game), now, award_intimacy=True,
             )
 
     def start_truth_trade(
@@ -18540,7 +18765,7 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
         if state in {"completed", "forced_ended"}:
             record_game_participations(
                 session, "never_have_i_ever", game.id, game.group_chat_id,
-                other_game_users(session, "never_have_i_ever", game.id), now,
+                other_game_users(session, "never_have_i_ever", game.id), now, award_intimacy=True,
             )
         for player in session.scalars(
             select(NeverHaveIEverPlayerRecord).where(
@@ -18736,6 +18961,8 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
                     )
                 )
                 session.flush()
+                from .newcomer_games import record_creator
+                record_creator(session, "number_bomb", game.id, user.id)
                 return NumberBombGameResult(
                     "signup_started",
                     game_id=game.id,
@@ -20035,7 +20262,7 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
         if reason != "empty_signup":
             record_game_participations(
                 session, "number_bomb", game.id, game.group_chat_id,
-                other_game_users(session, "number_bomb", game.id), now,
+                other_game_users(session, "number_bomb", game.id), now, award_intimacy=True,
             )
         collecting_round = session.scalar(
             select(NumberBombRoundRecord).where(
@@ -20209,6 +20436,8 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
                         joined_at=now,
                     )
                 )
+                from .newcomer_games import record_creator
+                record_creator(session, "undercover_session", session_record.id, user.id)
                 return UndercoverGameResult(
                     "signup_started",
                     session_id=session_record.id,
@@ -21009,6 +21238,11 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
         self, session: Session, group_chat_id: UUID | None = None
     ) -> bool:
         return bool(
+            session.scalar(select(exists().where(
+                StarDiskGame.active_key.is_not(None),
+                *(() if group_chat_id is None else (StarDiskGame.group_chat_id == group_chat_id,)),
+            )))
+            or
             session.scalar(
                 select(exists().where(
                     MemoryGuildMatchRecord.active_key == "global",
@@ -26467,6 +26701,11 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
         if scheduled_at.date() != now.date() or scheduled_at <= now:
             raise ValueError("补充时间必须是今日未来时刻")
         with self._session() as session:
+            group = session.get(GroupChatRecord, group_chat_id)
+            if group is None or group.deleted_at is not None:
+                raise ValueError("所选活动群不存在")
+            if not group.listening_enabled or not group.random_events_enabled:
+                raise ValueError("所选活动群需开启监听和随机事件")
             existing = session.scalar(
                 select(RandomEventScheduleRecord).where(
                     RandomEventScheduleRecord.group_chat_id == group_chat_id,
@@ -27017,6 +27256,9 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
                             group_chat_id
                         ),
                     )
+                    self._enqueue_random_event_announcements(
+                        session, event, self.get_random_event_settings()
+                    )
                     return "started"
                 return "joined"
 
@@ -27162,6 +27404,26 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
                             now,
                         )
                         participant.rewarded_at = now
+                        rewarded_users = list(session.scalars(select(RandomEventParticipantRecord.user_id).where(
+                            RandomEventParticipantRecord.event_id == event.id,
+                            RandomEventParticipantRecord.rewarded_at.is_not(None),
+                        )))
+                        # 至少两名参与者达成奖励条件时，达标者之间互相增加
+                        # 亲密度；未达标者不参与，只有一名达标者时不增加。
+                        if len(rewarded_users) >= 2:
+                            intimacy_gain = int(self._relationship_control(session).settings.get(
+                                'random_event_intimacy_gain', 20
+                            ))
+                            applied_gain, _ = self.apply_relationship_intimacy(
+                                session, rewarded_users, intimacy_gain,
+                                'random_event', str(event.id), now,
+                            )
+                            if applied_gain > 0:
+                                self.enqueue_system_outbound(
+                                    f"🎲 随机事件完成，所有达标参与者亲密度 +{intimacy_gain}。",
+                                    group_chat_id=group_chat_id,
+                                    destination_chatroom_id=self.group_chat_destination(group_chat_id),
+                                )
                         result = "rewarded"
                     else:
                         result = "left_without_reward"
@@ -27223,6 +27485,7 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
                                 group_chat_id
                             ),
                         )
+                        self._enqueue_random_event_announcements(session, event, settings)
                 return result
 
     def random_event_tipping_summary(
@@ -29337,7 +29600,61 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
             ),
         )
         active.signup_notice_outbound_id = notice.id
+        self._enqueue_random_event_announcements(session, active, settings)
         return active
+
+    def _enqueue_random_event_announcements(
+        self, session: Session, event: RandomEventRecord, settings: RandomEventSettings
+    ) -> None:
+        if not settings.signup_notice_group_ids:
+            return
+        source = session.get(GroupChatRecord, event.group_chat_id)
+        if source is None:
+            return
+        invite_url = settings.signup_invite_urls.get(source.id)
+        invite_id = _group_invite_resource_id(invite_url) if invite_url else None
+        title = f"{event.scene_name} · {event.event_name}"
+        if event.state == "signup":
+            deadline = event.signup_deadline.astimezone(BEIJING)
+            notice = (
+                f"【随机事件开放报名】{title}\n"
+                f"活动群：{source.name}｜报名截止：{deadline:%H:%M}（北京时间）\n"
+                "请前往活动群报名并参与。"
+            )
+        elif event.state == "tipping":
+            deadline = event.tipping_deadline.astimezone(BEIJING)
+            notice = (
+                f"【随机事件演出结束】{title}\n"
+                f"活动群：{source.name}｜打赏截止：{deadline:%H:%M:%S}（北京时间）\n"
+                "请前往活动群发送 /打赏 员工名称 金额。"
+            )
+        else:
+            notice = (
+                f"【随机事件开始演出】{title}\n"
+                f"活动群：{source.name}\n"
+                "请前往活动群观看演出。"
+            )
+        recipients = session.scalars(
+            select(GroupChatRecord).where(
+                GroupChatRecord.id.in_(settings.signup_notice_group_ids),
+                GroupChatRecord.id != source.id,
+                GroupChatRecord.deleted_at.is_(None),
+                GroupChatRecord.listening_enabled.is_(True),
+                GroupChatRecord.announcements_enabled.is_(True),
+                GroupChatRecord.chatroom_id.is_not(None),
+            )
+        )
+        for group in recipients:
+            self.enqueue_system_outbound(
+                notice, group_chat_id=group.id, destination_chatroom_id=group.chatroom_id
+            )
+            if invite_id is not None:
+                self.enqueue_system_outbound(
+                    invite_id,
+                    group_chat_id=group.id,
+                    destination_chatroom_id=group.chatroom_id,
+                    content_type="group_invite",
+                )
 
     def _active_random_event(
         self, session: Session, group_chat_id: UUID | None = None
@@ -29887,7 +30204,8 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
                 session.execute(
                     delete(IntegrationIdempotencyRecord).where(
                         IntegrationIdempotencyRecord.created_at
-                        < now - timedelta(hours=24)
+                        < now - timedelta(hours=24),
+                        IntegrationIdempotencyRecord.action.in_(("grant", "deduct")),
                     )
                 )
                 existing = session.scalar(
@@ -30864,9 +31182,23 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
         if game_type is not None:
             if group_chat_id is None:
                 raise ValueError("completed games require a group")
-            user_ids = record_game_participations(
-                session, game_type, game_id, group_chat_id, user_ids, now,
+            recorded_ids = record_game_participations(
+                session, game_type, game_id, group_chat_id, user_ids, now, award_intimacy=True,
             )
+            if recorded_ids:
+                event = RelationshipIntimacyEventRecord
+                min_gain, max_gain = session.execute(select(func.min(event.gain), func.max(event.gain)).where(
+                    event.source == "game", event.source_key == f"{game_type}:{game_id}",
+                )).one()
+                if max_gain and max_gain > 0:
+                    label = GROUP_GAME_LABELS.get(game_type, game_type)
+                    change = f"全员亲密度 +{max_gain}" if min_gain == max_gain else "玩家间亲密度已增加"
+                    self.enqueue_system_outbound(
+                        f"🎮 参与{label}，{change}。",
+                        group_chat_id=group_chat_id,
+                        destination_chatroom_id=self.group_chat_destination(group_chat_id),
+                    )
+            user_ids = recorded_ids
         self._bump_department_game_rounds(
             session, user_ids, now, group_chat_id=group_chat_id,
         )
@@ -31093,16 +31425,20 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
 
     def run_daily_jobs(self, now: datetime) -> None:
         now = now.astimezone(BEIJING)
+        self.run_relationship_daily_jobs(now)
         should_backfill = self._current_day_history_backfilled != now.date()
         should_settle_activity_rewards = (
             self._activity_rewards_settled_on != now.date()
         )
         self.run_workstation_income_jobs(now)
         self.run_performance_jobs(now)
+        from .newcomer_integration import flush_welcomes
+        flush_welcomes(self, now)
         self.run_dark_market_jobs(now)
         self.run_shop_card_jobs(now)
         self.run_company_lottery_jobs(now)
         self.run_birthday_jobs(now)
+        run_star_disk_jobs(self, now)
         with self.transaction():
             with self._session() as session:
                 self._lock_gameplay_gate(session)
@@ -33779,6 +34115,14 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
             with self._session() as session:
                 self._lock_shop_catalog(session)
                 self._ensure_shop_catalog(session)
+                if name.strip() in {"春药", "伟哥"}:
+                    special = session.scalar(select(ItemRecord).where(ItemRecord.name == name.strip()).with_for_update())
+                    if special is not None:
+                        special.description = description
+                        special.price = price
+                        special.stock = max(int(special.stock), int(stock))
+                        session.flush()
+                        return special
                 record = ItemRecord(
                     public_number=self._next_item_public_number(session),
                     name=name,
@@ -33790,6 +34134,12 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
                     category=category,
                     daily_purchase_limit=daily_purchase_limit,
                 )
+                if name.strip() == "春药":
+                    record.effect_type = "chop_critical"
+                    record.effect_config = {}
+                elif name.strip() == "伟哥":
+                    record.effect_type = "chop_quota"
+                    record.effect_config = {}
                 session.add(record)
                 session.flush()
                 return record
@@ -33809,9 +34159,74 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
         return normalized_category, daily_purchase_limit
 
     def _next_item_public_number(self, session: Session) -> int:
-        return int(session.scalar(select(func.max(ItemRecord.public_number))) or 0) + 1
+        return max(0, int(session.scalar(select(func.max(ItemRecord.public_number))) or 0)) + 1
+
+    def _assign_system_item_number(self, session: Session, item: ItemRecord, preferred: int | None = None) -> None:
+        """Keep installed numbers; preferred numbers are only for unused slots."""
+        if item.public_number is not None and item.public_number > 0:
+            return
+        with session.no_autoflush:
+            occupant = session.scalar(select(ItemRecord.id).where(ItemRecord.public_number == preferred)) if preferred else None
+            pending = {row.public_number for row in session.new | session.dirty
+                       if isinstance(row, ItemRecord) and row is not item and row.public_number is not None}
+            next_number = max(self._next_item_public_number(session), max(pending, default=0) + 1)
+            item.public_number = preferred if preferred and occupant is None and preferred not in pending else next_number
+
+    def _ensure_stock_naming_card(self, session: Session) -> None:
+        card = session.scalar(select(ItemRecord).where(ItemRecord.system_key == CARD_KEY))
+        if card is not None:
+            self._assign_system_item_number(session, card, CARD_NUMBER)
+            if card.description in LEGACY_CARD_DESCRIPTIONS:
+                card.description = CARD_DESCRIPTION
+                card.configuration_version += 1
+            return
+        if card is None:
+            card = session.scalar(select(ItemRecord).where(ItemRecord.name == CARD_NAME))
+        if card is None:
+            card = ItemRecord(name=CARD_NAME, description=CARD_DESCRIPTION, price=100,
+                              stock=16, unlimited_stock=False, enabled=True)
+            session.add(card)
+        self._assign_system_item_number(session, card, CARD_NUMBER)
+        card.system_key = CARD_KEY
+        card.effect_type = CARD_KEY
+        card.effect_config = {}
+        card.category = CATEGORY_FUNCTION
+        session.flush()
 
     def _ensure_shop_catalog(self, session: Session) -> None:
+        # Stable system keys identify effects; never take an occupied number.
+        self._lock_shop_catalog(session)
+        control = self._relationship_control(session)
+        relationship_settings = control.settings
+        potion = session.scalar(select(ItemRecord).where(ItemRecord.system_key == "relationship_spring").with_for_update())
+        viagra = session.scalar(select(ItemRecord).where(ItemRecord.system_key == "relationship_viagra").with_for_update())
+        if potion is None:
+            potion = session.scalar(select(ItemRecord).where(ItemRecord.name == "春药", ItemRecord.system_key.is_(None)).with_for_update())
+        if viagra is None:
+            viagra = session.scalar(select(ItemRecord).where(ItemRecord.name == "伟哥", ItemRecord.system_key.is_(None)).with_for_update())
+        if potion is None:
+            potion = ItemRecord(name="春药", description="使用春药后下一次/凿必定暴击。", price=10, stock=int(relationship_settings.get("spring_daily_restock_quantity", 20)), unlimited_stock=False, enabled=True, system_key="relationship_spring", effect_type="chop_critical", effect_config={})
+            session.add(potion)
+        if viagra is None:
+            viagra = ItemRecord(name="伟哥", description="每日/凿的次数+1。", price=10, stock=int(relationship_settings.get("viagra_daily_restock_quantity", 20)), unlimited_stock=False, enabled=True, system_key="relationship_viagra", effect_type="chop_quota", effect_config={})
+            session.add(viagra)
+        for number, desired in ((1, potion), (2, viagra)):
+            self._assign_system_item_number(session, desired, number)
+        session.flush()
+        potion.effect_type = "chop_critical"
+        potion.deleted_at = None
+        if potion.system_key is None:
+            potion.system_key = "relationship_spring"
+        potion.description = "使用春药后下一次/凿必定暴击。"
+        potion.unlimited_stock = False
+        viagra.effect_type = "chop_quota"
+        viagra.deleted_at = None
+        if viagra.system_key is None:
+            viagra.system_key = "relationship_viagra"
+        viagra.description = "每日/凿的次数+1。"
+        viagra.unlimited_stock = False
+        session.flush()
+        self._ensure_stock_naming_card(session)
         existing_items = {
             record.system_key: record
             for record in session.scalars(
@@ -33819,21 +34234,20 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
             )
         }
         existing_keys = set(existing_items)
+        for record in existing_items.values():
+            self._assign_system_item_number(session, record)
         event_ad_slot = existing_items.get("event_ad_slot")
         if event_ad_slot is not None and event_ad_slot.name == "事件广告卡":
             definition = item_by_key("event_ad_slot")
             event_ad_slot.name = definition.name
             event_ad_slot.description = definition.description
+        reset_card = existing_items.get(INTIMACY_RESET_KEY)
+        if reset_card is not None and reset_card.description == INTIMACY_RESET_LEGACY_DESCRIPTION:
+            reset_card.description = item_by_key(INTIMACY_RESET_KEY).description
+            reset_card.configuration_version += 1
         missing = [item for item in SYSTEM_SHOP_ITEMS if item.key not in existing_keys]
         if not missing:
             session.flush()
-            return
-        self._lock_shop_catalog(session)
-        existing_keys = set(session.scalars(
-            select(ItemRecord.system_key).where(ItemRecord.system_key.is_not(None))
-        ))
-        missing = [item for item in SYSTEM_SHOP_ITEMS if item.key not in existing_keys]
-        if not missing:
             return
         existing_names = {
             record.name: record
@@ -33924,7 +34338,10 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
     ) -> ShopPurchaseResult:
         with self.transaction():
             with self._session() as session:
+                self._lock_gameplay_gate(session)
                 self._ensure_shop_catalog(session)
+                system_key = session.scalar(select(ItemRecord.system_key).where(ItemRecord.public_number == public_number))
+                stock_row = self._stock_record(session) if system_key == CARD_KEY else None
                 if isinstance(inbound_message_id, UUID):
                     inbound_id = inbound_message_id
                 else:
@@ -33979,6 +34396,12 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
                 view = self._shop_catalog_item(item)
                 if not item.enabled:
                     return ShopPurchaseResult("disabled", view)
+                if item.system_key == CARD_KEY:
+                    if not stock_row.settings["enabled"] or str(group_chat_id) not in stock_row.settings["group_ids"]:
+                        return ShopPurchaseResult("stock_naming_wrong_group", view)
+                    market = stock_row.state
+                    if not available_codes(market):
+                        return ShopPurchaseResult("stock_naming_full", view)
                 if (item.effect_type or "").startswith("adult_"):
                     if not group.adult_shop_enabled:
                         return ShopPurchaseResult("adult_disabled", view)
@@ -34052,6 +34475,9 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
                     )
                 )
                 session.flush()
+                if item.effect_type == "ai_quota":
+                    from .newcomer import record_task
+                    record_task(session, user.id, "4-2", now, f"purchase:{inbound_id}")
                 return ShopPurchaseResult(
                     "purchased",
                     self._shop_catalog_item(item),
@@ -34068,10 +34494,16 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
         now: datetime,
         *,
         target_platform_id: str | None = None,
+        target_name_or_number: str | None = None,
     ) -> ShopUseResult:
         with self.transaction():
             with self._session() as session:
+                # Reset cards and relationship writers share the gameplay gate.
+                # Take it before the catalog and wallet locks, as daily restock does.
+                self._lock_gameplay_gate(session)
                 self._ensure_shop_catalog(session)
+                system_key = session.scalar(select(ItemRecord.system_key).where(ItemRecord.public_number == public_number))
+                stock_row = self._stock_record(session) if system_key == CARD_KEY else None
                 if isinstance(inbound_message_id, UUID):
                     inbound_id = inbound_message_id
                 else:
@@ -34092,12 +34524,18 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
                 if existing is not None:
                     item = session.get(ItemRecord, existing.item_id)
                     result = existing.result or {}
+                    if existing.item_snapshot and existing.item_snapshot.get("effect_type") == CARD_KEY:
+                        return ShopUseResult(
+                            "stock_naming_guide",
+                            public_message=result.get("public_message") or f"{result['stock_code']} 已冠名，已使用1张股票冠名卡。",
+                        )
                     return ShopUseResult(
                         existing.state,
                         None if item is None else self._shop_catalog_item(item, existing.item_snapshot),
                         result.get("reward"),
                         result.get("target_display_name"),
                         result.get("session_number"),
+                        public_message=result.get("public_message"),
                     )
                 user = session.scalar(
                     select(UserRecord)
@@ -34113,8 +34551,13 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
                     select(ItemRecord).where(ItemRecord.public_number == public_number).with_for_update()
                 )
                 if item is None or item.deleted_at is not None:
-                    return ShopUseResult("not_found")
+                    return ShopUseResult("usage" if target_name_or_number else "not_found")
+                is_reset_card = item.effect_type == INTIMACY_RESET_KEY
+                if target_name_or_number and not is_reset_card:
+                    return ShopUseResult("usage")
                 view = self._shop_catalog_item(item)
+                if is_reset_card and target_name_or_number is None and target_platform_id is None:
+                    return ShopUseResult("intimacy_reset_guide", view)
                 inventory = session.scalar(
                     select(UserItemRecord)
                     .where(
@@ -34125,31 +34568,41 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
                 )
                 if inventory is None or inventory.quantity < 1:
                     return ShopUseResult("not_owned", view)
+                if item.system_key == CARD_KEY:
+                    message = self._stock_naming_instructions(stock_row, group_chat_id)
+                    return ShopUseResult("stock_naming_guide", view, public_message=message)
                 if item.effect_type is None:
                     return ShopUseResult("no_effect", view)
                 if item.effect_type.startswith("adult_"):
                     return ShopUseResult("adult_required", view)
                 target = None
                 result: dict[str, Any]
-                if item.effect_type == "gift":
+                if item.effect_type == "gift" or is_reset_card:
+                    if target_name_or_number:
+                        try:
+                            selected = self._relationship_target(session, target_name_or_number, None)
+                        except ValueError:
+                            return ShopUseResult("intimacy_reset_target_unknown", view)
+                        target_platform_id = selected.platform_id
                     if target_platform_id is None:
                         return ShopUseResult("target_required", view)
-                    target = session.scalar(
-                        select(UserRecord)
-                        .where(UserRecord.platform_id == target_platform_id)
-                        .with_for_update()
-                    )
+                    target = session.scalar(select(UserRecord)
+                                            .where(UserRecord.platform_id == target_platform_id)
+                                            .with_for_update())
                     if target is None:
                         return ShopUseResult("target_not_joined", view)
                     if target.id == user.id:
                         return ShopUseResult("self_target", view)
-                    definition = effect_definition(item)
-                    reward = int(definition.reward or 0)
-                    self._apply_balance_change(target, reward, "shop_gift", now)
-                    result = {
-                        "reward": reward,
-                        "target_display_name": target.display_name,
-                    }
+                    result = {"target_display_name": target.display_name}
+                    if is_reset_card:
+                        message = self._relationship_reset_intimacy(session, user, target, inbound_id, now, group_chat_id)
+                        if message is None:
+                            return ShopUseResult("intimacy_already_zero", view)
+                        result["public_message"] = message
+                    else:
+                        reward = int(effect_definition(item).reward or 0)
+                        self._apply_balance_change(target, reward, "shop_gift", now)
+                        result["reward"] = reward
                 elif item.effect_type == "scratch":
                     definition = effect_definition(item)
                     low, high = definition.reward_range or (0, 0)
@@ -34182,6 +34635,8 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
                     else:
                         bonus.multiplayer_total += quota
                     result = {"reward": quota}
+                elif item.effect_type in {"chop_quota", "chop_critical"}:
+                    result = {"reward": 1}
                 elif item.effect_type == "event_ad_slot":
                     # 真正的消耗发生在 `/确认广告位`；这里只告诉命令层去开向导
                     return ShopUseResult("event_ad_slot_required", view)
@@ -34208,6 +34663,7 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
                     view,
                     result.get("reward"),
                     result.get("target_display_name"),
+                    public_message=result.get("public_message"),
                 )
 
     def start_adult_shop_item(
@@ -35500,6 +35956,11 @@ class CoreRepository(ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMi
                     .order_by(ItemRecord.public_number)
                 )
             ]
+
+    def list_user_stock_collectibles(self, user_id: UUID) -> list[str]:
+        with self._session() as session:
+            state = session.scalar(select(StockExchangeRecord.state).where(StockExchangeRecord.id == 1))
+            return shareholder_collectibles(state, user_id) if state else []
 
     def enqueue_outbound(
         self,
@@ -38316,6 +38777,8 @@ def _random_event_settings(record: RandomEventSettingsRecord) -> RandomEventSett
     return RandomEventSettings(
         schedule_times=list(record.schedule_times),
         signup_notice_template=record.signup_notice_template,
+        signup_notice_group_ids=[UUID(group_id) for group_id in record.signup_notice_group_ids],
+        signup_invite_urls={UUID(group_id): url for group_id, url in record.signup_invite_urls.items()},
         signup_timeout_minutes=record.signup_timeout_minutes,
         reminder_interval_minutes=record.reminder_interval_minutes,
         signup_allowed_commands=list(record.signup_allowed_commands),
@@ -38384,6 +38847,23 @@ def _outbound_reference_snapshot(
         "reference_content_type": "text",
         "reference_text": inbound.content,
     }
+
+
+def _group_invite_resource_id(content: str) -> str:
+    try:
+        parsed = urlsplit(content.strip())
+        hostname = parsed.hostname
+    except ValueError:
+        raise ValueError("群聊邀请链接格式不正确") from None
+    match = re.fullmatch(r"/invite/([A-Za-z0-9_-]+)", parsed.path)
+    if (
+        parsed.scheme not in {"http", "https"}
+        or not hostname or any(character.isspace() for character in hostname)
+        or parsed.username is not None or parsed.password is not None
+        or parsed.query or parsed.fragment or match is None
+    ):
+        raise ValueError("群聊邀请链接格式不正确")
+    return match.group(1)
 
 
 def _validate_random_event_allowed_commands(commands: list[str]) -> list[str]:

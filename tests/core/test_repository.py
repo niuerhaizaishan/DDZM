@@ -857,7 +857,8 @@ def test_texas_holdem_hand_starts_only_after_all_private_cards_are_delivered(
         )
     assert len(announcements) == 1
     assert "底牌已全部送达" in announcements[0]
-    assert f"{summary.current_seat}号" in announcements[0]
+    assert f"下一位：{summary.current_seat}号" in announcements[0]
+    assert all(text.count("\n") <= 10 and len(text) <= 1000 for text in announcements)
 
 
 def test_texas_holdem_initial_notice_explains_current_legal_actions(
@@ -879,23 +880,24 @@ def test_texas_holdem_initial_notice_explains_current_legal_actions(
         if player.seat_number == summary.current_seat
     )
     with session_factory() as session:
-        notice = session.scalar(
+        notices = session.scalars(
             select(OutboundRecord.text).where(
                 OutboundRecord.group_chat_id == PRIMARY_GROUP_CHAT_ID,
                 OutboundRecord.delivery_kind == "group",
             )
-        )
+        ).all()
 
-    assert f"【轮到行动｜翻牌前】\n{actor.seat_number}号 {actor.display_name}" in notice
-    assert "本轮最高下注：2" in notice
-    assert "你已投入：1" in notice
-    assert "需要补齐：1" in notice
-    assert "/跟注 —— 投入1，补到本轮2" in notice
-    assert "/加注 4 —— 最低加到本轮总额4" in notice
-    assert "/全下 —— 投入剩余19" in notice
-    assert "/弃牌 —— 放弃本手，已投入筹码不退" in notice
-    assert "/退出 —— 效果与弃牌相同" in notice
-    assert "请在120秒内行动；超时将自动弃牌。" in notice
+    assert len(notices) == 1
+    assert notices[-1].splitlines()[-8:] == [
+        f"下一位：{actor.seat_number}号 {actor.display_name}",
+        "底池：3摸鱼币",
+        "已投入：1 | 需补齐：1",
+        "/跟注 —— 投入1",
+        "/加注 4 —— 最低加到本轮总额4",
+        "/全下 —— 投入剩余19",
+        "/退出 —— 放弃本手，已投入筹码不退",
+        "请在120秒内行动；超时将自动弃牌。",
+    ]
 
 
 def test_texas_holdem_randomizes_player_seats_and_button(session_factory, now):
@@ -1095,10 +1097,11 @@ def test_texas_holdem_action_and_street_transition_include_next_player_guidance(
         player for player in summary.players
         if player.seat_number == summary.current_seat
     )
-    assert f"【轮到行动｜翻牌前】\n{second.seat_number}号 {second.display_name}" in called.public_message
-    assert "需要补齐：0" in called.public_message
-    assert "/过牌 —— 不投入筹码，轮到下一位" in called.public_message
+    assert f"下一位：{second.seat_number}号 {second.display_name}" in called.public_message
+    assert "已投入：2 | 需补齐：0" in called.public_message
+    assert "/过牌 —— 不投入筹码" in called.public_message
     assert "/加注 4 —— 最低加到本轮总额4" in called.public_message
+    assert "超时将自动过牌" in called.public_message
     assert "/跟注" not in called.public_message
 
     advanced = _texas_act(texas_repository, second.platform_id, "check", now)
@@ -1109,7 +1112,7 @@ def test_texas_holdem_action_and_street_transition_include_next_player_guidance(
         if player.seat_number == flop.current_seat
     )
     assert "进入翻牌：" in advanced.public_message
-    assert f"【轮到行动｜翻牌】\n{flop_actor.seat_number}号 {flop_actor.display_name}" in advanced.public_message
+    assert f"下一位：{flop_actor.seat_number}号 {flop_actor.display_name}" in advanced.public_message
     assert "/加注 2 —— 最低加到本轮总额2" in advanced.public_message
 
 
@@ -6284,9 +6287,12 @@ def test_blame_automatic_complete_settlement_notice_includes_net_results(
             game.turn_deadline = now.astimezone(BEIJING)
 
     assert repository.run_blame_game_jobs(now) == ["settled"]
-    outbound = repository.claim_outbound("settlement-worker", now, 30)
+    with session_factory() as session:
+        text = session.scalar(select(OutboundRecord.text).where(
+            OutboundRecord.text.startswith(expected_prefix),
+        ))
 
-    assert outbound.text == (
+    assert text == (
         f"{expected_prefix}，甲 背锅，扣除 3 摸鱼币；"
         "乙、丙、丁 获胜，每人获得 1 摸鱼币。"
     )
@@ -8862,6 +8868,138 @@ def test_random_event_schedules_are_created_only_for_enabled_groups(repository):
     }
 
 
+@pytest.mark.parametrize(
+    ("manual_trigger", "invite_url"),
+    [(False, "https://www.aikda.com/invite/event-code"),
+     (True, "https://www.aikda.com/invite/event-code"), (False, None)],
+)
+def test_random_event_notifies_selected_other_groups_once_per_stage(
+    repository, session_factory, manual_trigger, invite_url
+):
+    now = datetime(2026, 8, 6, 10, 0, tzinfo=BEIJING)
+    source = repository.bootstrap_primary_group(
+        "https://www.aikda.com/chat?c=event-origin", now
+    )
+    recipient = repository.create_group_chat(
+        "接收群", "https://www.aikda.com/chat?c=event-recipient",
+        True, True, False, True, now,
+    )
+    muted = repository.create_group_chat(
+        "关闭公告群", "https://www.aikda.com/chat?c=event-muted",
+        True, True, False, False, now,
+    )
+    unselected = repository.create_group_chat(
+        "未配置群", "https://www.aikda.com/chat?c=event-unselected",
+        True, True, False, True, now,
+    )
+    repository.create_random_event_scene(
+        "会议室", "报名", [{"name": "夜班会议", "opening_text": "开场"}],
+        1, 1, [("员工", 2)],
+    )
+    repository.set_random_event_settings(
+        ["10:00"], "{可选身份}", 15, 5, vote_enabled=False,
+        tipping_duration_seconds=30,
+        signup_notice_group_ids=[source.id, recipient.id, recipient.id, muted.id],
+        signup_invite_urls={source.id: invite_url} if invite_url else {},
+    )
+
+    if manual_trigger:
+        schedule, = repository.schedule_random_events(now)
+        repository.trigger_random_event(schedule.id, now)
+    else:
+        repository.run_random_event_jobs(now)
+    repository.run_random_event_jobs(now)
+
+    assert repository.active_random_event_state(source.id) == "signup"
+    assert repository.active_random_event_state(recipient.id) is None
+    with session_factory() as session:
+        event = session.scalar(select(RandomEventRecord))
+        outbound = session.scalars(
+            select(OutboundRecord).order_by(OutboundRecord.created_at, OutboundRecord.reply_index)
+        ).all()
+
+    assert not any(message.group_chat_id in {muted.id, unselected.id} for message in outbound)
+    assert [message.id for message in outbound if message.group_chat_id == source.id] == [
+        event.signup_notice_outbound_id
+    ]
+    notices = [message for message in outbound if message.group_chat_id == recipient.id]
+    message_types = ["text", "group_invite"] if invite_url else ["text"]
+    messages_per_stage = len(message_types)
+    assert [message.content_type for message in notices] == message_types
+    assert all(message.destination_chatroom_id == recipient.chatroom_id for message in notices)
+    assert "【随机事件开放报名】会议室 · 夜班会议" in notices[0].text
+    assert f"活动群：{source.name}｜报名截止：10:15" in notices[0].text
+    assert "请前往活动群报名并参与。" in notices[0].text
+    if invite_url:
+        assert notices[1].text == "event-code"
+
+    repository.create_user("event-first", "第一位演员", now, 0)
+    repository.create_user("event-last", "第二位演员", now, 0)
+    _mark_random_event_signup_notice_sent(repository, source.id)
+    assert repository.join_random_event("event-first", "员工", now, recipient.id) == "no_event"
+    assert repository.join_random_event("event-first", "员工", now, source.id) == "joined"
+    with session_factory() as session:
+        assert session.scalar(
+            select(func.count()).select_from(OutboundRecord).where(
+                OutboundRecord.group_chat_id == recipient.id
+            )
+        ) == messages_per_stage
+
+    assert repository.join_random_event("event-last", "员工", now, source.id) == "started"
+    assert repository.join_random_event("event-last", "员工", now, source.id) == "event_started"
+    repository.run_random_event_jobs(now)
+    with session_factory() as session:
+        outbound = session.scalars(
+            select(OutboundRecord).order_by(OutboundRecord.created_at, OutboundRecord.reply_index)
+        ).all()
+
+    assert not any(message.group_chat_id in {muted.id, unselected.id} for message in outbound)
+    opening = [message for message in outbound if message.group_chat_id == source.id]
+    assert len(opening) == 2
+    assert opening[1].text.endswith("人员已齐，事件开始。\n开场")
+    notices = [message for message in outbound if message.group_chat_id == recipient.id]
+    assert [message.content_type for message in notices] == message_types * 2
+    assert all(message.destination_chatroom_id == recipient.chatroom_id for message in notices)
+    assert notices[messages_per_stage].text == (
+        f"【随机事件开始演出】会议室 · 夜班会议\n"
+        f"活动群：{source.name}\n"
+        "请前往活动群观看演出。"
+    )
+    if invite_url:
+        assert notices[-1].text == "event-code"
+    assert all(source.chat_url not in message.text for message in notices)
+
+    assert repository.leave_random_event("event-first", now, source.id) == "left_without_reward"
+    assert repository.active_random_event_state(source.id) == "in_progress"
+    with session_factory() as session:
+        assert session.scalar(
+            select(func.count()).select_from(OutboundRecord).where(
+                OutboundRecord.group_chat_id == recipient.id
+            )
+        ) == 2 * messages_per_stage
+
+    opened_at = now + timedelta(seconds=5)
+    assert repository.leave_random_event("event-last", opened_at, source.id) == "left_without_reward"
+    assert repository.active_random_event_state(source.id) == "tipping"
+    repository.run_random_event_jobs(opened_at + timedelta(seconds=31))
+    with session_factory() as session:
+        outbound = session.scalars(
+            select(OutboundRecord).order_by(OutboundRecord.created_at, OutboundRecord.reply_index)
+        ).all()
+
+    assert not any(message.group_chat_id in {muted.id, unselected.id} for message in outbound)
+    notices = [message for message in outbound if message.group_chat_id == recipient.id]
+    assert [message.content_type for message in notices] == message_types * 3
+    assert all(message.destination_chatroom_id == recipient.chatroom_id for message in notices)
+    assert notices[2 * messages_per_stage].text == (
+        f"【随机事件演出结束】会议室 · 夜班会议\n"
+        f"活动群：{source.name}｜打赏截止：10:00:35（北京时间）\n"
+        "请前往活动群发送 /打赏 员工名称 金额。"
+    )
+    if invite_url:
+        assert notices[-1].text == "event-code"
+
+
 def test_random_event_daily_schedule_does_not_repeat_an_unstarted_scene(
     repository, monkeypatch
 ):
@@ -9500,6 +9638,7 @@ def test_today_random_event_can_be_added_and_pending_event_removed(
     from dzmm_bot.core.schema import BEIJING, RandomEventScheduleRecord
 
     now = datetime(2026, 8, 6, 12, 0, tzinfo=BEIJING)
+    repository.bootstrap_primary_group("https://www.aikda.com/chat?c=manual-event", now)
     scene = repository.create_random_event_scene(
         "茶水间",
         "报名公告。",
@@ -9538,6 +9677,7 @@ def test_pending_random_event_can_move_into_a_cancelled_time_slot(repository):
     from dzmm_bot.core.schema import BEIJING
 
     now = datetime(2026, 8, 6, 12, 0, tzinfo=BEIJING)
+    repository.bootstrap_primary_group("https://www.aikda.com/chat?c=manual-event", now)
     scene = repository.create_random_event_scene(
         "会议室",
         "报名公告。",
@@ -11226,8 +11366,8 @@ def test_item_page_returns_newest_records_and_total(repository, session_factory,
 
     items, total = repository.list_active_items_page(3, 20)
 
-    assert total == 44
-    assert [item.name for item in items] == ["物品3", "物品2", "物品1", "物品0"]
+    assert total == 48
+    assert [item.name for item in items] == [f"物品{index}" for index in range(7, -1, -1)]
 
 
 def test_daily_jobs_backfill_current_day_history_and_legacy_checkin_income(

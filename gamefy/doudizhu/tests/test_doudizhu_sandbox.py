@@ -6,6 +6,17 @@ import pytest
 from playwright.sync_api import sync_playwright, expect
 
 
+def _serve_club_economy(route):
+    if '/api/club/economy-settings' not in route.request.url:
+        return False
+    route.fulfill(json=[
+        {'game': game, 'coin_stakes': [5, 10, 20], 'rake_percent': 20}
+        for game in ('mahjong', 'chess', 'doudizhu', 'drawguess', 'texas', 'zhajinhua', 'blackjack', 'niuniu')
+    ], headers={"Access-Control-Allow-Origin": "*"})
+    return True
+
+
+
 @pytest.mark.parametrize('stage', ['identity', 'rooms', 'storage'])
 def test_stalled_startup_reports_stage_and_can_retry(stage):
     publish = Path(__file__).resolve().parents[1] / 'publish'
@@ -26,6 +37,8 @@ def test_stalled_startup_reports_stage_and_can_retry(stage):
           window.fetch = (...args) => window.stalled && STAGE === 'rooms' ? new Promise(()=>{}) : originalFetch(...args);
         })();""".replace('STAGE', json.dumps(stage)))
         def route(r):
+            if _serve_club_economy(r):
+                return
             if '/api/doudizhu/' in r.request.url:
                 r.fulfill(body='[]', content_type='application/json'); return
             if r.request.url.endswith('/config.js'):
@@ -63,6 +76,8 @@ def test_table_in_sandbox(width):
         context.expose_function('readRoom',lambda k:{'value':saved.get(k)})
         context.add_init_script("window.roomLogs=[];window.dzmm={user:{info:async()=>({id:'alice'})},kv:{get:async k=>readRoom(k),put:async(k,v)=>saveRoom(k,v)},loading:{ready(){},error(){}},log:{info:(m,d,c)=>roomLogs.push(c),error:(m,d,c)=>roomLogs.push(c)}};")
         def route(r):
+            if _serve_club_economy(r):
+                return
             url=r.request.url
             headers={'Access-Control-Allow-Origin':'*','Access-Control-Allow-Headers':'*'}
             if r.request.method=='OPTIONS':
@@ -166,6 +181,8 @@ def test_slow_previous_room_does_not_override_new_navigation():
         page.expose_function('saveRoom',lambda k,v:saved.update({k:v}))
         page.add_init_script("window.dzmm={user:{info:async()=>({id:'viewer'})},kv:{get:async()=>({}),put:async(k,v,options)=>{if(options?.flush)return saveRoom(k,v);}}};")
         def route(r):
+            if _serve_club_economy(r):
+                return
             url=r.request.url
             if url.endswith('/config.js'):
                 r.fulfill(body="window.DOUDIZHU_CONFIG={apiBase:'https://ddz.test'};",content_type='text/javascript');return
@@ -215,6 +232,8 @@ def test_linked_finished_room_bypasses_public_list_and_exit_posts_leave():
         context.add_init_script("window.dzmm={user:{info:async()=>({id:'host'})},kv:{get:async()=>({value:null}),put:async()=>{}},loading:{progress(){},ready(){},error(){}},log:{info(){},error(){}}};")
 
         def route(request):
+            if _serve_club_economy(request):
+                return
             url = request.request.url
             path = urlsplit(url).path
             headers = {'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': '*'}
@@ -256,6 +275,8 @@ def test_stale_linked_room_falls_back_to_public_lobby():
         context.add_init_script("window.dzmm={user:{info:async()=>({id:'host'})},kv:{get:async()=>({value:null}),put:async()=>{}},loading:{progress(){},ready(){},error(){}},log:{info(){},error(){}}};")
 
         def route(request):
+            if _serve_club_economy(request):
+                return
             url = request.request.url
             path = urlsplit(url).path
             headers = {'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': '*'}

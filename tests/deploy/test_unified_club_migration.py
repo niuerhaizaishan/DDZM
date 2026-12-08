@@ -12,7 +12,10 @@ ROOT = Path(__file__).resolve().parents[2]
 
 def test_unified_club_is_joined_to_the_workstation_migration_chain():
     scripts = ScriptDirectory.from_config(Config(str(ROOT / "alembic.ini")))
-    assert scripts.get_heads() == ["20261124_117_referral_rounds"]
+    assert len(scripts.get_heads()) == 1
+    assert scripts.get_revision("20261125_125_merge_upstream").down_revision == (
+        "20261117_117_heat_values_compat", "20261124_117_referral_rounds",
+    )
     assert scripts.get_revision(
         "20261124_117_referral_rounds"
     ).down_revision == "20261123_116_random_event_15"
@@ -45,7 +48,7 @@ def test_club_card_tables_generate_postgresql_upgrade_sql():
         "DZMM_DATABASE_URL": "postgresql+psycopg://user:pass@localhost/database",
     }
     result = subprocess.run(
-        [str(ROOT / ".venv/bin/alembic"), "upgrade", "20261021_128:20261021_129", "--sql"],
+        [sys.executable, "-m", "alembic", "upgrade", "20261021_128:20261021_129", "--sql"],
         cwd=ROOT, env=environment, text=True, capture_output=True, check=True,
     )
     assert "CREATE TABLE club_card_rooms" in result.stdout
@@ -61,7 +64,7 @@ def test_club_presence_generates_postgresql_upgrade_sql():
     }
     result = subprocess.run(
         [
-            str(ROOT / ".venv/bin/alembic"),
+            sys.executable, "-m", "alembic",
             "upgrade",
             "20261021_127:20261021_128",
             "--sql",
@@ -83,7 +86,7 @@ def test_club_daily_tasks_generate_postgresql_upgrade_sql():
     }
     result = subprocess.run(
         [
-            str(ROOT / ".venv/bin/alembic"),
+            sys.executable, "-m", "alembic",
             "upgrade",
             "20261021_126:20261021_127",
             "--sql",

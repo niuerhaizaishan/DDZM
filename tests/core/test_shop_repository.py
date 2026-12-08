@@ -7,6 +7,7 @@ from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
 
 from dzmm_bot.core.repository import CoreRepository
+from dzmm_bot.core.shop_cards import SYSTEM_SHOP_ITEMS
 from dzmm_bot.core.schema import (
     BEIJING,
     PRIMARY_GROUP_CHAT_ID,
@@ -98,11 +99,15 @@ def test_catalog_hides_adult_items_until_group_switch_is_enabled(
 ) -> None:
     repository, factory = setup_repository
 
-    assert len(repository.list_shop_items()) == 10
+    public_keys = {"relationship_spring", "relationship_viagra", "stock_naming"}
+    ordinary = {item.key for item in SYSTEM_SHOP_ITEMS if not item.effect_type.startswith("adult_")}
+    assert {item.system_key for item in repository.list_shop_items()} == ordinary | public_keys
     with factory.begin() as session:
         session.get(GroupChatRecord, PRIMARY_GROUP_CHAT_ID).adult_shop_enabled = True
 
-    assert len(repository.list_shop_items()) == 23
+    assert {item.system_key for item in repository.list_shop_items()} == {
+        item.key for item in SYSTEM_SHOP_ITEMS
+    } | public_keys
 
 
 def test_purchase_is_atomic_numbered_and_idempotent(setup_repository, now) -> None:

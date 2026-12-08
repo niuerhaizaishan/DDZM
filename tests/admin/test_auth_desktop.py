@@ -6,6 +6,21 @@ import signal
 import pytest
 
 
+@pytest.fixture(autouse=True)
+def posix_kill_signal_for_fake_processes(monkeypatch):
+    if not hasattr(signal, "SIGKILL"):
+        monkeypatch.setattr(signal, "SIGKILL", 9, raising=False)
+
+
+def profile_symlink(path, target):
+    try:
+        path.symlink_to(target)
+    except OSError as error:
+        if getattr(error, "winerror", None) == 1314:
+            pytest.skip("Windows requires elevated symlink privileges for Chrome profile locks")
+        raise
+
+
 class FakeProcess:
     def __init__(self, pid):
         self.pid = pid
@@ -112,7 +127,7 @@ def test_start_closes_browser_and_removes_stale_profile_locks(tmp_path):
     profile = tmp_path / "profile"
     profile.mkdir()
     for name in ("SingletonLock", "SingletonCookie", "SingletonSocket"):
-        (profile / name).symlink_to("stale")
+        profile_symlink(profile / name, "stale")
     browser_running = True
     events = []
 
@@ -143,7 +158,7 @@ def test_start_keeps_profile_locks_when_browser_does_not_stop(tmp_path):
     profile = tmp_path / "profile"
     profile.mkdir()
     lock = profile / "SingletonLock"
-    lock.symlink_to("active")
+    profile_symlink(lock, "active")
     controller = make_controller(
         tmp_path,
         factory,
@@ -163,7 +178,7 @@ def test_start_keeps_profile_locks_when_process_still_uses_profile(tmp_path):
     profile = tmp_path / "profile"
     profile.mkdir()
     lock = profile / "SingletonLock"
-    lock.symlink_to("active")
+    profile_symlink(lock, "active")
     controller = make_controller(
         tmp_path,
         factory,

@@ -931,8 +931,9 @@ def test_send_image_uses_platform_image_content(gateway):
 @pytest.mark.parametrize("share_type,resource_id", [
     ("novel", "66408bb3-60a0-40e1-a434-ee40efee4d27"),
     ("character", "3761638"),
+    ("group_invite", "event-code"),
 ])
-def test_send_novel_share_uses_structured_share_content(gateway, share_type, resource_id):
+def test_send_share_uses_structured_share_content(gateway, share_type, resource_id):
     adapter, socket, _ = gateway
 
     platform_message_id = adapter.send_share_to(

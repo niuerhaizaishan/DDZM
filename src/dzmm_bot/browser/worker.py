@@ -42,6 +42,9 @@ _DIRECT_ENTRY_COMMANDS = {
     "/不公开",
     "/确认收货",
     "/投诉",
+    "/股市",
+    "/我的持仓",
+    "/我的持股",
     "/查看暗网",
     "/登陆暗网",
     "/登录暗网",
@@ -54,6 +57,8 @@ _DIRECT_ENTRY_COMMANDS = {
     "/下一页",
     "/推荐昵称",
 }
+_DIRECT_ENTRY_COMMANDS.update({'/新手', '/新手替换', '/新手选择', '/新手方向', '/新手教学', '/新手模拟'})
+_DIRECT_ENTRY_COMMANDS.update({'/关系申请', '/关系详情', '/撤回绑定', '/确认解除关系', '/绑定关系', '/亲密度', '/我的亲密度', '/同意绑定', '/解除关系', '/我的关系', '/拒绝绑定', '/修改关系'})
 _OUTBOUND_BATCH_SIZE = 20
 _OUTBOUND_BATCH_BUDGET_SECONDS = 2.0
 _GROUP_TARGET_SYNC_INTERVAL_SECONDS = 5.0

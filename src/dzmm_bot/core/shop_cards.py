@@ -15,6 +15,10 @@ class SystemShopItem:
     duration_minutes: int | None = None
 
 
+INTIMACY_RESET_KEY = "intimacy_reset"
+INTIMACY_RESET_LEGACY_DESCRIPTION = "回复目标员工的消息发送 /使用 商品编号，将双方亲密度清零，并同时解除已有关系。"
+
+
 SYSTEM_SHOP_ITEMS = (
     SystemShopItem(
         "gift_basic",
@@ -171,6 +175,13 @@ SYSTEM_SHOP_ITEMS = (
         "event_ad_slot",
         "把一件已审核的随机事件投稿锁定到今天指定场次的优选投稿位；能不能当选仍看投票",
     ),
+    SystemShopItem(
+        INTIMACY_RESET_KEY,
+        "亲密度清零卡",
+        100,
+        INTIMACY_RESET_KEY,
+        "发送 /使用 商品编号 查看指引，可按工号、昵称或引用消息指定目标。成功后亲密度归零，已有关系同时解除。",
+    ),
 )
 
 
@@ -212,7 +223,7 @@ def item_category(item: SystemShopItem) -> str | None:
         return CATEGORY_SCRATCH
     if item.effect_type == "event_ad_slot":
         return "event_ad_slot"
-    if item.effect_type in ("ai_quota", "multiplayer_quota"):
+    if item.effect_type in ("ai_quota", "multiplayer_quota", "chop_quota", INTIMACY_RESET_KEY):
         return CATEGORY_FUNCTION
     if item.effect_type.startswith("adult_"):
         return CATEGORY_ADULT

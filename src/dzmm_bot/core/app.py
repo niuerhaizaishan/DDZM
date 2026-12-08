@@ -374,6 +374,9 @@ def _estrus_settings_response(settings) -> EstrusSettingsResponse:
         combo_chop_enabled=settings.combo_chop_enabled,
         g_spot_percent=settings.g_spot_percent,
         g_spot_heat_bonus=settings.g_spot_heat_bonus,
+        heat_value_0=settings.heat_value_0,
+        heat_value_1=settings.heat_value_1,
+        heat_value_2=settings.heat_value_2,
         chopper_coin_p0=settings.chopper_coin_p0,
         chopper_coin_p1=settings.chopper_coin_p1,
         chopper_coin_p2=settings.chopper_coin_p2,
@@ -483,6 +486,12 @@ def create_app(
 
     install_gamefy_routes(app, repository, authorize, gamefy_game_id)
     install_workstation_admin_routes(app, repository, authorize, clock)
+    from .newcomer_admin import install_newcomer_admin_routes
+    install_newcomer_admin_routes(app, repository, authorize, clock)
+    from .intimacy_integration import install_intimacy_integration
+    install_intimacy_integration(app, repository, authorize, clock)
+    from .star_disk_admin import install_star_disk_admin_routes
+    install_star_disk_admin_routes(app, repository, authorize, clock)
 
     @app.get("/internal/workstations/{token}")
     def get_workstation(token: str, _: Annotated[None, Depends(authorize)]):
@@ -1798,9 +1807,16 @@ def create_app(
     def honor_settle(request: HonorSettleRequest, _: Annotated[None, Depends(authorize)]) -> dict:
         return honor_call(lambda: repository.settle_honors(request.week_start, request.actor, clock(), request.preview_digest))
 
+    @app.get("/internal/game/honors/backfill/preview")
+    def honor_backfill_preview(week_start: date, _: Annotated[None, Depends(authorize)]) -> dict:
+        return honor_call(lambda: repository.preview_honor_backfill(week_start, clock()))
+
     @app.post("/internal/game/honors/backfill")
     def honor_backfill(request: HonorBackfillRequest, _: Annotated[None, Depends(authorize)]) -> dict:
-        return honor_call(lambda: repository.backfill_missing_honor_periods(request.actor, clock()))
+        return honor_call(lambda: repository.backfill_honors(
+            request.week_start, request.actor, clock(), request.preview_digest,
+            request.expected_revision, request.reason,
+        ))
 
     @app.get("/internal/game/honors/periods")
     def honor_periods(_: Annotated[None, Depends(authorize)], page: int = Query(1, ge=1), page_size: int = Query(20, ge=1, le=100)) -> dict:
@@ -1809,7 +1825,7 @@ def create_app(
     @app.get("/internal/game/honors/history")
     def honor_history(_: Annotated[None, Depends(authorize)], user_id: UUID | None = None,
                       title_key: str | None = None, week_start: date | None = None,
-                      source: Literal["weekly", "season", "manual"] | None = None,
+                      source: Literal["weekly", "season", "manual", "newcomer"] | None = None,
                       page: int = Query(1, ge=1), page_size: int = Query(20, ge=1, le=100)) -> dict:
         return repository.honor_history(clock(), user_id, title_key, week_start, page, page_size, source)
 
@@ -1956,6 +1972,88 @@ def create_app(
         return AcceptedResponse(
             accepted=repository.force_end_shop_common_state(state_id, clock())
         )
+
+    @app.get("/internal/relationships/dashboard")
+    def relationship_dashboard(_: Annotated[None, Depends(authorize)]):
+        return repository.relationship_dashboard()
+
+    @app.patch("/internal/relationships/settings")
+    def relationship_settings(request: dict, _: Annotated[None, Depends(authorize)]):
+        actor = request.pop("_actor", "admin")
+        try:
+            return repository.set_relationship_settings(request, actor=actor)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+
+    @app.post("/internal/relationships/actions")
+    def relationship_action(request: dict, _: Annotated[None, Depends(authorize)]):
+        actor = request.pop("_actor", "admin")
+        try:
+            return repository.relationship_admin_action(request, actor)
+        except (ValueError, KeyError) as exc:
+            raise HTTPException(422, str(exc)) from exc
+
+    @app.get("/internal/stocks/lookup")
+    def stock_lookup(symbol: str, _: Annotated[None, Depends(authorize)]):
+        from .stocks import StockSettings, TencentStockFeed
+        import httpx
+        try:
+            StockSettings(symbols=[symbol])
+            quote = TencentStockFeed().quotes([symbol], clock()).get(symbol)
+            if not quote:
+                raise ValueError("未找到股票行情")
+            return quote
+        except (ValueError, httpx.HTTPError, UnicodeError) as error:
+            raise HTTPException(422, "股票代码无效或行情暂不可用")
+
+    @app.get("/internal/stocks/dashboard")
+    def stock_dashboard(_: Annotated[None, Depends(authorize)]):
+        return repository.stock_admin_snapshot(clock())
+
+    @app.get("/internal/stocks/naming")
+    def stock_naming(_: Annotated[None, Depends(authorize)]):
+        return repository.stock_naming_admin()
+
+    @app.patch("/internal/stocks/naming/profiles/{code}")
+    def edit_stock_name(code: str, request: dict, _: Annotated[None, Depends(authorize)]):
+        from .stock_naming import OWNER_UNCHANGED
+
+        try:
+            for field in ("name", "gift", "description"):
+                if not isinstance(request.get(field), str):
+                    raise ValueError("请填写有效的股名、收藏品和介绍")
+            return repository.edit_stock_naming(
+                code, name=request["name"], gift=request["gift"], description=request["description"],
+                owner_user_id=request.get("owner_user_id", OWNER_UNCHANGED), actor=request.get("_actor", "系统"), now=clock(),
+            )
+        except (ValueError, KeyError) as error:
+            raise HTTPException(422, str(error)) from error
+
+    @app.post("/internal/stocks/reports/send")
+    def stock_send_report(request: dict, _: Annotated[None, Depends(authorize)]):
+        try:
+            return repository.stock_admin_send_report(request, clock())
+        except ValueError as error:
+            raise HTTPException(422, str(error))
+
+    @app.get("/internal/stocks/settings")
+    def stock_settings(_: Annotated[None, Depends(authorize)]):
+        return repository.get_stock_settings()
+
+    @app.patch("/internal/stocks/settings")
+    def update_stock_settings(request: dict, _: Annotated[None, Depends(authorize)]):
+        try:
+            actor = request.pop("_actor", "系统")
+            return repository.set_stock_settings(request, actor=actor)
+        except ValueError as error:
+            raise HTTPException(422, str(error))
+
+    @app.post("/internal/stocks/fund")
+    def fund_stock_pool(request: dict, _: Annotated[None, Depends(authorize)]):
+        try:
+            return repository.fund_stock_pool(request.get("amount"), request.get("key"), clock(), actor=request.get("_actor", "系统"))
+        except ValueError as error:
+            raise HTTPException(422, str(error))
 
     @app.get("/internal/game/settings", response_model=GameSettingsResponse)
     def game_settings(
@@ -2552,6 +2650,8 @@ def create_app(
             "pages": max(1, (total + page_size - 1) // page_size),
         }
 
+
+
     @app.get(
         "/internal/game/club/economy-settings",
         response_model=ClubGameEconomySettingsResponse,
@@ -2631,6 +2731,8 @@ def create_app(
             fee_percent=settings.fee_percent,
             disclosure_duration_value=settings.disclosure_duration_value,
             disclosure_duration_unit=settings.disclosure_duration_unit,
+            push_enabled=settings.push_enabled,
+            push_times=list(settings.push_times),
             version=settings.version,
             rank_limits=[
                 DarkMarketRankLimitResponse(**item.__dict__)
@@ -2662,6 +2764,8 @@ def create_app(
                 fee_percent=request.fee_percent,
                 disclosure_duration_value=request.disclosure_duration_value,
                 disclosure_duration_unit=request.disclosure_duration_unit,
+                push_enabled=request.push_enabled,
+                push_times=request.push_times,
                 rank_limits={
                     item.rank_id: item.daily_limit for item in request.rank_limits
                 },
@@ -2679,6 +2783,8 @@ def create_app(
             fee_percent=settings.fee_percent,
             disclosure_duration_value=settings.disclosure_duration_value,
             disclosure_duration_unit=settings.disclosure_duration_unit,
+            push_enabled=settings.push_enabled,
+            push_times=list(settings.push_times),
             version=settings.version,
             rank_limits=[
                 DarkMarketRankLimitResponse(**item.__dict__)
@@ -2973,7 +3079,7 @@ def create_app(
                         state=participant.state,
                         hearts=participant.hearts,
                     )
-                elif summary.game_type in {"liar_dice", "truth_trade"}:
+                elif summary.game_type in {"liar_dice", "truth_trade", "star_disk"}:
                     participant_values.update(state=participant.state)
                 participants.append(GameplayParticipantResponse(**participant_values))
             values = {
@@ -3002,6 +3108,10 @@ def create_app(
                     to_call=summary.to_call,
                     legal_actions=list(summary.legal_actions),
                 )
+            elif summary.game_type == "star_disk":
+                values.update(current_seat=summary.current_seat,
+                              current_speaker_name=summary.current_speaker_name,
+                              action_deadline=summary.action_deadline)
             elif summary.game_type in {"liar_dice", "truth_trade"}:
                 values.update(
                     current_seat=summary.current_seat,
@@ -3133,6 +3243,8 @@ def create_app(
                 vote_ad_slot_limit=request.vote_ad_slot_limit,
                 vote_fallback_minutes=request.vote_fallback_minutes,
                 vote_allow_change=request.vote_allow_change,
+                signup_notice_group_ids=request.signup_notice_group_ids,
+                signup_invite_urls=request.signup_invite_urls,
             )
         except ValueError as error:
             raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(error))
@@ -3390,6 +3502,9 @@ def create_app(
                 combo_chop_enabled=request.combo_chop_enabled,
                 g_spot_percent=request.g_spot_percent,
                 g_spot_heat_bonus=request.g_spot_heat_bonus,
+                heat_value_0=request.heat_value_0,
+                heat_value_1=request.heat_value_1,
+                heat_value_2=request.heat_value_2,
                 chopper_coin_p0=request.chopper_coin_p0,
                 chopper_coin_p1=request.chopper_coin_p1,
                 chopper_coin_p2=request.chopper_coin_p2,
@@ -4250,6 +4365,7 @@ def create_app(
         _: Annotated[None, Depends(authorize)],
     ) -> AcceptedResponse:
         repository.run_daily_jobs(request.now)
+        repository.run_stock_jobs(request.now)
         repository.advance_chess_deadlines(request.now)
         if doudizhu_game_id or club_game_id:
             repository.advance_doudizhu_deadlines(request.now)
@@ -4770,6 +4886,8 @@ def _random_event_settings_response(settings) -> RandomEventSettingsResponse:
     return RandomEventSettingsResponse(
         schedule_times=settings.schedule_times,
         signup_notice_template=settings.signup_notice_template,
+        signup_notice_group_ids=settings.signup_notice_group_ids,
+        signup_invite_urls=settings.signup_invite_urls,
         signup_timeout_minutes=settings.signup_timeout_minutes,
         reminder_interval_minutes=settings.reminder_interval_minutes,
         signup_allowed_commands=settings.signup_allowed_commands,

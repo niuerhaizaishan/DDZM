@@ -3,8 +3,8 @@ from datetime import date, timedelta
 from uuid import uuid4
 
 from fastapi.testclient import TestClient
-import httpx
 import pytest
+import httpx
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
@@ -69,7 +69,6 @@ def test_regular_admin_cannot_configure_settle_or_correct(context):
     assert client.patch("/api/game/honors/config", headers=viewer, json=payload(repository)).status_code == 403
     assert client.post("/api/game/honors/settle", headers=viewer,
         json={"week_start": "2026-09-28", "preview_digest": "0" * 64}).status_code == 403
-    assert client.post("/api/game/honors/backfill", headers=viewer).status_code == 403
     assert client.post(f"/api/game/honors/awards/{uuid4()}/correct", headers=viewer,
         json={"winner_id": None, "reason": "测试", "expected_revision": 1}).status_code == 403
 
@@ -98,20 +97,13 @@ def test_super_admin_validation_conflicts_and_trusted_actor(context):
     assert client.get("/api/game/users/missing/honors", headers=headers).status_code == 404
 
 
-def test_super_admin_can_backfill_all_missing_periods(context):
+def test_backfill_requires_review_payload(context):
     client, repository, _ = context
     response = client.post(
-        "/api/game/honors/backfill",
-        headers={"X-Admin-Token": "admin-secret"},
+        "/api/game/honors/backfill", headers={"X-Admin-Token": "admin-secret"},
     )
-
-    assert response.status_code == 200
-    assert response.json() == {
-        "count": 1,
-        "settled_weeks": ["2026-09-28"],
-        "next_week": "2026-10-05",
-    }
-    assert repository.honor_periods()["total"] == 1
+    assert response.status_code == 422
+    assert repository.honor_periods()["total"] == 0
 
 
 @pytest.mark.parametrize("invalid_time", ["24:00", "09:60", "9:00", "09:00:00", "", None, 900])
@@ -214,3 +206,38 @@ def test_s1_admin_issuance_routes_are_removed_but_history_is_preserved(context):
     assert history["season_info"]["closing_rank"] == "技术总监"
     assert history["season_info"]["eligible"] and history["season_info"]["status"] == "available"
     assert not history["season_info"]["customized"]
+
+
+def test_backfill_requires_super_admin_and_preserves_trusted_actor(context):
+    client, repository, viewer = context
+    week = date(2026, 9, 28)
+    now = midnight(date(2026, 10, 5))
+    config = repository.get_honor_config(now)
+    values = deepcopy(config["configuration"])
+    values.pop("activity_rules")
+    repository.update_honor_config({**values, "enabled": True, "announce": False,
+                                   "expected_version": config["version"]}, "setup", midnight(week))
+    original = repository.settle_honors(week, "scheduler", now)
+    path = "/api/game/honors/backfill"
+    preview_path = f"{path}/preview?week_start={week}"
+    assert client.get(preview_path).status_code == 401
+    assert client.get(preview_path, headers=viewer).status_code == 403
+    headers = {"X-Admin-Token": "admin-secret"}
+    response = client.get(preview_path, headers=headers)
+    assert response.status_code == 200
+    preview = response.json()
+    body = {"week_start": str(week), "preview_digest": preview["preview_digest"],
+            "expected_revision": preview["expected_revision"], "reason": "补发上周遗漏"}
+    assert client.post(path, json=body).status_code == 401
+    assert client.post(path, headers=viewer, json=body).status_code == 403
+    assert client.post(path, headers=headers, json={**body, "actor": "spoofed"}).status_code == 422
+    assert client.post(path, headers=headers, json={**body, "reason": " "}).status_code == 422
+    assert client.post(path, headers=headers, json={**body, "preview_digest": "0" * 64}).status_code == 409
+    assert client.post(path, headers=headers, json={**body, "expected_revision": 2}).status_code == 409
+    result = client.post(path, headers=headers, json=body)
+    assert result.status_code == 200
+    assert result.json()["id"] == original["id"]
+    assert result.json()["revision"] == 2
+    assert client.post(path, headers=headers, json=body).json() == result.json()
+    assert repository.preview_honors(week, now)["backfill"]["actor"] == "超级管理员"
+    assert client.get(preview_path, headers=headers).status_code == 409

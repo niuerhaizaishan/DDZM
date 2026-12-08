@@ -4,6 +4,7 @@ let honorPeriodData = null;
 let honorHistoryPage = 1;
 let honorPeriodsPage = 1;
 let employeeHonorRequestId = 0;
+let honorPreviewRequestId = 0;
 
 function honorMonday(offset = 0) {
   const parts = new Intl.DateTimeFormat("sv-SE", {timeZone: "Asia/Shanghai", year: "numeric", month: "2-digit", day: "2-digit"}).format(new Date());
@@ -58,19 +59,22 @@ function renderHonorConfiguration(config, groups) {
       <label>公告群<select id="honor-announcement-group"><option value="">不选择</option>${options}</select></label>
     </div><h3>参与统计的群</h3><div class="event-input-grid">${groupChecks}</div><h3>候选称号（${values.rules.length} 项）</h3><div class="honor-rules">${rules}</div>
     <button class="primary" type="submit">保存，下个统计周生效</button></fieldset></form>
-    <section class="panel"><h2>周期预览与补结算</h2><div class="command-actions"><label>统计周周一<input id="honor-week" type="date" value="${escapeHtml(initialWeek)}"></label><button id="honor-preview-button" class="secondary" type="button">预览</button><button id="honor-settle-button" class="primary" type="button" disabled>确认结算</button><button id="honor-backfill-button" class="secondary" type="button"${disabled}>补结算全部缺失周期</button></div><div id="honor-preview-results" aria-live="polite"></div></section>
+    <section class="panel"><h2>周期预览与补结算</h2><div class="command-actions"><label>统计周周一<input id="honor-week" type="date" value="${escapeHtml(initialWeek)}"></label><button id="honor-preview-button" class="secondary" type="button">预览</button><button id="honor-backfill-preview-button" class="secondary" type="button"${disabled}>预览上周补发</button><button id="honor-settle-button" class="primary" type="button" disabled>确认结算</button><button id="honor-backfill-button" class="secondary" type="button"${disabled}>补结算全部缺失周期</button></div><label id="honor-backfill-reason-field" hidden>补发原因<input id="honor-backfill-reason" maxlength="300" placeholder="例如：上周评选未开启，补发遗漏荣誉"></label><div id="honor-preview-results" aria-live="polite"></div></section>
     <section class="panel"><h2>结算与纠错</h2><div id="honor-periods"></div><nav id="honor-period-pagination" class="pagination"></nav><div id="honor-corrections"></div></section>
-    <section class="panel"><h2>荣誉历史</h2><form id="honor-history-filters" class="event-input-grid"><label>员工 ID（可从员工档案复制）<input id="honor-history-user" placeholder="留空查全部"></label><label>来源<select id="honor-history-source"><option value="">全部</option><option value="weekly">周榜</option><option value="season">赛季</option><option value="manual">管理员授予</option></select></label><label>周榜称号<select id="honor-history-title"><option value="">全部</option>${values.rules.map((rule) => `<option value="${escapeHtml(rule.key)}">${escapeHtml(rule.name)}</option>`).join("")}</select></label><label>统计周周一<input id="honor-history-week" type="date"></label><button class="secondary" type="submit">查询</button></form><div id="honor-history"></div><nav id="honor-history-pagination" class="pagination"></nav></section>`;
+    <section class="panel"><h2>荣誉历史</h2><form id="honor-history-filters" class="event-input-grid"><label>员工 ID（可从员工档案复制）<input id="honor-history-user" placeholder="留空查全部"></label><label>来源<select id="honor-history-source"><option value="">全部</option><option value="weekly">周榜</option><option value="season">赛季</option><option value="manual">管理员授予</option><option value="newcomer">新手毕业</option></select></label><label>周榜称号<select id="honor-history-title"><option value="">全部</option>${values.rules.map((rule) => `<option value="${escapeHtml(rule.key)}">${escapeHtml(rule.name)}</option>`).join("")}</select></label><label>统计周周一<input id="honor-history-week" type="date"></label><button class="secondary" type="submit">查询</button></form><div id="honor-history"></div><nav id="honor-history-pagination" class="pagination"></nav></section>`;
   bindPermanentHonorGrant();
   document.querySelector("#honor-config-form").addEventListener("submit", saveHonorConfiguration);
   document.querySelector("#honor-week").addEventListener("change", () => {
     honorPreview = null;
+    honorPreviewRequestId += 1;
     document.querySelector("#honor-settle-button").disabled = true;
+    document.querySelector("#honor-backfill-reason-field").hidden = true;
     document.querySelector("#honor-preview-results").replaceChildren();
   });
   document.querySelector("#honor-preview-button").addEventListener("click", previewHonorPeriod);
+  document.querySelector("#honor-backfill-preview-button").addEventListener("click", () => previewHonorPeriod(null, true));
   document.querySelector("#honor-settle-button").addEventListener("click", settleHonorPeriod);
-  document.querySelector("#honor-backfill-button").addEventListener("click", backfillHonorPeriods);
+  document.querySelector("#honor-backfill-button").addEventListener("click", () => previewHonorPeriod(null, true));
   document.querySelector("#honor-history-filters").addEventListener("submit", (event) => {
     event.preventDefault();
     loadHonorHistory(1).catch((error) => setResult(error.message, "error"));
@@ -167,36 +171,46 @@ async function saveHonorConfiguration(event) {
   } catch (error) { setResult(error.message, "error"); }
 }
 
-async function previewHonorPeriod() {
+async function previewHonorPeriod(event, backfill = false) {
+  const requestId = ++honorPreviewRequestId;
   honorPreview = null;
   document.querySelector("#honor-settle-button").disabled = true;
+  document.querySelector("#honor-backfill-reason-field").hidden = true;
   try {
-    await runMutation(document.querySelector("#honor-preview-button"), "计算中…", async () => {
+    await runMutation(document.querySelector(backfill ? "#honor-backfill-preview-button" : "#honor-preview-button"), "计算中…", async () => {
       const week = document.querySelector("#honor-week").value;
-      const preview = await requestGame(`/api/game/honors/preview?week_start=${encodeURIComponent(week)}`);
-      if (document.querySelector("#honor-week").value !== week) return;
+      const preview = await requestGame(`/api/game/honors/${backfill ? "backfill/preview" : "preview"}?week_start=${encodeURIComponent(week)}`);
+      if (document.querySelector("#honor-week").value !== week || requestId !== honorPreviewRequestId) return;
       honorPreview = preview;
       renderHonorPreview(preview);
+      document.querySelector("#honor-backfill-reason-field").hidden = preview.mode !== "backfill";
+      document.querySelector("#honor-settle-button").textContent = preview.mode === "backfill" ? "确认补发上周荣誉" : "确认结算";
       document.querySelector("#honor-settle-button").disabled = !preview.can_settle || identity?.role !== "super_admin";
     });
   } catch (error) { setResult(error.message, "error"); }
 }
 
 function renderHonorPreview(preview) {
-  document.querySelector("#honor-preview-results").innerHTML = `<p>${preview.settled ? "已结算，显示当时的统计快照" : preview.can_settle ? "该周期已结束，可确认结算" : "本周尚未结束，预览不会授予称号"} · 规则版本 ${preview.config_version}</p>` + preview.entries.filter((entry) => entry.enabled && entry.supported).map((entry) => `<details><summary>${escapeHtml(entry.name)} · 合格 ${entry.candidates.filter((candidate) => candidate.eligible).length} 人${entry.place === 2 ? " · 第二名" : ""}</summary><p>${escapeHtml(entry.description)}</p><p>${entry.all_qualified ? `所有达标者均获得，有效 ${entry.valid_days} 天。` : "同分候选人在正式结算时抽签。"}</p>${entry.candidates.map((candidate) => `<p>${escapeHtml(candidate.name)}：${candidate.score} · ${candidate.eligible ? "符合资格" : "不满足资格"}</p>`).join("") || '<p class="muted">暂无候选人，本期空缺。</p>'}</details>`).join("");
+  const status = preview.mode === "backfill" ? `补发预览：按本周已生效规则重新统计上周，确认后授予称号；原有效期不顺延（规则生效周 ${escapeHtml(preview.source_effective_week)}）` : preview.settled ? "已结算，显示当时的统计快照" : preview.can_settle ? "该周期已结束，可确认结算" : "本周尚未结束，预览不会授予称号";
+  document.querySelector("#honor-preview-results").innerHTML = `<p>${status} · 规则版本 ${preview.config_version}</p>` + preview.entries.filter((entry) => entry.enabled && entry.supported).map((entry) => `<details><summary>${escapeHtml(entry.name)} · 合格 ${entry.candidates.filter((candidate) => candidate.eligible).length} 人${entry.place === 2 ? " · 第二名" : ""}</summary><p>${escapeHtml(entry.description)}</p><p>${entry.all_qualified ? `所有达标者均获得，有效 ${entry.valid_days} 天。` : "同分候选人在正式结算时抽签。"}</p>${entry.candidates.map((candidate) => `<p>${escapeHtml(candidate.name)}：${candidate.score} · ${candidate.eligible ? "符合资格" : "不满足资格"}</p>`).join("") || '<p class="muted">暂无候选人，本期空缺。</p>'}</details>`).join("");
 }
 
 async function settleHonorPeriod() {
   const preview = honorPreview;
-  if (!preview?.can_settle || !window.confirm(`确认结算 ${preview.week_start} 这一周？同分将抽签，当前有效周期会按配置发送公告。`)) return;
+  const backfill = preview?.mode === "backfill";
+  const reason = document.querySelector("#honor-backfill-reason")?.value.trim() || "";
+  if (!preview?.can_settle || (backfill && !reason) || !window.confirm(`确认${backfill ? "按本周已生效规则补发" : "结算"} ${preview.week_start} 这一周？同分将抽签，当前有效周期会按配置发送公告。`)) return;
   try {
     await runMutation(document.querySelector("#honor-settle-button"), "结算中…", async () => {
-      await requestGame("/api/game/honors/settle", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({week_start: preview.week_start, preview_digest: preview.preview_digest})});
+      const payload = {week_start: preview.week_start, preview_digest: preview.preview_digest};
+      if (backfill) Object.assign(payload, {reason, expected_revision: preview.expected_revision});
+      await requestGame(`/api/game/honors/${backfill ? "backfill" : "settle"}`, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(payload)});
       honorPreview = null;
       document.querySelector("#honor-settle-button").disabled = true;
       await loadHonorPeriods();
       await loadHonorHistory();
-      setResult("周期结算完成。", "success");
+      document.querySelector("#honor-backfill-reason-field").hidden = true;
+      setResult(backfill ? "上周荣誉已补发，并记录补发原因。" : "周期结算完成。", "success");
     });
   } catch (error) {
     honorPreview = null;
@@ -283,8 +297,15 @@ function honorHistoryContext(item) {
     return `统计周 ${item.week_start} · 成绩 ${item.score} · ${item.active ? "当前有效" : "历史荣誉"}`;
   }
   const details = item.source_details || {};
-  const source = item.source === "season" ? `${item.season_code} 赛季` : "管理员授予";
-  const context = [source, item.revoked_at ? "已撤回" : "永久", `授予于 ${formatHeartbeat(item.valid_from)}`];
+  const source = item.source === "season" ? `${item.season_code} 赛季`
+    : item.source === "newcomer" ? "新手毕业" : "管理员授予";
+  let status = "永久";
+  if (item.revoked_at) {
+    status = "已撤回";
+  } else if (item.expires_at) {
+    status = `${item.active ? "有效至" : "到期于"} ${formatHeartbeat(item.expires_at)}`;
+  }
+  const context = [source, status, `授予于 ${formatHeartbeat(item.valid_from)}`];
   if (details.actor) context.push(`授予人 ${details.actor}`);
   if (details.reason) context.push(`授予原因 ${details.reason}`);
   if (item.source === "season") {
@@ -303,13 +324,13 @@ async function revokePermanentHonor(event) {
   const form = event.currentTarget;
   const reason = form.elements.reason.value.trim();
   if (!reason) return setResult("请填写撤回原因", "error");
-  if (!window.confirm("确认撤回该永久称号？正在佩戴的称号将同步卸下。")) return;
+  if (!window.confirm("确认撤回该称号？正在佩戴的称号将同步卸下。")) return;
   try {
     await runMutation(event.submitter, "撤回中…", async () => {
       await requestGame(`/api/game/honors/permanent/${form.dataset.honorRevoke}/revoke`, {
         method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({reason}),
       });
-      setResult("永久称号已撤回");
+      setResult("称号已撤回");
       if (form.isConnected) await loadHonorHistory();
     });
   } catch (error) {
