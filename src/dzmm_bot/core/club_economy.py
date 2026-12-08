@@ -104,7 +104,7 @@ class ClubEconomyMixin:
                     ClubGameEconomySettingRecord(
                         game=game,
                         coin_stakes=list(DEFAULT_CLUB_COIN_STAKES),
-                        rake_percent=DEFAULT_CLUB_RAKE_PERCENT,
+                        rake_percent=13 if game in {"texas", "blackjack"} else DEFAULT_CLUB_RAKE_PERCENT,
                     )
                 )
         session.flush()

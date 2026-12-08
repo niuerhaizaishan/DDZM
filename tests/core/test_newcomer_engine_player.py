@@ -225,3 +225,18 @@ def test_live_group_offers_real_games_and_prevents_teaching_shortcut(context):
         assert not available.lesson_available("4-1", ["primary", "teaching"])
         assert "设备升级价" in available.growth_offers()
     assert "实操路线仍可用" in handle(repo, message("/新手教学 2-2"), group.id)
+
+
+def test_blackjack_is_offered_when_it_is_the_only_open_social_game(context):
+    from dzmm_bot.core.newcomer_availability import Availability
+    from dzmm_bot.core.schema import GroupChatRecord
+
+    repo, factory, user = context
+    group = repo.bootstrap_primary_group("https://www.aikda.com/chat?c=blackjack-only", NOW)
+    with factory.begin() as session:
+        row = session.get(GroupChatRecord, group.id)
+        row.enabled_game_types = ["blackjack"]
+    with repo.transaction(), repo._session() as session:
+        available = Availability(repo, session, user, NOW, group.id)
+        assert available.social_games() == ["/21点"]
+        assert "/21点" in available.social_games(host=True)

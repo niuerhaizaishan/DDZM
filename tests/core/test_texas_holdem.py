@@ -315,11 +315,11 @@ def test_percent_blinds_no_ante_across_hands_and_frozen_settings(brawl_table, mo
         assert (game.hand_number, game.small_blind_amount, game.big_blind_amount) == (hand + 1, sb, bb)
         assert game.button_seat != before.button_seat
         assert sum(p.total_contribution for p in rows) == sb + bb
-        assert f"盲注按带入 5%/10%（本桌 {sb}/{bb}），不涨盲、无前注、自由加注" in result.public_message
+        assert "下一手即将开始" in result.public_message
         _brawl_deliver(t)
     with t.factory() as session:
         assert not list(session.scalars(select(TexasHoldemActionRecord).where(TexasHoldemActionRecord.action == "ante")))
-    assert "自由加注" in _brawl_act(t, "call").public_message
+    assert "轮到行动：" in _brawl_act(t, "call").public_message
 
 
 @pytest.mark.parametrize("mode", ["brawl", "deathmatch"])
@@ -405,7 +405,7 @@ def test_brawl_champion_rakes_once_and_honors_match_actual_balances(brawl_table,
     assert game.settlement_complete and game.active_key is None and champion.finish_rank == 1
     assert withdrawn.stack == withdrawn.exit_refund_amount
     assert champion.stack + withdrawn.stack + game.rake_amount == 200 + withdrawn.exit_extra_charge_amount
-    assert game.rake_amount == ((200 + withdrawn.exit_extra_charge_amount - withdrawn.stack - 100) * 20 // 100)
+    assert game.rake_amount == ((200 + withdrawn.exit_extra_charge_amount - withdrawn.stack - 100) * 13 // 100)
     from dzmm_bot.core.schema import UserRecord
     with t.factory() as session:
         for player in rows:
@@ -538,8 +538,8 @@ def test_brawl_short_blind_all_in_callback_and_final_showdown(brawl_table):
     _brawl_deliver(t)
     game, rows = _brawl_rows(t, game_id)
     assert game.state == "settled" and game.hand_number == 1
-    assert next(p for p in rows if p.seat_number == bb).stack == 180
-    assert game.rake_amount == 20
+    assert next(p for p in rows if p.seat_number == bb).stack == 187
+    assert game.rake_amount == 13
     assert next(p for p in rows if p.seat_number == sb).state == "eliminated"
 
 
@@ -596,12 +596,9 @@ def test_brawl_command_creation_defaults_and_ranges(brawl_table, command, amount
         expected = {50: (3, 5), 100: (5, 10), 200: (10, 20)}[amount]
         assert (summary.small_blind, summary.big_blind) == expected
         player_name = t.repo.find_user("brawl-1").display_name
-        assert reply == (
-            f"【德州扑克报名】{player_name} 发起了一局乱斗局，统一带入 {amount} 摸鱼币。"
-            "当前 1 人，请发送 /加入；至少 2 人后任一参与者发送 /开始。\n"
-            "【乱斗】最多20手，剩1人提前结束。自由加注。行动限时60秒，连续超时3次踢出（视同中途退出）。\n"
-            "/弃牌 放弃本手；/退出 离桌，中途退出扣除带入筹码的50%！"
-        )
+        assert f"【德州扑克乱斗】{player_name} 发起了一局乱斗，统一带入 {amount} 摸鱼币。" in reply
+        assert "当前人数：1人" in reply and "【乱斗】最多20手" in reply
+        assert "中途退赛扣原始带入的50%" in reply
 
 
 @pytest.mark.parametrize("hand_limit", [1, 10, 100])
@@ -640,9 +637,12 @@ def test_brawl_help_explains_percent_blinds(brawl_table, command):
     from dzmm_bot.core.commands import GroupCommandHandler
     t = brawl_table
     reply = GroupCommandHandler(t.repo).handle(InboundMessage(str(uuid4()), "brawl-1", command, t.now))
-    assert "5%/10%" in reply
-    assert "不涨盲、无前注、自由加注" in reply
-    assert "/德州扑克 乱斗 [金额] [手数]" in reply
+    if command == "/德州扑克":
+        assert "5%/10%" in reply
+        assert "不涨盲、无前注、自由加注" in reply
+    else:
+        assert "/德州扑克 带入金额：创建 2 至 9 人单局现金桌" in reply
+    assert "/德州扑克 乱斗 [金额]" in reply
     assert "/德州扑克 赌命 [金额]" in reply and "/ 德州扑克" not in reply
 
 
@@ -816,7 +816,7 @@ def test_brawl_group_exit_records_inbound_id_and_replay_cannot_refund_twice(braw
     message = InboundMessage(str(uuid4()), leaving.platform_id, "/退出", t.now)
     inbound, _ = t.repo.accept_inbound(message)
     handler = GroupCommandHandler(t.repo)
-    assert "退出整场（乱斗" in handler.handle(message)
+    assert "已退出乱斗" in handler.handle(message)
     balance = t.repo.find_user(leaving.platform_id).balance
     handler.handle(message)
     assert t.repo.find_user(leaving.platform_id).balance == balance
@@ -987,15 +987,15 @@ def test_brawl_commands_create_fold_next_hand_and_withdraw(brawl_table):
     assert any(suit in command("brawl-1", "/看牌", direct=True) for suit in "♠♥♣♦")
     assert "当前游戏：德州扑克" in command("brawl-1", "/当前游戏")
     folded = command(_brawl_current(t).platform_id, "/弃牌")
-    assert "第1/20手）结算" in folded and "第 2 手底牌" in folded
+    assert "第1/20手）】本手结束" in folded and "第 2 手底牌" in folded
     summary = t.repo.texas_holdem_summary(t.now)
     assert summary.hand_number == 2 and summary.state == "dealing"
     leaving = summary.players[0]
     old_balance = t.repo.find_user(leaving.platform_id).balance
     text = command(leaving.platform_id, "/退出")
-    assert "退出整场（乱斗" in text and "按弃牌处理" not in text
-    assert f"返还{max(0,leaving.stack - 50)}摸鱼币" in text
-    assert "罚金50" in text
+    assert "已退出乱斗" in text and "按弃牌处理" not in text
+    assert f"返还：{max(0,leaving.stack - 50)}摸鱼币" in text
+    assert "退赛罚金：50" in text
     assert t.repo.find_user(leaving.platform_id).balance == old_balance + max(0,leaving.stack - 50)
 
 
@@ -1010,8 +1010,8 @@ def _brawl_uneven_second_hand(t):
     assert result.status == "dealing"
     assert "：" in result.public_message and "）" in result.public_message and "?" not in result.public_message
     assert "最佳五张：" in result.public_message
-    roster = result.public_message.split("存活筹码榜：", 1)[1].split("\n", 1)[0]
-    assert "、" in roster and all(f"{seat}号 " in roster for seat in (1, 4, 5))
+    roster = result.public_message.split("当前筹码：", 1)[1].split("下一手", 1)[0]
+    assert all(f"{seat}号 " in roster for seat in (1, 4, 5))
     assert "?" not in roster
     game, rows = _brawl_rows(t, game_id)
     assert game.hand_seats == [1, 4, 5]
@@ -1123,12 +1123,11 @@ def test_multihand_signup_copy_with_configured_rules(brawl_table, mode, descript
     ).__dict__)
     player_name = t.repo.find_user("brawl-1").display_name
     reply = _texas_command_service(t)("brawl-1", f"/德州扑克 {mode} 200")
-    assert reply == (
-        f"【德州扑克报名】{player_name} 发起了一局{mode}局，统一带入 200 摸鱼币。"
-        "当前 1 人，请发送 /加入；至少 2 人后任一参与者发送 /开始。\n"
-        f"{description}自由加注。{timeout_text}\n"
-        f"/弃牌 放弃本手；/退出 离桌，中途退出扣除带入筹码的{penalty}%！"
-    )
+    assert f"【德州扑克{mode}】{player_name} 发起了一局{mode}" in reply
+    assert "当前人数：1人" in reply
+    assert timeout_text in reply
+    assert f"中途退赛扣原始带入的{penalty}%" in reply
+    assert ("不限手数，剩1人结束" if mode == "乱斗" else "不限手数，直到剩下最后一人") in reply
 
 
 @pytest.mark.parametrize("mode,scenario", [("乱斗", "created_brawl"), ("赌命", "created_deathmatch")])
@@ -1177,7 +1176,7 @@ def test_timeout_counts_across_hands_then_kicks_even_with_nothing_to_call(brawl_
         game.current_bet = player.street_contribution
     t.now = t.repo.texas_holdem_summary(t.now).action_deadline
     messages = t.repo.run_texas_holdem_jobs(t.now)
-    assert len(messages) == 1 and "连续超时踢出" in messages[0]
+    assert len(messages) == 1 and "连续超时3次，已被踢出" in messages[0]
     game, rows = _brawl_rows(t, game_id)
     kicked = next(p for p in rows if p.seat_number == target.seat_number)
     assert kicked.state == "kicked" and kicked.consecutive_timeouts == 3
@@ -1300,10 +1299,10 @@ def test_cap_splits_forfeits_with_button_odd_chip_and_one_profit_rake(brawl_tabl
         game.hand_number = 20
         result = t.repo._finish_texas_brawl(session,game,rows,[a,b],t.now,"")
         assert result.status == "settled"
-        assert (a[0].stack,b[0].stack,game.rake_amount) == (160,161,30)
+        assert (a[0].stack,b[0].stack,game.rake_amount) == (166,167,18)
         assert (a[0].finish_rank,b[0].finish_rank) == (2,1)
         assert live[2][0].exit_extra_charge_amount == 0
-    assert sum(t.repo.find_user(f"brawl-{i}").balance for i in range(1,5)) == 4000-30
+    assert sum(t.repo.find_user(f"brawl-{i}").balance for i in range(1,5)) == 4000-18
 
 
 def test_no_survivors_returns_unclaimed_funds_without_hanging(brawl_table):
@@ -1739,3 +1738,74 @@ def test_texas_end_denial_explains_fold_and_penalized_exit_without_changing_mone
     after = t.repo.texas_holdem_summary(t.now)
     assert (after.state, after.current_seat, after.total_pot) == (before.state, before.current_seat, before.total_pot)
     assert [t.repo.find_user(f"brawl-{i}").balance for i in range(1, 4)] == balances
+
+
+@pytest.mark.parametrize("mode", ["cash", "brawl", "deathmatch"])
+def test_new_tables_snapshot_thirteen_percent_rake(brawl_table, mode):
+    t = brawl_table
+    game_id = _brawl_start(t, mode=mode)
+    game, _ = _brawl_rows(t, game_id)
+    assert t.repo.get_texas_holdem_settings().rake_percent == 13
+    assert game.rake_percent_snapshot == 13
+    t.repo.set_texas_holdem_settings(**replace(t.repo.get_texas_holdem_settings(), rake_percent=25).__dict__)
+    game, _ = _brawl_rows(t, game_id)
+    assert game.rake_percent_snapshot == 13
+
+
+@pytest.mark.parametrize("mode,label", [("brawl", "乱斗（第1/20手）"), ("deathmatch", "赌命（第1手）")])
+def test_tournament_action_prompt_format(brawl_table, mode, label):
+    t = brawl_table
+    game_id = _brawl_start(t, mode=mode, buy_in=200)
+    with t.repo._session() as session:
+        game = session.get(TexasHoldemGameRecord, game_id)
+        rows = t.repo._texas_hand_players(session, game)
+        prompt = t.repo._texas_action_prompt(session, game, rows)
+    assert prompt.startswith(f"【{label}｜翻牌前】\n轮到行动：")
+    assert "本轮最高下注：20\n已投入：10 | 需补齐：10\n剩余筹码：190\n\n" in prompt
+    assert "/加注 21 —— 最低加到本轮总额21" in prompt
+    assert "可操作：" not in prompt and "盲注按带入" not in prompt
+    assert prompt.endswith("请在60秒内行动；超时将自动弃牌。")
+
+
+@pytest.mark.parametrize("fixture_name", ["brawl_table", "postgres_brawl_table"])
+@pytest.mark.parametrize("mode", ["brawl", "deathmatch"])
+def test_uncontested_side_pot_goes_to_forfeit_pool_after_withdrawal(request, fixture_name, mode):
+    t = request.getfixturevalue(fixture_name)
+    game_id = _brawl_start(t, count=3, buy_in=50, mode=mode)
+    with t.factory.begin() as session:
+        game = session.get(TexasHoldemGameRecord, game_id)
+        rows = t.repo._texas_players(session, game_id, lock=True)
+        for index, (player, _) in enumerate(rows):
+            player.stack = 0
+            player.street_contribution = player.total_contribution = 100 if index == 0 else 25
+            player.state = "all_in"
+        leaving = rows[0][1].platform_id
+    result = t.repo.leave_texas_holdem(leaving, t.now)
+    assert result.status == "settled"
+    with t.factory() as session:
+        game = session.get(TexasHoldemGameRecord, game_id)
+        pots = list(session.scalars(select(TexasHoldemPotRecord).where(
+            TexasHoldemPotRecord.game_id == game_id).order_by(TexasHoldemPotRecord.pot_number)))
+        assert [(pot.amount, pot.eligible_seats) for pot in pots] == [(75, [2, 3]), (75, [])]
+        assert pots[1].winner_seats == []
+        assert game.forfeit_pool == 75
+        assert sum(p.stack for p in session.scalars(select(TexasHoldemPlayerRecord).where(
+            TexasHoldemPlayerRecord.game_id == game_id))) + game.rake_amount == 150
+
+
+@pytest.mark.parametrize("fixture_name", ["brawl_table", "postgres_brawl_table"])
+def test_cash_settlement_cancels_pending_private_cards(request, fixture_name):
+    from dzmm_bot.core.schema import OutboundRecord
+    t = request.getfixturevalue(fixture_name)
+    game_id = _brawl_start(t, buy_in=100, mode="cash", deliver=False)
+    game, players = _brawl_rows(t, game_id)
+    outbound_ids = [player.private_outbound_id for player in players]
+    assert len(outbound_ids) == 2 and all(outbound_ids)
+    result = t.repo.leave_texas_holdem("brawl-1", t.now)
+    assert result.status == "settled"
+    with t.factory() as session:
+        assert all(session.get(OutboundRecord, oid).status == "cancelled" for oid in outbound_ids)
+        players = session.scalars(select(TexasHoldemPlayerRecord).where(
+            TexasHoldemPlayerRecord.game_id == game_id)).all()
+        assert all(player.private_outbound_id is None for player in players)
+    assert t.repo.leave_texas_holdem("brawl-1", t.now).status == "no_game"

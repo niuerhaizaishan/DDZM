@@ -1138,7 +1138,7 @@ def test_texas_holdem_last_unfolded_player_wins_without_public_hole_cards(
         f"{winner_name}：带入20｜牌局投入2｜结算返还21｜净收益 +1"
         in result.public_message
     )
-    assert "系统抽水：0（20%）" in result.public_message
+    assert "系统抽水：0（13%）" in result.public_message
     assert "本局资金总额：40" in result.public_message
     assert "流水校验：玩家结算40+系统抽水0=本局资金总额40" in result.public_message
     assert texas_repository.find_user(folding).balance == 99
@@ -1147,7 +1147,7 @@ def test_texas_holdem_last_unfolded_player_wins_without_public_hole_cards(
         game = session.get(TexasHoldemGameRecord, started.game_id)
         assert game.state == "settled"
         assert game.settlement_complete is True
-        assert game.rake_percent_snapshot == 20
+        assert game.rake_percent_snapshot == 13
         assert game.rake_amount == 0
 
 
@@ -1172,10 +1172,10 @@ def test_texas_holdem_rake_setting_changes_only_affect_new_hands(
     folding = _texas_current_player(texas_repository, now).platform_id
     result = _texas_act(texas_repository, folding, "fold", now)
 
-    assert "系统抽水：0（20%）" in result.public_message
+    assert "系统抽水：0（13%）" in result.public_message
     with texas_repository._session() as session:
         game = session.get(TexasHoldemGameRecord, started.game_id)
-        assert game.rake_percent_snapshot == 20
+        assert game.rake_percent_snapshot == 13
         assert game.rake_amount == 0
 
 
@@ -1219,7 +1219,7 @@ def test_texas_holdem_tied_winners_split_rake_deterministically_without_touching
             )
 
     assert first.status == repeated.status == "settled"
-    assert "系统抽水：0（20%）" in first.public_message
+    assert "系统抽水：0（13%）" in first.public_message
     assert sorted(
         texas_repository.find_user(platform_id).balance
         for platform_id in ("texas-p1", "texas-p2", "texas-p3")
@@ -1272,9 +1272,9 @@ def test_texas_holdem_rake_excludes_uncalled_excess(
                 session, game, rows, now, reason="showdown"
             )
 
-    assert "系统抽水：1（20%）" in result.public_message
+    assert "系统抽水：0（13%）" in result.public_message
     assert texas_repository.find_user(overbettor_platform).balance == 95
-    assert texas_repository.find_user(short_stack_platform).balance == 104
+    assert texas_repository.find_user(short_stack_platform).balance == 105
     with texas_repository._session() as session:
         game = session.get(TexasHoldemGameRecord, started.game_id)
         players = list(
@@ -1284,8 +1284,8 @@ def test_texas_holdem_rake_excludes_uncalled_excess(
                 .order_by(TexasHoldemPlayerRecord.seat_number)
             )
         )
-        assert game.rake_amount == 1
-        assert [player.stack for player in players] == [15, 24]
+        assert game.rake_amount == 0
+        assert [player.stack for player in players] == [15, 25]
 
 
 def test_texas_holdem_rakes_winner_profit_not_total_funds(
@@ -1315,12 +1315,12 @@ def test_texas_holdem_rakes_winner_profit_not_total_funds(
                 session, game, rows, now, reason="showdown"
             )
 
-    assert "系统抽水：4（20%）" in result.public_message
-    assert "流水校验：玩家结算36+系统抽水4=本局资金总额40" in result.public_message
+    assert "系统抽水：2（13%）" in result.public_message
+    assert "流水校验：玩家结算38+系统抽水2=本局资金总额40" in result.public_message
     assert sorted(
         texas_repository.find_user(platform_id).balance
         for platform_id in ("texas-p1", "texas-p2")
-    ) == [80, 116]
+    ) == [80, 118]
 
 
 def test_texas_holdem_timeout_folds_when_facing_blind(texas_repository, now):

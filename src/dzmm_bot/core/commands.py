@@ -91,7 +91,7 @@ _COMMANDS.update(RELATIONSHIP_COMMANDS)
 _COMMANDS.update({"/股市", "/我的持仓", "/我的持股", "/股票冠名", "/定义股东收藏品"})
 _COMMANDS.add("/q")
 _COMMANDS.update({"/黑历史", "/删除黑历史", "/下一页"})
-_COMMANDS.update({"/ban", "/是"})
+_COMMANDS.update({"/ban", "/是", "/21点", "/边注", "/要牌", "/停牌", "/21点账单"})
 
 _RETIRED_SEASON_TITLE_COMMANDS = frozenset(
     {"/赛季称号", "/修改赛季称号"}
@@ -633,6 +633,7 @@ class GroupCommandHandler:
                 "/甩锅游戏",
                 "/蹦蹦数字炸弹",
                 "/德州扑克",
+                "/21点",
                 "/国王游戏",
                 "/色色星盘",
                 "/大话骰子",
@@ -654,6 +655,7 @@ class GroupCommandHandler:
             group is not None
             and game_type is not None
             and game_type not in group.enabled_game_types
+            and (game_type != "blackjack" or command == "/21点")
         ):
             return f"本群未开启「{GROUP_GAME_LABELS[game_type]}」。"
         if command == "/发红包":
@@ -684,6 +686,8 @@ class GroupCommandHandler:
             return self._number_bomb_start(
                 message.sender_platform_id, content, received_at, group_chat_id
             )
+        if game_type == "blackjack":
+            return self._blackjack_command(message, command, content, received_at, group_chat_id)
         if command == "/德州扑克":
             return self._texas_holdem_start(
                 message.sender_platform_id, content, received_at, group_chat_id
@@ -819,6 +823,10 @@ class GroupCommandHandler:
                 return self._number_bomb_manual_start(
                     message.sender_platform_id, received_at, group_chat_id
                 )
+            if summary.game_type == "blackjack":
+                return self._blackjack_command(
+                    message, command, content, received_at, group_chat_id, game_id=summary.game_id,
+                )
             if summary.game_type == "texas_holdem":
                 return self._texas_holdem_manual_start(
                     message.sender_platform_id, received_at, group_chat_id
@@ -911,6 +919,8 @@ class GroupCommandHandler:
                 return self._number_bomb_end(
                     message.sender_platform_id, received_at, group_chat_id
                 )
+            if summary.game_type == "blackjack":
+                return "21 点只能由核心董事会成员或管理后台强制作废。报名阶段可用 /退出。"
             if summary.game_type == "texas_holdem":
                 return self._reply("/结束游戏", "texas_cannot_end", received_at)
             if summary.game_type == "blame_bomb":
@@ -1071,6 +1081,10 @@ class GroupCommandHandler:
                 return self._number_bomb_join(
                     message.sender_platform_id, received_at, group_chat_id
                 )
+            if summary.game_type == "blackjack":
+                return self._blackjack_command(
+                    message, command, content, received_at, group_chat_id, game_id=summary.game_id,
+                )
             if summary.game_type == "texas_holdem":
                 return self._texas_holdem_join(
                     message.sender_platform_id, received_at, group_chat_id
@@ -1109,6 +1123,10 @@ class GroupCommandHandler:
             if summary.game_type == "number_bomb":
                 return self._number_bomb_leave(
                     message.sender_platform_id, received_at, group_chat_id
+                )
+            if summary.game_type == "blackjack":
+                return self._blackjack_command(
+                    message, command, content, received_at, group_chat_id, game_id=summary.game_id,
                 )
             if summary.game_type == "texas_holdem":
                 return self._texas_holdem_leave(
@@ -1573,6 +1591,10 @@ class GroupCommandHandler:
             if group_chat_id is None:
                 return "请在星盘所在群发送 /当前游戏。"
             return star_disk_action(self._repository, "status", platform_id, received_at, group_chat_id)
+        if summary.game_type == "blackjack":
+            if group_chat_id is None:
+                return "请在 21 点牌局所在的群聊查看当前游戏。"
+            return self._repository.blackjack_status(platform_id, group_chat_id)
         game_name = {
             "king_game": "国王游戏",
             "liar_dice": "大话骰子",
@@ -3915,6 +3937,33 @@ class GroupCommandHandler:
         } else "multiplayer_active"
         return self._reply("/蹦蹦数字炸弹", scenario, received_at)
 
+    def _blackjack_command(self, message, command, content, now, group_chat_id, *, game_id=None) -> str:
+        if message.source_type != "group":
+            return "请在 21 点牌局所在的群聊发送指令。"
+        group_chat_id = group_chat_id or PRIMARY_GROUP_CHAT_ID
+        platform_id = message.sender_platform_id
+        if command == "/21点":
+            match = re.fullmatch(r"/21点\s+([0-9]{1,5})\s+([0-9]{1,5})", content)
+            if match is None:
+                return "请发送 /21点 底注 保证金，例如 /21点 20 200。"
+            stake, guarantee = map(int, match.groups())
+            return self._repository.open_blackjack(platform_id, stake, guarantee, now, group_chat_id)
+        if command == "/21点账单":
+            return self._repository.blackjack_bill(platform_id, group_chat_id)
+        if command == "/边注":
+            match = re.fullmatch(r"/边注\s+闲家([1-5])\s+([0-9]{1,5})", content)
+            if match is None:
+                return "请发送 /边注 闲家1 20，可选本局已经入座的闲家1～5。"
+            seat, amount = map(int, match.groups())
+            return self._repository.blackjack_command(
+                command, platform_id, now, group_chat_id, seat=seat, amount=amount,
+            )
+        if content != command:
+            return f"请直接发送 {command}。"
+        return self._repository.blackjack_command(
+            command, platform_id, now, group_chat_id, game_id=game_id,
+        )
+
     def _texas_holdem_start(
         self, platform_id: str, content: str, received_at, group_chat_id=None
     ) -> str:
@@ -5714,7 +5763,7 @@ class GroupCommandHandler:
                 "基础", "商店", "游戏", "随机事件", "彩票", "风纪", "部门",
                 "职位", "自定义", "摸鱼躲藏", "摸鱼躲猫猫", "躲猫猫",
                 "记忆考核", "谁是卧底", "卧底", "甩锅游戏", "蹦蹦数字炸弹",
-                "德州扑克", "我有你没有", "真心换真心", "暗网交易所",
+                "德州扑克", "21点", "21 点", "我有你没有", "真心换真心", "暗网交易所",
                 "公演预约", "公演", "演出", "股市", "亲密度", "亲密关系", "新手", "新手任务",
             },
         )
@@ -5727,6 +5776,7 @@ class GroupCommandHandler:
             "工位": "装备商城",
             "亲密关系": "亲密度",
             "新手任务": "新手",
+            "21 点": "21点",
         }.get(topic, topic)
 
         stock_settings = self._repository.get_stock_settings() if topic == "股市" else {}
@@ -5915,10 +5965,20 @@ class GroupCommandHandler:
                     ("/结束游戏", "/结束游戏：任一未退赛参与者可提前结束积分赛；未完成轮次不计分"),
                 ),
             ),
+            "21点": (
+                "【真人坐庄 21 点】",
+                (
+                    ("/21点", "/21点 底注 保证金：开桌坐庄"),
+                    ("/加入", "/加入：报名闲家；庄家 /开始 开放边注"),
+                    ("/边注", "/边注 闲家1 金额：观众下注，每局一笔"),
+                    ("/要牌", "/要牌 或 /停牌：轮到时操作；庄家低于17点须要牌"),
+                    ("/21点账单", "/21点账单：查看最近一局结算"),
+                ),
+            ),
             "德州扑克": (
                 "【德州扑克】",
                 (
-                    ("/德州扑克", "/德州扑克 带入金额：创建 2 至 9 人单局现金桌；/德州扑克 乱斗 [金额] [手数]（或乱斗局）：默认带入100、最多20手，可指定1–100手；/德州扑克 赌命 [金额]（读命/赌命局/读命局）：剩1人结束。三模式每日次数独立；乱斗/赌命盲注按带入5%/10%向上取整、不涨盲、无前注、自由加注，60秒超时、连续3次踢出"),
+                    ("/德州扑克", "/德州扑克 带入金额：创建 2 至 9 人单局现金桌\n/德州扑克 乱斗 [金额] [手数]：默认带入100、默认20手\n/德州扑克 赌命 [金额]：剩1人结束"),
                     ("/加入", "/加入：按本局统一带入加入报名"),
                     ("/开始", "/开始：至少2人后由任一参与者开始发牌"),
                     ("/看牌", "私聊 /看牌：仅查看自己的两张底牌"),
@@ -6142,6 +6202,7 @@ class GroupCommandHandler:
                         "甩锅游戏",
                         "蹦蹦数字炸弹",
                         "德州扑克",
+                        "21点",
                         "我有你没有",
                         "真心换真心",
                         "色色星盘",
@@ -6161,7 +6222,7 @@ class GroupCommandHandler:
                 ("装备商城", "/帮助 装备商城：工位商店、装卸和收益预览"),
                 (
                     "游戏",
-                    "/帮助 游戏：玩法总览；/帮助 摸鱼躲藏、/帮助 记忆考核、/帮助 谁是卧底、/帮助 甩锅游戏、/帮助 蹦蹦数字炸弹、/帮助 德州扑克、/帮助 我有你没有、/帮助 真心换真心、/帮助 暗网交易所、/帮助 公演预约",
+                    "/帮助 游戏：玩法总览；/帮助 摸鱼躲藏、/帮助 记忆考核、/帮助 谁是卧底、/帮助 甩锅游戏、/帮助 蹦蹦数字炸弹、/帮助 德州扑克、/帮助 21点、/帮助 我有你没有、/帮助 真心换真心、/帮助 暗网交易所、/帮助 公演预约",
                 ),
                 ("随机事件", "/帮助 随机事件：报名与退出"),
                 ("彩票", "/帮助 彩票：公司双色球的玩法、奖级与开奖规则"),
@@ -6188,6 +6249,7 @@ class GroupCommandHandler:
                     "甩锅游戏",
                     "蹦蹦数字炸弹",
                     "德州扑克",
+                    "21点",
                     "象棋",
                     "斗地主",
                     "你画我猜",

@@ -1329,6 +1329,55 @@ class TruthTradeAnswerRecord(Base):
     answered_at: Mapped[datetime | None] = mapped_column(BeijingDateTime)
 
 
+
+class BlackjackGameRecord(Base):
+    __tablename__ = "blackjack_games"
+    __table_args__ = (
+        Index(
+            "ux_blackjack_active_group", "group_chat_id", unique=True,
+            sqlite_where=text("state IN ('signup', 'betting', 'playing')"),
+            postgresql_where=text("state IN ('signup', 'betting', 'playing')"),
+        ),
+        CheckConstraint("stake > 0 AND guarantee >= stake", name="ck_blackjack_guarantee"),
+        CheckConstraint(
+            "state IN ('signup', 'betting', 'playing', 'finished', 'cancelled')",
+            name="ck_blackjack_state",
+        ),
+    )
+
+    id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
+    group_chat_id: Mapped[UUID] = mapped_column(ForeignKey("group_chats.id"), nullable=False)
+    dealer_user_id: Mapped[UUID] = mapped_column(ForeignKey("users.id"), nullable=False)
+    state: Mapped[str] = mapped_column(String(16), nullable=False)
+    stake: Mapped[int] = mapped_column(Integer, nullable=False)
+    guarantee: Mapped[int] = mapped_column(Integer, nullable=False)
+    rake_percent_snapshot: Mapped[int] = mapped_column(Integer, default=13, server_default="13", nullable=False)
+    rake_amount: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
+    current_seat: Mapped[int | None] = mapped_column(Integer)
+    deck: Mapped[list[list]] = mapped_column(JSON, default=list, nullable=False)
+    dealer_cards: Mapped[list[list]] = mapped_column(JSON, default=list, nullable=False)
+    dealer_payout: Mapped[int | None] = mapped_column(Integer)
+    deadline: Mapped[datetime | None] = mapped_column(BeijingDateTime)
+    created_at: Mapped[datetime] = mapped_column(BeijingDateTime, nullable=False)
+    finished_at: Mapped[datetime | None] = mapped_column(BeijingDateTime)
+
+
+class BlackjackWagerRecord(Base):
+    __tablename__ = "blackjack_wagers"
+    __table_args__ = (
+        CheckConstraint("seat BETWEEN 1 AND 5 AND amount > 0", name="ck_blackjack_wager"),
+    )
+
+    game_id: Mapped[UUID] = mapped_column(ForeignKey("blackjack_games.id"), primary_key=True)
+    user_id: Mapped[UUID] = mapped_column(ForeignKey("users.id"), primary_key=True)
+    seat: Mapped[int] = mapped_column(Integer, nullable=False)
+    amount: Mapped[int] = mapped_column(Integer, nullable=False)
+    is_side: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    cards: Mapped[list[list]] = mapped_column(JSON, default=list, nullable=False)
+    outcome: Mapped[str | None] = mapped_column(String(8))
+    payout: Mapped[int | None] = mapped_column(Integer)
+
+
 class TexasHoldemSettingsRecord(Base):
     __tablename__ = "texas_holdem_settings"
     __table_args__ = (

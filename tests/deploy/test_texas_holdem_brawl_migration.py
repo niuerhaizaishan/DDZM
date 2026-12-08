@@ -82,7 +82,7 @@ def test_brawl_migration_round_trip_defaults_history_uniques_and_checks(tmp_path
     config = Config(str(ROOT / "alembic.ini"))
     config.set_main_option("script_location", str(ROOT / "migrations"))
     command.stamp(config, PREVIOUS_REVISION)
-    assert ScriptDirectory.from_config(config).get_heads() == ["20261208_121_merge_bot_features"]
+    assert ScriptDirectory.from_config(config).get_heads() == ["20261208_123_blackjack_rake"]
     command.upgrade(config, REVISION)
     with engine.connect() as conn:
         assert conn.execute(sa.text("SELECT version_num FROM alembic_version")).scalar_one() == REVISION
@@ -167,7 +167,7 @@ def test_brawl_repository_has_required_parent_and_single_head():
     config = Config(str(ROOT / "alembic.ini"))
     config.set_main_option("script_location", str(ROOT / "migrations"))
     scripts = ScriptDirectory.from_config(config)
-    assert scripts.get_heads() == ["20261208_121_merge_bot_features"]
+    assert scripts.get_heads() == ["20261208_123_blackjack_rake"]
     assert scripts.get_revision(V3_REVISION).down_revision == PACE_REVISION
     assert scripts.get_revision(PACE_REVISION).down_revision == REVISION
     assert scripts.get_revision(REVISION).down_revision == PREVIOUS_REVISION

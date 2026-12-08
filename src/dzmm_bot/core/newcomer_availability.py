@@ -15,6 +15,7 @@ from .schema import (
 
 # These games have participant/host settlement evidence in newcomer_games.
 SOCIAL_GAMES = {
+    "/21点": None,
     "/国王游戏": "get_king_game_settings",
     "/大话骰子": "get_liar_dice_settings",
     "/真心换真心": "get_truth_trade_settings",
@@ -47,7 +48,7 @@ class Availability:
 
     def social_games(self, *, host=False):
         allowed = [cmd for cmd, getter in SOCIAL_GAMES.items()
-                   if self.group_allows(cmd) and getattr(self.repo, getter)().enabled]
+                   if self.group_allows(cmd) and (getter is None or getattr(self.repo, getter)().enabled)]
         if not host:
             return allowed
         quota = self.repo.integration_game_quota(self.user.platform_id, self.at)

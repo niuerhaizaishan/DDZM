@@ -36,6 +36,7 @@ def started_coin_room(repo, game):
 
 def test_texas_coin_hand_uses_floor_rake_and_requests_are_idempotent(mahjong):
     repo, factory = mahjong
+    repo.set_club_game_economy_settings("texas", coin_stakes=(5, 10, 20), rake_percent=20)
     room = repo.create_club_card_room(
         "texas", "host", NOW, room_type="coin", stake=10, request_id=uuid4(),
     )
@@ -106,6 +107,7 @@ def test_texas_casual_hand_never_takes_rake(mahjong):
 
 def test_texas_rake_percent_is_snapshotted_when_hand_starts(mahjong):
     repo, factory = mahjong
+    repo.set_club_game_economy_settings("texas", coin_stakes=(5, 10, 20), rake_percent=20)
     room = repo.create_club_card_room(
         "texas", "host", NOW, room_type="coin", stake=20, request_id=uuid4(),
     )
@@ -183,6 +185,7 @@ def test_texas_old_hand_without_rake_snapshot_does_not_take_rake(mahjong):
 
 def test_texas_rake_uses_largest_remainders_and_settlement_is_idempotent(mahjong):
     repo, factory = mahjong
+    repo.set_club_game_economy_settings("texas", coin_stakes=(5, 10, 20), rake_percent=20)
     room = repo.create_club_card_room(
         "texas", "host", NOW, room_type="coin", stake=10, request_id=uuid4(),
     )
@@ -339,6 +342,7 @@ def test_zhajinhua_rake_only_comes_from_the_winners_pot_award(mahjong):
 
 def test_blackjack_rake_uses_winner_profit_not_total_funds(mahjong):
     repo, factory = mahjong
+    repo.set_club_game_economy_settings("blackjack", coin_stakes=(5, 10, 20), rake_percent=20)
     room = repo.create_club_card_room(
         "blackjack", "host", NOW, room_type="coin", stake=20,
         request_id=uuid4(),

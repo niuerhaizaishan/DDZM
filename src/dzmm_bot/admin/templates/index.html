@@ -233,7 +233,7 @@
               <section id="settings-view" class="dashboard-view panel" hidden>
                 <p class="eyebrow">玩法配置</p>
                 <nav class="management-tabs" data-management-tabs="settings" aria-label="玩法配置分类"><button class="management-tab active" data-management-tab="economy" type="button">经济</button><button class="management-tab" data-management-tab="activity" type="button">活跃度与收益</button><button class="management-tab" data-management-tab="minigames" type="button">小游戏</button></nav>
-                <section class="management-pane" data-management-pane="economy"><div class="panel-heading"><div><h2>经济规则</h2><p class="muted">修改后会立即影响后续入职与打卡，不会改动已有员工余额。</p></div><button id="edit-settings" class="primary" type="button">编辑经济规则</button></div><div id="settings-card" class="settings-card" aria-live="polite"></div><hr><div class="panel-heading"><div><h2>个人档案</h2><p class="muted">玩家编辑档案会消耗个人货币和全公司共享的人力。</p></div><button id="edit-profile-settings" class="primary" type="button">编辑档案设置</button></div><div id="profile-settings-card" class="settings-card" aria-live="polite"></div><hr><div class="panel-heading"><div><h2>Club 场次与抽水</h2><p class="muted">每个游戏独立配置摸鱼币场可选档位和结算抽水；修改只影响之后创建的新房间或新一手。</p></div></div><div id="club-economy-settings-card" class="data-list" aria-live="polite"><p class="muted">正在读取 Club 配置。</p></div>
+                <section class="management-pane" data-management-pane="economy"><div class="panel-heading"><div><h2>经济规则</h2><p class="muted">修改后会立即影响后续入职与打卡，不会改动已有员工余额。</p></div><button id="edit-settings" class="primary" type="button">编辑经济规则</button></div><div id="settings-card" class="settings-card" aria-live="polite"></div><hr><div class="panel-heading"><div><h2>个人档案</h2><p class="muted">玩家编辑档案会消耗个人货币和全公司共享的人力。</p></div><button id="edit-profile-settings" class="primary" type="button">编辑档案设置</button></div><div id="profile-settings-card" class="settings-card" aria-live="polite"></div><hr><div class="panel-heading"><div><h2>Club 场次与抽水</h2><p class="muted">每个游戏独立配置摸鱼币场可选档位和结算抽水；21点抽水同时适用于群聊局，从下一局生效。</p></div></div><div id="club-economy-settings-card" class="data-list" aria-live="polite"><p class="muted">正在读取 Club 配置。</p></div>
 
 </section>
                 <section class="management-pane" data-management-pane="activity" hidden><div class="panel-heading"><div><h2>日活跃度</h2><p class="muted">配置等级门槛、每日奖励与今日收益榜推送时段。</p></div><button id="edit-activity-settings" class="primary" type="button">编辑日活跃度</button></div><div id="activity-settings-card" class="settings-card" aria-live="polite"></div></section>
@@ -452,6 +452,7 @@
             <label><input id="group-chat-game-never-have-i-ever" type="checkbox"> 我有你没有</label>
             <label><input id="group-chat-game-king-game" type="checkbox"> 国王游戏</label>
             <label><input id="group-chat-game-texas-holdem" type="checkbox"> 德州扑克</label>
+            <label><input id="group-chat-game-blackjack" type="checkbox"> 21 点</label>
             <label><input id="group-chat-game-liar-dice" type="checkbox"> 大话骰子</label>
             <label><input id="group-chat-game-star-disk" type="checkbox"> 色色星盘</label>
             <label><input id="group-chat-game-truth-trade" type="checkbox"> 真心换真心</label>

@@ -7,7 +7,7 @@ from .newcomer_config import conflict_insert
 from .newcomer_models import NewcomerGameActor, NewcomerPlayer
 from .newcomer_player import credit_single
 from .schema import (
-    BlameGameRecord, BlameGameTransferRecord, HideAndSeekGameRecord,
+    BlackjackGameRecord, BlackjackWagerRecord, BlameGameRecord, BlameGameTransferRecord, HideAndSeekGameRecord,
     KingGameRecord, KingGameRoundRecord, LiarDiceGameRecord, LiarDiceRoundRecord,
     MemoryAssessmentGameRecord, MemoryAssessmentParticipantRecord, MemoryAssessmentRoundRecord,
     NeverHaveIEverGameRecord, NeverHaveIEverResponseRecord, NeverHaveIEverRoundRecord,
@@ -23,6 +23,7 @@ GAMES = {
     HideAndSeekGameRecord: "hide_and_seek",
     MemoryAssessmentGameRecord: "memory_assessment",
     TexasHoldemGameRecord: "texas_holdem",
+    BlackjackGameRecord: "blackjack",
     KingGameRecord: "king_game",
     LiarDiceGameRecord: "liar_dice",
     TruthTradeGameRecord: "truth_trade",
@@ -46,6 +47,16 @@ def observe(repo, session):
         for row in current.new | current.dirty:
             model = type(row)
             attrs = {attr.key for attr in inspect(row).attrs if attr.history.has_changes()}
+            if isinstance(row, BlackjackGameRecord) and message and message.content.strip() in {"/要牌", "/停牌"}:
+                state_history = inspect(row).attrs.state.history
+                seat_history = inspect(row).attrs.current_seat.history
+                deadline_history = inspect(row).attrs.deadline.history
+                previous_state = state_history.deleted[0] if state_history.deleted else row.state
+                previous_seat = seat_history.deleted[0] if seat_history.deleted else row.current_seat
+                previous_deadline = deadline_history.deleted[0] if deadline_history.deleted else row.deadline
+                if (attrs and previous_state == "playing" and previous_seat is not None
+                        and previous_deadline is not None and message.received_at < previous_deadline):
+                    changes.append(("blackjack_action", row, (message.sender_platform_id, previous_seat)))
             if model in GAMES and getattr(row, "finished_at", None) is not None:
                 if "state" in attrs or "finished_at" in attrs:
                     changes.append(("finish", row, None))
@@ -110,7 +121,7 @@ def _qualified_users(session, kind, game):
             TexasHoldemActionRecord.inbound_message_id.is_not(None),
             TexasHoldemActionRecord.action.in_(("check", "call", "raise", "all_in", "fold")),
         )))
-    if kind in {"king_game", "liar_dice", "truth_trade"}:
+    if kind in {"king_game", "liar_dice", "truth_trade", "blackjack"}:
         return _manual_users(session, kind, gid)
     if kind == "number_bomb":
         return set(session.scalars(select(NumberBombRoundPlayerRecord.user_id).join(
@@ -139,6 +150,8 @@ def _qualified_users(session, kind, game):
 
 
 def _creator(session, kind, game):
+    if kind == "blackjack":
+        return game.dealer_user_id
     if hasattr(game, "creator_user_id"):
         return game.creator_user_id
     if hasattr(game, "host_user_id"):
@@ -153,6 +166,8 @@ def _creator(session, kind, game):
 
 
 def _normal(kind, game):
+    if kind == "blackjack":
+        return game.state == "finished"
     if kind == "hide_and_seek":
         return game.state in {"won", "found"} and game.selected_number is not None
     if kind == "memory_assessment":
@@ -229,6 +244,13 @@ def process(repo, session, *, deliver_notices=True):
                 player = session.get(TruthTradePlayerRecord, row.asker_player_id)
                 if player and (actor is None or session.scalar(select(UserRecord.platform_id).where(UserRecord.id == player.user_id)) == actor):
                     _actor(session, "truth_trade", row.game_id, player.user_id)
+            elif action == "blackjack_action":
+                platform_id, seat = actor
+                uid = session.scalar(select(UserRecord.id).where(UserRecord.platform_id == platform_id))
+                wager = session.get(BlackjackWagerRecord, (row.id, uid)) if uid else None
+                if uid and ((seat == 0 and uid == row.dealer_user_id)
+                            or (wager is not None and not wager.is_side and wager.seat == seat)):
+                    _actor(session, "blackjack", row.id, uid)
             elif action == "king_continue":
                 uid = session.scalar(select(UserRecord.id).where(UserRecord.platform_id == actor))
                 if uid:

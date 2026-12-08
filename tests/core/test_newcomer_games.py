@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta
+import os
 from random import Random
 from uuid import uuid4
 from zoneinfo import ZoneInfo
@@ -28,7 +29,19 @@ NOW = datetime(2026, 11, 21, 12, tzinfo=ZoneInfo("Asia/Shanghai"))
 
 @pytest.fixture
 def context(request):
-    engine = create_engine("sqlite+pysqlite:///:memory:")
+    parameter = getattr(request, "param", 1)
+    plan, dialect = parameter if isinstance(parameter, tuple) else (parameter, "sqlite")
+    schema = None
+    if dialect == "postgres":
+        url = os.environ.get("MISTREALM_TEST_DATABASE_URL")
+        if not url:
+            pytest.skip("requires disposable PostgreSQL MISTREALM_TEST_DATABASE_URL")
+        schema = f"test_newcomer_blackjack_{uuid4().hex}"
+        engine = create_engine(url, connect_args={"options": f"-csearch_path={schema}"})
+        with engine.begin() as connection:
+            connection.exec_driver_sql(f'CREATE SCHEMA "{schema}"')
+    else:
+        engine = create_engine("sqlite+pysqlite:///:memory:")
     Base.metadata.create_all(engine)
     factory = sessionmaker(engine, expire_on_commit=False)
     repo = CoreRepository(factory, texas_holdem_random=Random(7))
@@ -36,7 +49,7 @@ def context(request):
     repo.ensure_command_definitions()
     repo.list_ranks()
     with factory.begin() as session:
-        if getattr(request, "param", 1) == 1:
+        if plan == 1:
             session.add(NewcomerSettings(id=1, config={"task_plan": 1}, version=0))
             session.flush()
         newcomer.save_settings(session, {"enabled": True}, actor="test", at=NOW, expected_version=0)
@@ -47,7 +60,11 @@ def context(request):
         with factory.begin() as session:
             newcomer.enroll(session, user.id, NOW, group_id=group.id)
         users.append(user)
-    return repo, factory, group, users
+    yield repo, factory, group, users
+    if schema is not None:
+        with engine.begin() as connection:
+            connection.exec_driver_sql(f'DROP SCHEMA "{schema}" CASCADE')
+    engine.dispose()
 
 
 def tasks(factory, user):
@@ -305,3 +322,77 @@ def test_undercover_creator_is_frozen_even_when_signup_times_are_equal(context):
     for user in users:
         assert "2-4" in tasks(factory, user)
         assert ("4-1" in tasks(factory, user)) == (user.id == users[0].id)
+
+
+@pytest.mark.parametrize("context", [(2, "sqlite"), (2, "postgres")], indirect=True)
+def test_blackjack_manual_participants_and_host_get_newcomer_credit(context, monkeypatch):
+    from dzmm_bot.core import blackjack_repository
+    from dzmm_bot.core.texas_holdem import Card, build_deck
+
+    repo, factory, group, (host, guest, idle) = context
+    drawn = [Card("spades", 10), Card("hearts", 10), Card("clubs", 8),
+             Card("hearts", 14), Card("clubs", 13), Card("diamonds", 2), Card("diamonds", 10)]
+    class FixedShuffle:
+        def shuffle(self, deck):
+            deck[:] = [*[card for card in build_deck() if card not in drawn], *reversed(drawn)]
+    monkeypatch.setattr(blackjack_repository, "SystemRandom", FixedShuffle)
+    service = CoreService(repo, GroupCommandHandler(repo))
+    def send(user, content, seconds):
+        return service.receive_inbound(InboundMessage(
+            str(uuid4()), user.platform_id, content, NOW + timedelta(seconds=seconds),
+            chatroom_id=group.chatroom_id))
+    send(host, "/21点 10 50", 0)
+    send(guest, "/加入", 1)
+    send(idle, "/加入", 2)
+    send(host, "/开始", 3)
+    repo.run_blackjack_jobs(NOW + timedelta(seconds=49), group.id)
+    send(guest, "/要牌", 49)
+    repo.run_blackjack_jobs(NOW + timedelta(seconds=169), group.id)
+    send(host, "/要牌", 170)
+    send(host, "/停牌", 171)
+    assert {"v2:4-1", "v2:4-5"} <= tasks(factory, host)
+    assert "v2:4-1" in tasks(factory, guest)
+    assert "v2:4-1" not in tasks(factory, idle)
+
+
+@pytest.mark.parametrize("context", [2], indirect=True)
+def test_blackjack_void_never_credits_newcomer(context):
+    repo, factory, group, (host, guest, _) = context
+    repo.open_blackjack(host.platform_id, 10, 50, NOW, group.id)
+    repo.blackjack_command("/加入", guest.platform_id, NOW, group.id)
+    with factory() as session:
+        from dzmm_bot.core.schema import BlackjackGameRecord
+        game_id = session.scalar(select(BlackjackGameRecord.id))
+    assert repo.force_end_gameplay("blackjack", game_id, NOW, group.id)
+    assert "v2:4-1" not in tasks(factory, host)
+    assert "v2:4-5" not in tasks(factory, host)
+    assert "v2:4-1" not in tasks(factory, guest)
+
+
+@pytest.mark.parametrize("context", [2], indirect=True)
+def test_blackjack_timed_out_player_and_side_bettor_do_not_get_credit(context, monkeypatch):
+    from dzmm_bot.core import blackjack_repository
+    from dzmm_bot.core.texas_holdem import Card, build_deck
+
+    repo, factory, group, (host, guest, spectator) = context
+    drawn = [Card("spades", 10), Card("hearts", 10), Card("clubs", 8), Card("diamonds", 10)]
+    class FixedShuffle:
+        def shuffle(self, deck):
+            deck[:] = [*[card for card in build_deck() if card not in drawn], *reversed(drawn)]
+    monkeypatch.setattr(blackjack_repository, "SystemRandom", FixedShuffle)
+    service = CoreService(repo, GroupCommandHandler(repo))
+    def send(user, content, seconds):
+        return service.receive_inbound(InboundMessage(
+            str(uuid4()), user.platform_id, content, NOW + timedelta(seconds=seconds),
+            chatroom_id=group.chatroom_id))
+    send(host, "/21点 10 50", 0)
+    send(guest, "/加入", 1)
+    send(host, "/开始", 2)
+    send(spectator, "/边注 闲家1 10", 3)
+    repo.run_blackjack_jobs(NOW + timedelta(seconds=48), group.id)
+    repo.run_blackjack_jobs(NOW + timedelta(seconds=168), group.id)
+    send(host, "/要牌", 169)
+    send(host, "/停牌", 170)
+    assert {"v2:4-1", "v2:4-5"} <= tasks(factory, host)
+    assert "v2:4-1" not in tasks(factory, guest)
+    assert "v2:4-1" not in tasks(factory, spectator)

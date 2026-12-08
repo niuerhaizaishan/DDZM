@@ -3179,7 +3179,7 @@ def create_app(
                     expected_response_count=summary.expected_response_count,
                 )
             elif summary.game_type in {
-                "memory_duel", "memory_single", "never_have_i_ever", "king_game"
+                "memory_duel", "memory_single", "never_have_i_ever", "king_game", "blackjack"
             }:
                 values.update(
                     action_deadline=summary.action_deadline,

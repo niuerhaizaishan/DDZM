@@ -64,7 +64,7 @@ from .ai_knowledge import (
 from .ai_mentions import normalize_ai_mention
 from .bot_accounts import BOT_PLATFORM_IDS, is_bot_platform_id
 from .chinese_input import canonicalize_command_name
-from .club_economy import ClubEconomyMixin, calculate_profit_rake
+from .club_economy import ClubEconomyMixin
 from .game_statistics import (
     other_game_users, record_game_participations, resolved_game_users, truth_trade_game_users,
 )
@@ -124,6 +124,7 @@ from .dark_market import (
 from .group_games import GROUP_GAME_LABELS, GROUP_GAME_TYPES, normalized_group_game_types
 from .star_disk_models import StarDiskGame, StarDiskPlayer
 from .star_disk_game import force_star_disk_end, run_star_disk_jobs, star_disk_summary
+from .blackjack_repository import BLACKJACK_ACTIVE, BlackjackRepositoryMixin
 from .chess_repository import ChessRepositoryMixin
 from .doudizhu_repository import DoudizhuRepositoryMixin
 from .drawguess_repository import DrawguessRepositoryMixin
@@ -215,6 +216,7 @@ from .reply_templates import (
     validate_template,
 )
 from .schema import (
+    BlackjackGameRecord,
     AIAssistantSettingsRecord,
     AIActivityEventRecord,
     AIActivityFactRecord,
@@ -642,6 +644,9 @@ _BALANCE_SOURCE_LABELS = {
     "red_packet_fund": "发出红包",
     "red_packet_claim": "领取红包",
     "red_packet_refund": "红包退款",
+    "blackjack_stake": "21 点锁款",
+    "blackjack_payout": "21 点结算",
+    "blackjack_refund": "21 点退款",
     "texas_holdem_buy_in": "德州扑克带入",
     "texas_holdem_refund": "德州扑克退款",
     "texas_holdem_settlement": "德州扑克结算",
@@ -2921,6 +2926,11 @@ _COMMAND_DEFINITIONS = (
     ("/报数", "/报数 数字（仅私聊）", "提交蹦蹦数字炸弹本轮 1–100 整数"),
     ("/跳过", "/跳过 编号 [编号...]", "排除蹦蹦数字炸弹中尚未报数的参与者"),
     ("/德州扑克", "/德州扑克 带入金额；/德州扑克 乱斗 [金额] [手数]；/德州扑克 赌命 [金额]", "创建德州扑克现金桌、乱斗或赌命报名"),
+    ("/21点", "/21点 底注 保证金", "创建真人坐庄 21 点"),
+    ("/边注", "/边注 闲家1 20", "押本局一位已入座的闲家"),
+    ("/要牌", "/要牌", "轮到自己时补一张牌"),
+    ("/停牌", "/停牌", "轮到自己时锁定手牌"),
+    ("/21点账单", "/21点账单", "查看最近一局 21 点账单"),
     ("/看牌", "/看牌 [群序号]（仅私聊）", "私聊查看自己的德州扑克底牌"),
     ("/过牌", "/过牌", "德州扑克当前行动过牌"),
     ("/跟注", "/跟注", "德州扑克当前行动跟注"),
@@ -3178,7 +3188,7 @@ class CompanyLotteryOverview:
     employees: tuple[CompanyLotteryEmployeeTotal, ...]
 
 
-class CoreRepository(RelationshipsMixin, ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMixin, MahjongRepositoryMixin, MistrealmRepositoryMixin, DrawguessRepositoryMixin, DoudizhuRepositoryMixin, ChessRepositoryMixin, ShopManagementMixin, HonorsMixin, SeasonTitlesMixin, EquipmentMixin, StockNamingMixin, StockExchangeMixin):
+class CoreRepository(BlackjackRepositoryMixin, RelationshipsMixin, ClubRepositoryMixin, ClubEconomyMixin, ClubCardRepositoryMixin, MahjongRepositoryMixin, MistrealmRepositoryMixin, DrawguessRepositoryMixin, DoudizhuRepositoryMixin, ChessRepositoryMixin, ShopManagementMixin, HonorsMixin, SeasonTitlesMixin, EquipmentMixin, StockNamingMixin, StockExchangeMixin):
     def __init__(
         self,
         session_factory: sessionmaker[Session],
@@ -3918,6 +3928,10 @@ class CoreRepository(RelationshipsMixin, ClubRepositoryMixin, ClubEconomyMixin, 
             "number_bomb": select(NumberBombGameRecord.id).where(
                 NumberBombGameRecord.group_chat_id == group_id,
                 NumberBombGameRecord.active_key.is_not(None),
+            ),
+            "blackjack": select(BlackjackGameRecord.id).where(
+                BlackjackGameRecord.group_chat_id == group_id,
+                BlackjackGameRecord.state.in_(BLACKJACK_ACTIVE),
             ),
             "texas_holdem": select(TexasHoldemGameRecord.id).where(
                 TexasHoldemGameRecord.group_chat_id == group_id,
@@ -11983,9 +11997,9 @@ class CoreRepository(RelationshipsMixin, ClubRepositoryMixin, ClubEconomyMixin, 
             action="timeout_kick" if kicked else "withdraw", committed_amount=0, created_at=now))
         rows = self._texas_hand_players(session, game, lock=True)
         remaining = [row for row in rows if row[0].state in {"active", "all_in"}]
-        reason = "连续超时踢出" if kicked else "退出整场"
-        message = (f"{user.display_name}{reason}（{self._texas_mode_label(game)}）："
-                   f"返还{refund}摸鱼币，罚金{penalty}进入罚金池。")
+        reason = f"连续超时{game.brawl_timeout_kick_threshold_snapshot}次，已被踢出" if kicked else "已退出"
+        message = (f"{player.seat_number}号 {user.display_name} {reason}{self._texas_mode_label(game)}。\n"
+                   f"返还：{refund}摸鱼币\n退赛罚金：{penalty}摸鱼币，进入罚金池。")
         if len(remaining) == 1:
             result = self._settle_texas_holdem(session, game, rows, now, reason="last_player")
         elif not remaining:
@@ -12170,11 +12184,11 @@ class CoreRepository(RelationshipsMixin, ClubRepositoryMixin, ClubEconomyMixin, 
                 (f"【德州扑克{delivered_label}】第{delivered_hand}手底牌已全部送达。\n"
                  if game.mode in {"brawl", "deathmatch"} else "【德州扑克】底牌已全部送达，进入翻牌前。\n")
                 + f"座位：{roster}\n"
-                + f"小盲 {delivered_blinds[0]}，大盲 {delivered_blinds[1]}｜"
-                + f"开局时间：{(game.started_at or now).astimezone(BEIJING):%m-%d %H:%M:%S}"
+                + f"小盲 {delivered_blinds[0]}，大盲 {delivered_blinds[1]}"
+                + (f"｜开局时间：{(game.started_at or now).astimezone(BEIJING):%m-%d %H:%M:%S}" if game.mode == "cash" else "")
             )
             self.enqueue_system_outbound(
-                opening + "\n" + action_text,
+                opening + ("\n" if game.mode == "cash" else "\n\n") + action_text,
                 group_chat_id=game.group_chat_id,
                 destination_chatroom_id=group.chatroom_id,
             )
@@ -12278,17 +12292,15 @@ class CoreRepository(RelationshipsMixin, ClubRepositoryMixin, ClubEconomyMixin, 
             )
         )
         return (
-            f"【{self._texas_mode_label(game)}｜{street_name}｜轮到行动】\n"
-            f"盲注按带入 {game.brawl_small_blind_percent_snapshot}%/{game.brawl_big_blind_percent_snapshot}%（本桌 {game.small_blind_amount}/{game.big_blind_amount}），不涨盲、无前注｜自由加注（+1也可）\n"
-            f"当前：轮到 {player.seat_number} 号 {user.display_name}\n\n"
+            f"【{self._texas_mode_label(game)}｜{street_name}】\n"
+            + ("公共牌：" + " ".join(format_card(self._texas_card_from_payload(card)) for card in game.board) + "\n\n" if game.board else "")
+            + f"轮到行动：{player.seat_number}号 {user.display_name}\n"
             f"底池：{sum(record.total_contribution for record, _ in rows)}{currency}\n"
             f"本轮最高下注：{game.current_bet}\n"
-            f"你已投入：{player.street_contribution}\n"
-            f"需要补齐：{to_call}\n"
+            f"已投入：{player.street_contribution} | 需补齐：{to_call}\n"
             f"剩余筹码：{player.stack}\n\n"
-            "可操作：\n"
             + "\n".join(actions)
-            + f"\n\n请在{self._texas_action_timeout(game)}秒内行动；"
+            + f"\n请在{self._texas_action_timeout(game)}秒内行动；"
             f"超时将{timeout_action}。"
         )
 
@@ -12344,7 +12356,10 @@ class CoreRepository(RelationshipsMixin, ClubRepositoryMixin, ClubEconomyMixin, 
                 ranks[player.seat_number] = rank
                 best_five[player.seat_number] = cards
         for index, pot in enumerate(pots, start=1):
-            if showdown:
+            if game.mode in {"brawl", "deathmatch"} and not pot.eligible_seats:
+                winners = ()
+                game.forfeit_pool += pot.amount
+            elif showdown:
                 best = max(ranks[seat] for seat in (pot.eligible_seats or tuple(ranks)))
                 winners = tuple(
                     seat for seat in (pot.eligible_seats or tuple(ranks)) if ranks[seat] == best
@@ -12379,7 +12394,7 @@ class CoreRepository(RelationshipsMixin, ClubRepositoryMixin, ClubEconomyMixin, 
                                    + " ".join(format_card(self._texas_card_from_payload(card)) for card in player.hole_cards or [])
                                    + f"（{ranks[seat].category_name}；最佳五张："
                                     + " ".join(format_card(card) for card in best_five[seat]) + "）")
-            message = f"【{self._texas_mode_label(game)}结算】"
+            message = f"【{self._texas_mode_label(game)}】" + ("摊牌" if showdown else "本手结束。")
             if showdown:
                 message += "\n公共牌：" + " ".join(format_card(card) for card in board) + "\n" + "\n".join(details)
             elif active_rows:
@@ -12416,10 +12431,9 @@ class CoreRepository(RelationshipsMixin, ClubRepositoryMixin, ClubEconomyMixin, 
             seats = sorted(player.seat_number for player, _ in survivors)
             game.button_seat = next((seat for seat in seats if seat > old_button), seats[0])
             roster = "、".join(f"{player.seat_number}号 {user.display_name} {player.stack}" for player, user in survivors)
+            message += "\n\n当前筹码：\n" + "\n".join(f"{player.seat_number}号 {user.display_name}：{player.stack}" for player, user in survivors)
             ids = self._deal_texas_hand(session, game, survivors, now)
-            message += "\n存活筹码榜：" + roster
-            message += f"\n盲注按带入 {game.brawl_small_blind_percent_snapshot}%/{game.brawl_big_blind_percent_snapshot}%（本桌 {game.small_blind_amount}/{game.big_blind_amount}），不涨盲、无前注、自由加注"
-            message += f"\n正在私聊发放第 {game.hand_number} 手底牌"
+            message += f"\n\n下一手即将开始，正在私聊发放第 {game.hand_number} 手底牌。"
             return TexasHoldemResult("dealing", game.id, len(survivors), ids, public_message=message)
         if sum(player.stack for player, _ in rows) + sum(contributions.values()) != sum(
             player.original_buy_in for player, _ in rows
@@ -12435,9 +12449,8 @@ class CoreRepository(RelationshipsMixin, ClubRepositoryMixin, ClubEconomyMixin, 
             )
             for player, _ in rows
         }
-        rake_amount, rake_deductions = calculate_profit_rake(
-            positive_profits, rake_percent
-        )
+        rake_deductions = {seat: profit * rake_percent // 100 for seat, profit in positive_profits.items()}
+        rake_amount = sum(rake_deductions.values())
         net_winnings = {
             seat: amount - rake_deductions.get(seat, 0)
             for seat, amount in winnings.items()
@@ -12453,6 +12466,7 @@ class CoreRepository(RelationshipsMixin, ClubRepositoryMixin, ClubEconomyMixin, 
             if winnings[seat] > 0:
                 winner_names.append(user.display_name)
             player.stack = payout
+            self._cancel_texas_private_delivery(session, player)
             if player.state != "folded":
                 player.state = "finished"
         game.state = "settled"
@@ -12582,7 +12596,7 @@ class CoreRepository(RelationshipsMixin, ClubRepositoryMixin, ClubEconomyMixin, 
         self._bump_department_game_plays(
             session, [player.user_id for player, _ in rows], now,
             group_chat_id=game.group_chat_id, game_type="texas_holdem", game_id=game.id)
-        message += f"\n\n【{self._texas_mode_label(game)}终局】总手数：{game.hand_number}"
+        message += f"\n\n【德州扑克{'赌命' if game.mode == 'deathmatch' else '乱斗'}结束】\n总手数：{game.hand_number}"
         if len(survivors) == 1:
             message += f"\n冠军：{survivors[0][1].display_name}"
         message += "\n【摸鱼币流水｜淘汰/退赛顺序】"
@@ -12593,6 +12607,8 @@ class CoreRepository(RelationshipsMixin, ClubRepositoryMixin, ClubEconomyMixin, 
                         f"退赛返还{player.exit_refund_amount}｜罚金{player.exit_penalty_amount}｜")
             if player.exit_extra_charge_amount:
                 message += f"历史钱包补扣{player.exit_extra_charge_amount}｜"
+            if player.seat_number in gross:
+                message += f"税前{gross[player.seat_number]}｜抽水{deductions[player.seat_number]}｜"
             message += f"结算返还{payouts.get(player.seat_number, 0)}｜净收益 {net:+d}"
         total_label = "带入与历史补扣" if any(player.exit_extra_charge_amount for player, _ in rows) else "带入总额"
         message += (f"\n系统抽水：{rake}（{game.rake_percent_snapshot}%）｜罚金池：{game.forfeit_pool}"
@@ -12649,9 +12665,8 @@ class CoreRepository(RelationshipsMixin, ClubRepositoryMixin, ClubEconomyMixin, 
             game.id,
             len(rows),
             public_message=(
-                f"进入{ {'flop': '翻牌', 'turn': '转牌', 'river': '河牌'}[next_street] }："
-                + " ".join(format_card(card) for card in layout.board[:reveal_count])
-                + "\n"
+                (f"进入{ {'flop': '翻牌', 'turn': '转牌', 'river': '河牌'}[next_street] }："
+                 + " ".join(format_card(card) for card in layout.board[:reveal_count]) + "\n" if game.mode == "cash" else "")
                 + self._texas_action_prompt(session, game, rows)
             ),
         )
@@ -13504,6 +13519,19 @@ class CoreRepository(RelationshipsMixin, ClubRepositoryMixin, ClubEconomyMixin, 
                     )
                 )
 
+            blackjack_game = self._blackjack_active(session, group_chat_id)
+            if blackjack_game is not None:
+                dealer = session.get(UserRecord, blackjack_game.dealer_user_id)
+                seats = self._blackjack_seats(session, blackjack_game)
+                active.append(ActiveGameplaySummary(
+                    "blackjack", blackjack_game.id, blackjack_game.state,
+                    participant_names=(f"庄家 {dealer.display_name}", *(
+                        f"闲家{wager.seat} {user.display_name}" for wager, user in seats
+                    )),
+                    signup_deadline=blackjack_game.deadline if blackjack_game.state == "signup" else None,
+                    phase_deadline=blackjack_game.deadline,
+                ))
+
             texas_game = session.scalar(
                 select(TexasHoldemGameRecord).where(
                     TexasHoldemGameRecord.active_key == "global",
@@ -14074,7 +14102,7 @@ class CoreRepository(RelationshipsMixin, ClubRepositoryMixin, ClubEconomyMixin, 
                 tip_total=summary.tip_total,
                 action_deadline=(
                     summary.phase_deadline
-                    if summary.game_type in {"memory_duel", "memory_single"}
+                    if summary.game_type in {"memory_duel", "memory_single", "blackjack"}
                     else None
                 ),
             )
@@ -14176,6 +14204,7 @@ class CoreRepository(RelationshipsMixin, ClubRepositoryMixin, ClubEconomyMixin, 
             "liar_dice": "大话骰子",
             "never_have_i_ever": "我有你没有",
             "texas_holdem": "德州扑克",
+            "blackjack": "21 点",
             "number_bomb": "蹦蹦数字炸弹",
             "blame_bomb": "甩锅游戏",
             "undercover": "谁是卧底",
@@ -14250,6 +14279,13 @@ class CoreRepository(RelationshipsMixin, ClubRepositoryMixin, ClubEconomyMixin, 
                             session, game, "finished", "admin_forced", now
                         )
                         ended = True
+                elif game_type == "blackjack":
+                    game = self._blackjack_active(session, group_chat_id, lock=True)
+                    if game is not None and game.id == game_id:
+                        self._blackjack_announce(
+                            group_chat_id, self._blackjack_finish(session, game, now, void=True),
+                        )
+                        return True
                 elif game_type == "texas_holdem":
                     ended = self.abort_texas_holdem(
                         game_id, now, group_chat_id
@@ -20874,7 +20910,10 @@ class CoreRepository(RelationshipsMixin, ClubRepositoryMixin, ClubEconomyMixin, 
                     or self._active_memory_duel(session, group_chat_id)
                 ):
                     return UndercoverGameResult("multiplayer_active")
-                if self._active_blame_game(session, group_chat_id) is not None:
+                if (
+                    self._active_blame_game(session, group_chat_id) is not None
+                    or self._group_has_active_game_type(session, group_chat_id, "blackjack")
+                ):
                     return UndercoverGameResult("multiplayer_active")
                 if self._active_number_bomb_game(session, group_chat_id) is not None:
                     return UndercoverGameResult("multiplayer_active")
@@ -21773,6 +21812,12 @@ class CoreRepository(RelationshipsMixin, ClubRepositoryMixin, ClubEconomyMixin, 
                         )),
                     )
                 )
+            )
+            or session.scalar(
+                select(exists().where(
+                    BlackjackGameRecord.state.in_(BLACKJACK_ACTIVE),
+                    *(() if group_chat_id is None else (BlackjackGameRecord.group_chat_id == group_chat_id,)),
+                ))
             )
             or session.scalar(
                 select(
@@ -25267,6 +25312,7 @@ class CoreRepository(RelationshipsMixin, ClubRepositoryMixin, ClubEconomyMixin, 
                     or self._active_memory_duel(session, group_chat_id)
                     or self._active_undercover_session(session, group_chat_id) is not None
                     or self._active_number_bomb_game(session, group_chat_id) is not None
+                    or self._group_has_active_game_type(session, group_chat_id, "blackjack")
                 ):
                     return BlameGameResult("multiplayer_active")
                 if session.scalar(
@@ -32057,6 +32103,7 @@ class CoreRepository(RelationshipsMixin, ClubRepositoryMixin, ClubEconomyMixin, 
                             group_chat_id
                         ),
                     )
+                self.run_blackjack_jobs(now, group_chat_id)
                 for message in self.run_texas_holdem_jobs(now, group_chat_id):
                     self.enqueue_system_outbound(
                         message,

@@ -80,6 +80,7 @@ const groupGameOptions = [
   ["never_have_i_ever", "我有你没有", "never-have-i-ever"],
   ["king_game", "国王游戏", "king-game"],
   ["texas_holdem", "德州扑克", "texas-holdem"],
+  ["blackjack", "21 点", "blackjack"],
   ["liar_dice", "大话骰子", "liar-dice"],
   ["star_disk", "色色星盘", "star-disk"],
   ["truth_trade", "真心换真心", "truth-trade"],
@@ -823,11 +824,11 @@ function renderCurrentGameplay(gameplay) {
   const names = {
     star_disk: "色色星盘",
     number_bomb: "蹦蹦数字炸弹", blame_bomb: "甩锅游戏", undercover: "谁是卧底",
-    memory_duel: "记忆考核对战", memory_guild: "记忆考核公会赛", random_event: "随机事件", texas_holdem: "德州扑克", never_have_i_ever: "我有你没有", king_game: "国王游戏", liar_dice: "大话骰子", truth_trade: "真心换真心", conflict: "玩法状态冲突",
+    memory_duel: "记忆考核对战", memory_guild: "记忆考核公会赛", random_event: "随机事件", texas_holdem: "德州扑克", blackjack: "21 点", never_have_i_ever: "我有你没有", king_game: "国王游戏", liar_dice: "大话骰子", truth_trade: "真心换真心", conflict: "玩法状态冲突",
   };
   const states = {
     awaiting_spin: "等待转盘", awaiting_pick: "等待选人", awaiting_continue: "等待继续", penalty_paused: "投票暂停中", timed_out: "超时待继续",
-    signup: "报名中", collecting: "报数中", waiting_continue: "等待继续",
+    signup: "报名中", betting: "边注开放", playing: "进行中", collecting: "报数中", waiting_continue: "等待继续",
     awaiting_continue: "等待继续", active: "进行中", in_progress: "进行中",
     waiting_opponent: "等待对手", configuring: "配置队伍中", waiting_lineup: "等待选手", ready: "等待开题", showing: "题目展示中", awaiting_answer: "等待作答", answering: "作答中", waiting_round_start: "等待下一小局", waiting_series: "等待下一场", awaiting_statement: "等待发言", awaiting_responses: "等待回应", free_punishment: "自由惩罚", tipping: "打赏中", conflict: "状态冲突",
   };
@@ -5103,7 +5104,7 @@ for (const gameplayCard of document.querySelectorAll("#gameplay-current-card, #t
   const button = event.target.closest("[data-force-end-game]");
   if (!button) return;
   const {groupChatId, gameType, gameId} = button.dataset;
-  const gameName = {number_bomb: "蹦蹦数字炸弹", texas_holdem: "德州扑克", liar_dice: "大话骰子", truth_trade: "真心换真心", star_disk: "色色星盘"}[gameType] || "当前游戏";
+  const gameName = {number_bomb: "蹦蹦数字炸弹", texas_holdem: "德州扑克", blackjack: "21 点", liar_dice: "大话骰子", truth_trade: "真心换真心", star_disk: "色色星盘"}[gameType] || "当前游戏";
   if (!window.confirm(`确认强制结束${gameName}？`)) return;
   try {
     await runMutation(button, "结束中…", async () => {
