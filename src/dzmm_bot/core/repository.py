@@ -32431,7 +32431,6 @@ class CoreRepository(BlackjackRepositoryMixin, RelationshipsMixin, ClubRepositor
                     BalanceTransactionRecord.user_id == UserRecord.id,
                 )
                 .where(
-                    BalanceTransactionRecord.amount > 0,
                     BalanceTransactionRecord.occurred_at >= start,
                     BalanceTransactionRecord.occurred_at < end,
                     UserRecord.platform_id.not_in(BOT_PLATFORM_IDS),

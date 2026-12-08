@@ -11514,6 +11514,33 @@ def test_due_income_report_is_queued_once_and_empty_slot_is_skipped(repository, 
     assert sum(message.startswith("今日收益榜（16:00）") for message in messages) == 1
 
 
+def test_due_income_report_ranks_net_balance_changes(repository, session_factory):
+    report_at = datetime(2026, 8, 5, 16, 0, tzinfo=BEIJING)
+    repository.set_activity_settings(repository.get_activity_settings().rules, ["16:00"])
+    first, _ = repository.create_user("net-first", "盈利", report_at, 0)
+    second, _ = repository.create_user("net-zero", "持平", report_at, 0)
+    third, _ = repository.create_user("net-loss", "亏损", report_at, 0)
+    repository.record_balance_change(first.id, 100, "test", report_at)
+    repository.record_balance_change(first.id, -40, "test", report_at)
+    repository.record_balance_change(second.id, 20, "test", report_at)
+    repository.record_balance_change(second.id, -20, "test", report_at)
+    repository.record_balance_change(third.id, -30, "test", report_at)
+    repository.record_balance_change(third.id, 999, "test", report_at - timedelta(days=1))
+
+    repository.run_daily_jobs(report_at)
+    with session_factory() as session:
+        reports = list(session.scalars(select(OutboundRecord.text).where(
+            OutboundRecord.text.like("今日收益榜%")
+        )))
+
+    assert reports == [
+        "今日收益榜（16:00）\n"
+        "1. 盈利：60 摸鱼币\n"
+        "2. 持平：0 摸鱼币\n"
+        "3. 亏损：-30 摸鱼币"
+    ]
+
+
 def test_due_income_report_fans_out_only_to_announcement_groups(repository, session_factory):
     report_at = datetime(2026, 8, 5, 16, 0, tzinfo=BEIJING)
     repository.set_activity_settings(repository.get_activity_settings().rules, ["16:00"])
