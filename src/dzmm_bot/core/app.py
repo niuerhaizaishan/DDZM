@@ -239,6 +239,7 @@ from .api_models import (
     WorkerCommandResponse,
 )
 from .database import create_session_factory
+from .group_games import GROUP_GAME_TYPES
 from .honors import (
     HonorBackfillRequest,
     HonorConfigRequest,
@@ -4595,7 +4596,11 @@ def _group_chat_response(group, runtime) -> GroupChatResponse:
         chatroom_id=group.chatroom_id,
         listening_enabled=group.listening_enabled,
         games_enabled=group.games_enabled,
-        enabled_game_types=list(group.enabled_game_types),
+        enabled_game_types=[
+            game_type
+            for game_type in group.enabled_game_types
+            if game_type in GROUP_GAME_TYPES
+        ],
         ban_operator_platform_ids=list(group.ban_operator_platform_ids),
         random_events_enabled=group.random_events_enabled,
         announcements_enabled=group.announcements_enabled,

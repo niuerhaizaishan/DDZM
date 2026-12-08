@@ -4720,3 +4720,19 @@ def test_v3_texas_legacy_patch_preserves_all_new_fields(client,headers):
     assert changed.status_code == 200
     legacy = {k:v for k,v in initial.items() if k not in updates}
     assert client.patch(path,headers=headers,json=legacy).json() == {**initial,**updates}
+
+
+def test_group_chats_response_ignores_unknown_enabled_game_types(app_context, headers):
+    app_context.repository.bootstrap_primary_group("https://www.aikda.com/chat?c=primary-room", NOW)
+    with app_context.session_factory.begin() as session:
+        group = session.get(GroupChatRecord, PRIMARY_GROUP_CHAT_ID)
+        assert group is not None
+        group.enabled_game_types = [*group.enabled_game_types, "blackjack"]
+
+    response = app_context.client.get("/internal/group-chats", headers=headers)
+    assert response.status_code == 200
+    items = response.json()
+    assert len(items) == 1
+    assert "blackjack" not in items[0]["enabled_game_types"]
+    assert "texas_holdem" in items[0]["enabled_game_types"]
+
