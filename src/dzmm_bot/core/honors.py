@@ -733,7 +733,8 @@ class HonorsMixin:
 
         for user_id, count, net in session.execute(select(
             TexasHoldemPlayerRecord.user_id, func.count(),
-            func.sum(TexasHoldemPlayerRecord.stack - TexasHoldemPlayerRecord.original_buy_in),
+            func.sum(TexasHoldemPlayerRecord.stack - TexasHoldemPlayerRecord.original_buy_in
+                    - TexasHoldemPlayerRecord.exit_extra_charge_amount),
         ).join(TexasHoldemGameRecord, TexasHoldemPlayerRecord.game_id == TexasHoldemGameRecord.id).where(
             TexasHoldemGameRecord.state == "settled", TexasHoldemGameRecord.settlement_complete.is_(True),
             TexasHoldemGameRecord.finished_at >= start, TexasHoldemGameRecord.finished_at < end,

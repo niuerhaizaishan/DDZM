@@ -105,7 +105,8 @@ def record_lookup(session, user_or_id, at, lookup, evidence):
     if not slots:
         return []
     view = newcomer.view(session, user_or_id, at, for_update=True)
-    if not view or current_plan(view["rules"]) or at < view["started_at"]:
+    if (not view or current_plan(view["rules"]) or at < view["started_at"]
+            or newcomer.user_is_blocked(session, user_or_id)):
         return []
     seen = dict(view["choices"].get("lookups", {}))
     if lookup not in seen or at < datetime.fromisoformat(seen[lookup]["at"]):
@@ -152,7 +153,9 @@ def _instruction(view, slot):
 
 def next_hint(session, user_or_id, at, available=None, *, force=False):
     view = newcomer.view(session, user_or_id, at)
-    if not view or (not force and (not view["reminders"] or not newcomer.settings(session)["guide_enabled"])):
+    if not view or newcomer.user_is_blocked(session, user_or_id) or (
+        not force and (not view["reminders"] or not newcomer.settings(session)["guide_enabled"])
+    ):
         return ""
     slot = _pending(view)
     if slot is None:
@@ -357,6 +360,8 @@ def _handle(repo, message, group_chat_id):
         user = session.scalar(select(UserRecord).where(UserRecord.platform_id == message.sender_platform_id))
         if user is None:
             return "先在摸鱼公司群发送 /入职 名字 领取工号。"
+        if newcomer.user_is_blocked(session, user):
+            return "当前名字匹配新手任务屏蔽词，暂不参与新手挑战。"
         view = newcomer.view(session, user, at, for_update=True)
         if not view:
             return "本账号没有进行中的新手挑战；挑战从功能开启后首次入职时开始。"

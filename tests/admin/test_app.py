@@ -15,6 +15,158 @@ from sqlalchemy.pool import StaticPool
 from starlette.websockets import WebSocketDisconnect
 
 
+def test_texas_brawl_settings_node_render_open_and_save_validation():
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("Node.js is needed for the Texas settings runtime test")
+    script_path = Path(__file__).resolve().parents[2] / "src/dzmm_bot/admin/static/admin.js"
+    scenario = r"""
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+const source = fs.readFileSync(process.argv[1], 'utf8');
+function section(startMarker, endMarker) {
+  const start = source.indexOf(startMarker);
+  const end = source.indexOf(endMarker, start);
+  assert.ok(start >= 0 && end > start);
+  return source.slice(start, end);
+}
+const nodes = new Map();
+function element(selector) {
+  if (!nodes.has(selector)) nodes.set(selector, {
+    value: '', checked: false, innerHTML: '',
+    focus() { this.focused = true; },
+  });
+  return nodes.get(selector);
+}
+const modal = {hidden: true, addEventListener(event, fn) { this[event] = fn; }};
+const settings = {
+  enabled: true, minimum_players: 2, maximum_players: 9,
+  minimum_buy_in: 20, maximum_buy_in: 200, daily_start_limit: 1,
+  signup_timeout_seconds: 120, action_timeout_seconds: 120,
+  small_blind_percent: 5, big_blind_percent: 10, rake_percent: 20,
+  brawl_minimum_buy_in: 60, brawl_maximum_buy_in: 240,
+  brawl_daily_start_limit: 3, brawl_blind_increase_hands: 7, version: 1,
+  deathmatch_daily_start_limit: 1,
+  brawl_max_hands: 20,
+  brawl_small_blind_percent: 5,
+  brawl_big_blind_percent: 10,
+  brawl_action_timeout_seconds: 60,
+  brawl_timeout_kick_threshold: 3,
+  brawl_exit_penalty_percent: 50,
+
+};
+const fields = {
+  brawl_minimum_buy_in: '#texas-holdem-brawl-minimum-buy-in',
+  brawl_maximum_buy_in: '#texas-holdem-brawl-maximum-buy-in',
+  brawl_daily_start_limit: '#texas-holdem-brawl-daily-start-limit',
+  brawl_blind_increase_hands: '#texas-holdem-brawl-blind-increase-hands',
+  deathmatch_daily_start_limit: '#texas-holdem-deathmatch-daily-start-limit',
+  brawl_max_hands: '#texas-holdem-brawl-max-hands',
+  brawl_small_blind_percent: '#texas-holdem-brawl-small-blind-percent',
+  brawl_big_blind_percent: '#texas-holdem-brawl-big-blind-percent',
+  brawl_action_timeout_seconds: '#texas-holdem-brawl-action-timeout-seconds',
+  brawl_timeout_kick_threshold: '#texas-holdem-brawl-timeout-kick-threshold',
+  brawl_exit_penalty_percent: '#texas-holdem-brawl-exit-penalty-percent',
+
+};
+const requests = [], results = [];
+let loads = 0;
+const context = vm.createContext({
+  document: {querySelector: element}, texasHoldemSettingsModal: modal,
+  texasHoldemSettings: settings, clubEconomySettings: [], configurationVersion: 1,
+  loadTexasHoldemSettings: async () => { loads++; return settings; },
+  setResult: (...args) => results.push(args),
+  configurationHeaders: () => ({'X-Configuration-Version': '1'}),
+  runMutation: async (button, label, fn) => fn(),
+  requestGame: async (url, options) => {
+    requests.push({url, options});
+    return {...JSON.parse(options.body), version: 2};
+  },
+  closeTexasHoldemSettingsModal: () => { modal.hidden = true; },
+});
+vm.runInContext(section('function renderTexasHoldemSettings(', '\nconst clubEconomyGameNames'), context);
+vm.runInContext(section('async function openTexasHoldemSettingsModal(', '\nasync function openClubEconomySettingsModal'), context);
+vm.runInContext(section('texasHoldemSettingsModal.addEventListener("click",', '\nclubEconomySettingsModal.addEventListener'), context);
+async function save() {
+  await modal.click({target: {id: 'save-texas-holdem-settings', closest: () => null}});
+}
+(async () => {
+  context.renderTexasHoldemSettings(settings);
+  const html = element('#texas-holdem-settings-card').innerHTML;
+  assert.ok(html.includes('60–240') && html.includes('3 次') && html.includes('5% / 10%') && html.includes('不涨盲、无前注、自由加注') && html.includes('20') && html.includes('60 秒'));
+  await context.openTexasHoldemSettingsModal();
+  assert.equal(loads, 0);
+  assert.equal(modal.hidden, false);
+  assert.equal(element('#texas-holdem-minimum-players').focused, true);
+  for (const [key, selector] of Object.entries(fields)) assert.equal(Number(element(selector).value), settings[key]);
+  context.texasHoldemSettings = null;
+  await context.openTexasHoldemSettingsModal();
+  assert.equal(loads, 1);
+  const invalid = [
+    ['brawl_minimum_buy_in', '0'], ['brawl_minimum_buy_in', '241'],
+    ['brawl_minimum_buy_in', '60.5'], ['brawl_minimum_buy_in', ''],
+    ['brawl_maximum_buy_in', '59'], ['brawl_maximum_buy_in', '100000'],
+    ['brawl_maximum_buy_in', 'NaN'], ['brawl_maximum_buy_in', '240.5'],
+    ['brawl_daily_start_limit', '0'], ['brawl_daily_start_limit', '101'],
+    ['brawl_daily_start_limit', '3.5'],
+    ['brawl_blind_increase_hands', '0'], ['brawl_blind_increase_hands', '101'],
+    ['brawl_blind_increase_hands', '7.5'],
+    ['deathmatch_daily_start_limit','0'], ['deathmatch_daily_start_limit','101'],
+    ['brawl_max_hands','101'], ['brawl_max_hands','-1'], ['brawl_small_blind_percent','10'],
+    ['brawl_small_blind_percent','0'], ['brawl_small_blind_percent','100'], ['brawl_small_blind_percent','11'], ['brawl_small_blind_percent','5.5'], ['brawl_small_blind_percent','true'], ['brawl_big_blind_percent','5'], ['brawl_big_blind_percent','0'], ['brawl_big_blind_percent','101'], ['brawl_big_blind_percent','false'], ['brawl_action_timeout_seconds','9'],
+    ['brawl_timeout_kick_threshold','11'], ['brawl_timeout_kick_threshold',''], ['brawl_exit_penalty_percent','101'],
+  ];
+  for (const [key, value] of invalid) {
+    element(fields[key]).value = value;
+    await save();
+    assert.equal(requests.length, 0, `${key}=${value} must not be saved`);
+    assert.equal(results.at(-1)[1], 'error');
+    assert.equal(modal.hidden, false);
+    element(fields[key]).value = String(settings[key]);
+  }
+  for (const valid of [
+    {brawl_minimum_buy_in: 70, brawl_maximum_buy_in: 350, brawl_daily_start_limit: 4, brawl_blind_increase_hands: 8,
+     deathmatch_daily_start_limit: 9, brawl_max_hands: 25, brawl_small_blind_percent: 6, brawl_big_blind_percent: 12,
+     brawl_action_timeout_seconds: 75, brawl_timeout_kick_threshold: 4, brawl_exit_penalty_percent: 60},
+    {brawl_minimum_buy_in: 10, brawl_maximum_buy_in: 99999, brawl_daily_start_limit: 100, brawl_blind_increase_hands: 100,
+     deathmatch_daily_start_limit: 100, brawl_max_hands: 0, brawl_small_blind_percent: 99, brawl_big_blind_percent: 100,
+     brawl_action_timeout_seconds: 10, brawl_timeout_kick_threshold: 0, brawl_exit_penalty_percent: 0},
+  ]) {
+    for (const [key, value] of Object.entries(valid)) element(fields[key]).value = String(value);
+    await save();
+    const request = requests.at(-1);
+    assert.equal(request.url, '/api/game/texas-holdem/settings');
+    assert.equal(request.options.method, 'PATCH');
+    assert.equal(request.options.headers['X-Configuration-Version'], '1');
+    const payload = JSON.parse(request.options.body);
+    for (const [key, value] of Object.entries(valid)) assert.equal(payload[key], value);
+    assert.equal(context.configurationVersion, 2);
+    assert.equal(modal.hidden, true);
+    assert.equal(results.at(-1)[1], 'success');
+    assert.ok(element('#texas-holdem-settings-card').innerHTML.includes(`${valid.brawl_minimum_buy_in}–${valid.brawl_maximum_buy_in}`));
+    const rendered = element('#texas-holdem-settings-card').innerHTML;
+    assert.ok(rendered.includes(`${valid.brawl_small_blind_percent}% / ${valid.brawl_big_blind_percent}%`));
+    assert.ok(rendered.includes(`${valid.brawl_action_timeout_seconds} 秒`));
+    assert.ok(rendered.includes(`原始带入 ${valid.brawl_exit_penalty_percent}%`));
+    if (valid.brawl_max_hands === 0) assert.ok(rendered.includes('不限'));
+    if (valid.brawl_timeout_kick_threshold === 0) {
+      assert.ok(rendered.includes('关闭自动踢出'));
+      assert.ok(!rendered.includes('关闭 次踢出'));
+    } else {
+      assert.ok(rendered.includes(`连续 ${valid.brawl_timeout_kick_threshold} 次踢出`));
+    }
+    await context.openTexasHoldemSettingsModal();
+    for (const [key, value] of Object.entries(valid)) assert.equal(Number(element(fields[key]).value), value);
+    context.closeTexasHoldemSettingsModal();
+  }
+  assert.equal(requests.length, 2);
+})().catch(error => { console.error(error); process.exitCode = 1; });
+"""
+    result = subprocess.run([node, "-e", scenario, str(script_path)], capture_output=True, text=True, check=False)
+    assert result.returncode == 0, result.stderr
+
+
 def _page(items, page, page_size):
     total = len(items)
     start = (page - 1) * page_size
@@ -130,6 +282,18 @@ class FakeCore:
             "minimum_buy_in": 20,
             "maximum_buy_in": 200,
             "daily_start_limit": 1,
+            "brawl_minimum_buy_in": 50,
+            "brawl_maximum_buy_in": 200,
+            "brawl_daily_start_limit": 1,
+            "brawl_blind_increase_hands": 2,
+            "deathmatch_daily_start_limit": 1,
+            "brawl_max_hands": 20,
+            "brawl_small_blind_percent": 5,
+            "brawl_big_blind_percent": 10,
+            "brawl_action_timeout_seconds": 60,
+            "brawl_timeout_kick_threshold": 3,
+            "brawl_exit_penalty_percent": 50,
+
             "signup_timeout_seconds": 120,
             "action_timeout_seconds": 120,
             "small_blind_percent": 5,
@@ -4617,6 +4781,82 @@ def test_texas_holdem_admin_surface_has_settings_and_public_table_state():
     assert '.filter((item) => item.game_type === "texas_holdem")' in script
     assert "games.map((game) =>" in script
     assert "hole_cards" not in script
+    for key in ("minimum-buy-in", "maximum-buy-in", "daily-start-limit", "blind-increase-hands"):
+        assert f'id="texas-holdem-brawl-{key}"' in page
+        assert f'#texas-holdem-brawl-{key}' in script
+    for key in ("deathmatch-daily-start-limit", "brawl-max-hands", "brawl-small-blind-percent", "brawl-big-blind-percent",
+                "brawl-action-timeout-seconds", "brawl-timeout-kick-threshold", "brawl-exit-penalty-percent"):
+        assert f'id="texas-holdem-{key}"' in page
+        assert f'#texas-holdem-{key}' in script
+    assert '乱斗 / 赌命小盲比例（%）<input id="texas-holdem-brawl-small-blind-percent" type="number" min="1" max="99"' in page
+    assert '乱斗 / 赌命大盲比例（%）<input id="texas-holdem-brawl-big-blind-percent" type="number" min="2" max="100"' in page
+
+
+@pytest.mark.parametrize("field,value", [
+    ("brawl_minimum_buy_in", 0), ("brawl_maximum_buy_in", 49),
+    ("brawl_maximum_buy_in", 100000), ("brawl_daily_start_limit", 0),
+    ("brawl_daily_start_limit", 101), ("brawl_blind_increase_hands", 0),
+    ("brawl_blind_increase_hands", 101), ("brawl_daily_start_limit", True),
+    ("brawl_minimum_buy_in", "50")])
+def test_admin_brawl_settings_reject_invalid_values(client, headers, core, field, value):
+    initial = client.get("/api/game/texas-holdem/settings", headers=headers).json()
+    before = dict(core.texas_holdem_settings)
+    response = client.patch("/api/game/texas-holdem/settings", headers={
+        **headers, "If-Match": str(initial["version"]), "Idempotency-Key": f"bad-brawl-{field}-{value}"},
+        json={**before, field: value})
+    assert response.status_code == 422
+    assert core.texas_holdem_settings == before
+
+
+def test_admin_brawl_settings_update_and_legacy_patch_preserve_current_values(client, headers, core):
+    initial = client.get("/api/game/texas-holdem/settings", headers=headers).json()
+    assert {key: initial[key] for key in ("brawl_minimum_buy_in", "brawl_maximum_buy_in", "brawl_daily_start_limit", "brawl_blind_increase_hands")} == {
+        "brawl_minimum_buy_in": 50, "brawl_maximum_buy_in": 200, "brawl_daily_start_limit": 1, "brawl_blind_increase_hands": 2}
+    payload = {**core.texas_holdem_settings, "brawl_minimum_buy_in": 70, "brawl_maximum_buy_in": 350,
+        "brawl_daily_start_limit": 3, "brawl_blind_increase_hands": 10}
+    changed = client.patch("/api/game/texas-holdem/settings", headers={
+        **headers, "If-Match": str(initial["version"]), "Idempotency-Key": "brawl-new-settings"}, json=payload)
+    assert changed.status_code == 200
+    legacy = {key: value for key, value in payload.items() if not key.startswith("brawl_") and key != "rake_percent"}
+    legacy["daily_start_limit"] = 2
+    response = client.patch("/api/game/texas-holdem/settings", headers={
+        **headers, "If-Match": str(changed.json()["version"]), "Idempotency-Key": "brawl-legacy-settings"}, json=legacy)
+    assert response.status_code == 200
+    assert all(response.json()[key] == value for key, value in payload.items() if key.startswith("brawl_") or key == "rake_percent")
+    assert response.json()["daily_start_limit"] == 2
+
+
+@pytest.mark.parametrize("mode,max_hands,expected_mode", [
+    ("brawl", 20, "乱斗（第 6/20 手）"),
+    ("brawl", 0, "乱斗（第 6/不限 手）"),
+    ("deathmatch", 0, "赌命（第 6 手）"),
+    ("cash", 20, "现金桌"),
+])
+def test_admin_brawl_actual_public_card_rendering(mode, max_hands, expected_mode):
+    root = Path(__file__).resolve().parents[2]
+    script = (root / "src/dzmm_bot/admin/static/admin.js").read_text(encoding="utf-8")
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("Node is required for public card rendering behavior")
+    start = script.index("function renderTexasHoldemSession(")
+    end = script.index("function renderTurnGameSessions(", start)
+    payload = {"items": [{"game_type": "texas_holdem", "group_name": "测试群", "game_id": "test-game",
+        "state": "preflop", "mode": mode, "hand_number": 6, "forfeit_pool": 51,
+        "brawl_max_hands": max_hands, "small_blind": 5, "big_blind": 10,
+        "participants": [{"number": 1, "display_name": "甲", "state": "active", "stack": 100},
+            {"number": 2, "display_name": "乙", "state": "eliminated", "stack": 0},
+            {"number": 3, "display_name": "丙", "state": "withdrawn", "stack": 0},
+            {"number": 4, "display_name": "丁", "state": "kicked", "stack": 0, "consecutive_timeouts": 3}],
+        "hole_cards": ["SECRET_CARD"]}]}
+    program = (
+        "const card = {innerHTML: ''}; const document = {querySelector: () => card};"
+        "const escapeHtml = value => String(value ?? ''); const formatHeartbeat = value => value;"
+        + script[start:end] + "renderTexasHoldemSession(" + json.dumps(payload, ensure_ascii=False)
+        + ");process.stdout.write(card.innerHTML);")
+    result = subprocess.run([node, "-"], input=program, text=True, encoding="utf-8", capture_output=True, check=True)
+    for expected in (expected_mode, "罚金池 51", "存活", "淘汰", "退赛", "超时踢出", "连续超时 3 次", "比例盲注 5/10"):
+        assert expected in result.stdout
+    assert "SECRET_CARD" not in result.stdout
 
 
 
@@ -4973,3 +5213,41 @@ def test_relationship_admin_routes_permissions_versioning_and_replay(client, cor
     from hashlib import sha256
     assert page.headers['x-relationships-version'] == sha256(script.content).hexdigest()[:16]
     assert 'growth_amount' in script.text
+
+@pytest.mark.parametrize("field,value", [
+    ("deathmatch_daily_start_limit",0),("deathmatch_daily_start_limit",101),
+    ("brawl_max_hands",-1),("brawl_max_hands",101),("brawl_small_blind_percent",0),
+    ("brawl_small_blind_percent",100),("brawl_small_blind_percent",10),
+    ("brawl_small_blind_percent",11),("brawl_big_blind_percent",5),
+    ("brawl_big_blind_percent",0),("brawl_big_blind_percent",101),
+    ("brawl_small_blind_percent",True),("brawl_small_blind_percent",False),
+    ("brawl_big_blind_percent",True),("brawl_big_blind_percent",False),
+    ("brawl_action_timeout_seconds",9),("brawl_action_timeout_seconds",3601),
+    ("brawl_timeout_kick_threshold",-1),("brawl_timeout_kick_threshold",11),
+    ("brawl_exit_penalty_percent",-1),("brawl_exit_penalty_percent",101),
+    ("deathmatch_daily_start_limit",True),("brawl_max_hands","20"),
+])
+def test_admin_v3_texas_settings_validate_before_relay(client,headers,core,field,value):
+    path = "/api/game/texas-holdem/settings"
+    initial = client.get(path,headers=headers).json()
+    before = dict(core.texas_holdem_settings)
+    response = client.patch(path,headers={**headers,"If-Match":str(initial["version"]),
+        "Idempotency-Key":f"v3-bad-{field}-{value}"},json={**before,field:value})
+    assert response.status_code == 422 and core.texas_holdem_settings == before
+
+
+def test_admin_v3_texas_legacy_payload_preserves_current_config(client,headers,core):
+    path = "/api/game/texas-holdem/settings"
+    initial = client.get(path,headers=headers).json()
+    updates = {"deathmatch_daily_start_limit":5,"brawl_max_hands":0,"brawl_small_blind_percent":99,
+        "brawl_big_blind_percent":100,"brawl_action_timeout_seconds":70,
+        "brawl_timeout_kick_threshold":0,"brawl_exit_penalty_percent":30}
+    payload = {**core.texas_holdem_settings,**updates}
+    changed = client.patch(path,headers={**headers,"If-Match":str(initial["version"]),
+        "Idempotency-Key":"v3-new"},json=payload)
+    assert changed.status_code == 200
+    legacy = {k:v for k,v in payload.items() if k not in updates}
+    response = client.patch(path,headers={**headers,"If-Match":str(changed.json()["version"]),
+        "Idempotency-Key":"v3-legacy"},json=legacy)
+    assert response.status_code == 200
+    assert all(response.json()[k] == v for k,v in updates.items())

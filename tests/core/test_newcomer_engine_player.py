@@ -48,6 +48,20 @@ def message(text, at=NOW, source="direct"):
                           chatroom_id="direct-room" if source == "direct" else "group-room")
 
 
+def test_custom_name_filter_blocks_partial_lookups_and_can_be_cleared(context):
+    _, factory, user = context
+    with factory.begin() as session:
+        before = newcomer.view(session, user.id, NOW)
+        newcomer.save_settings(session, {"blocked_name_prefixes": ["新"]}, actor="test", at=NOW,
+                               expected_version=1)
+        record_lookup(session, user.id, NOW, "/帮助 德州扑克", "blocked-lookup")
+        assert newcomer.view(session, user.id, NOW)["choices"] == before["choices"]
+        newcomer.save_settings(session, {"blocked_name_prefixes": []}, actor="test", at=NOW,
+                               expected_version=2)
+        record_lookup(session, user.id, NOW, "/帮助 德州扑克", "allowed-lookup")
+        assert newcomer.view(session, user.id, NOW)["choices"]["lookups"]["/帮助 德州扑克"]["evidence"] == "allowed-lookup"
+
+
 def test_full_chain_pays_155_once_and_grants_wearable_title(context):
     repo, factory, user = context
     graduation_at = NOW + timedelta(hours=72)

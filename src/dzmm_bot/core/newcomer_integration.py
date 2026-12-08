@@ -5,8 +5,9 @@ from uuid import UUID
 from sqlalchemy import select
 
 from . import newcomer
-from .schema import GroupChatRecord, InboundRecord, PRIMARY_GROUP_CHAT_ID, UserRecord
-from .newcomer_config import conflict_insert, task_groups
+from .chinese_input import canonicalize_command_content
+from .schema import GroupChatRecord, InboundRecord, PRIMARY_GROUP_CHAT_ID, ReferralRecord, UserRecord
+from .newcomer_config import conflict_insert, name_is_blocked, task_groups
 from .newcomer_models import NewcomerPendingWelcome, NewcomerPlayer, NewcomerWelcome
 
 
@@ -52,7 +53,8 @@ def flush_welcomes(repo, now):
         for row in rows:
             group = session.get(GroupChatRecord, row.group_id)
             joined = session.scalar(select(UserRecord.id).where(UserRecord.platform_id == row.platform_id))
-            if (joined or not group or group.deleted_at is not None or not group.listening_enabled
+            if (joined or name_is_blocked(rules, row.name)
+                    or not group or group.deleted_at is not None or not group.listening_enabled
                     or not group.chatroom_id or (rules["group_ids"] and str(group.id) not in rules["group_ids"])):
                 session.delete(row)
                 continue
@@ -90,6 +92,15 @@ def welcome(repo, message, stored_id, group_id):
         known = session.scalar(select(UserRecord.id).where(UserRecord.platform_id == platform_id))
         if known is not None:
             return None
+        name = referral.get("newcomer") if system else session.scalar(
+            select(ReferralRecord.newcomer_name).where(ReferralRecord.newcomer_platform_id == platform_id))
+        content = canonicalize_command_content(message.content).strip().split(maxsplit=1)
+        join_name = content[1] if not system and len(content) == 2 and content[0] == "/入职" else None
+        pending = session.get(NewcomerPendingWelcome, platform_id)
+        if name_is_blocked(rules, name, join_name, pending.name if pending else None):
+            if pending:
+                session.delete(pending)
+            return None
         if not system and start:
             seen = session.scalar(select(InboundRecord.id).where(
                 InboundRecord.sender_platform_id == platform_id,
@@ -100,7 +111,7 @@ def welcome(repo, message, stored_id, group_id):
             ).limit(1))
             if seen:
                 return None
-        name = str(referral.get("newcomer") or "新同事")[:40] if system else "新同事"
+        name = str(name or "新同事")[:80]
         repo.lock_gameplay_order()
         if _busy(repo, group_id):
             session.execute(conflict_insert(session, NewcomerPendingWelcome).values(

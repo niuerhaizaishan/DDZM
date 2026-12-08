@@ -68,6 +68,108 @@ def challenge(request):
     return repo, service, factory, group, now, send
 
 
+@pytest.mark.parametrize("challenge", [1, 2], indirect=True)
+@pytest.mark.parametrize("name, blocked", [
+    ("游客", True), ("游客123", True), ("用户小新", True), ("DZMM123", True),
+    ("dzmm123", True), ("U26abc", True), (" u26abc ", True),
+    ("小新", False), ("好用户", False), ("小DZMM", False), ("u25abc", False),
+])
+def test_name_prefixes_gate_enrollment_and_welcome(challenge, name, blocked):
+    repo, _, factory, _, now, send = challenge
+    send(f"{name} 加入了群聊", user="system", content_type="system",
+         metadata={"referral": {"newcomer": name, "newcomer_id": "fresh"}})
+    send("你好")  # First-speech fallback must not bypass a blocked join name.
+    send(f"/入职 {name}")
+    user = repo.find_user("fresh")
+    assert user is not None  # This filter only affects the newcomer program.
+    with factory() as session:
+        assert (session.get(NewcomerPlayer, user.id) is None) is blocked
+        assert (session.get(NewcomerWelcome, "fresh") is None) is blocked
+        rewards = list(session.scalars(select(NewcomerReward).where(NewcomerReward.user_id == user.id)))
+        assert len(rewards) == (0 if blocked else 1)
+        if blocked:
+            assert newcomer.view(session, user.id, now + timedelta(minutes=1)) is None
+        else:
+            assert rewards[0].amount == 5
+
+
+@pytest.mark.parametrize("command", ["/入职", "/入職"])
+def test_registered_blocked_name_does_not_get_first_speech_welcome(challenge, command):
+    repo, _, factory, _, _, send = challenge
+    send(f"{command} 用户123")
+    with factory() as session:
+        assert session.get(NewcomerWelcome, "fresh") is None
+        assert session.get(NewcomerPlayer, repo.find_user("fresh").id) is None
+
+
+@pytest.mark.parametrize("challenge", [1, 2], indirect=True)
+def test_name_blocklist_immediately_pauses_existing_challenge_without_erasing_progress(challenge):
+    from dzmm_bot.core.newcomer_player import next_hint
+    repo, _, factory, _, now, send = challenge
+    send("/入职 小新")
+    user = repo.find_user("fresh")
+    with factory.begin() as session:
+        before = newcomer.view(session, user.id, now + timedelta(minutes=1))
+        newcomer.save_settings(session, {"blocked_name_prefixes": ["小"]}, actor="test", at=now,
+                               expected_version=1)
+    send("/打卡")
+    assert "屏蔽词" in send("/新手")
+    send("/已知悉")
+    with factory.begin() as session:
+        after = newcomer.view(session, user.id, now + timedelta(minutes=2))
+        assert after["completed"] == before["completed"]
+        assert after["paid"] == before["paid"]
+        assert after["deadline"] == before["deadline"]
+        assert newcomer.retry_rewards(session, user.id, actor="test", at=now + timedelta(minutes=2)) == []
+        assert next_hint(session, user.id, now, force=True) == ""
+        assert next_hint(session, user.id, now) == ""
+        newcomer.save_settings(session, {"blocked_name_prefixes": []}, actor="test", at=now,
+                               expected_version=2)
+    send("/已知悉")
+    with factory() as session:
+        after = newcomer.view(session, user.id, now + timedelta(minutes=3))
+        assert len(after["completed"]) == 2
+        assert after["earned"] == before["earned"] + 5
+
+
+def test_blocked_platform_nickname_prevents_challenge_despite_custom_employee_name(challenge):
+    from dzmm_bot.core.schema import UserRecord
+    repo, _, factory, _, now, send = challenge
+    send("用户123 加入了群聊", user="system", content_type="system",
+         metadata={"referral": {"newcomer": "用户123", "newcomer_id": "fresh"}})
+    send("/入职 自选名字")
+    user = repo.find_user("fresh")
+    with factory() as session:
+        assert session.get(NewcomerPlayer, user.id) is None
+    send("/入职 正常同事", user="another")
+    another = repo.find_user("another")
+    with factory.begin() as session:
+        session.get(UserRecord, another.id).platform_nickname = "DZMM456"
+    send("/我", user="another")
+    with factory() as session:
+        assert newcomer.view(session, another.id, now + timedelta(minutes=1))["earned"] == 5
+
+
+def test_new_blocked_prefix_discards_deferred_welcome(challenge, monkeypatch):
+    from dzmm_bot.core.newcomer_integration import flush_welcomes
+    from dzmm_bot.core.newcomer_models import NewcomerPendingWelcome
+    repo, _, factory, _, now, send = challenge
+    monkeypatch.setattr(repo, "active_random_event_state", lambda _: "signup")
+    send("小新 加入了群聊", user="system", content_type="system",
+         metadata={"referral": {"newcomer": "小新", "newcomer_id": "fresh"}})
+    with factory.begin() as session:
+        assert session.get(NewcomerPendingWelcome, "fresh") is not None
+        newcomer.save_settings(session, {"blocked_name_prefixes": ["小"]}, actor="test", at=now,
+                               expected_version=1)
+    monkeypatch.setattr(repo, "active_random_event_state", lambda _: None)
+    flush_welcomes(repo, now + timedelta(minutes=1))
+    send("你好")
+    with factory() as session:
+        assert session.get(NewcomerPendingWelcome, "fresh") is None
+        assert session.get(NewcomerWelcome, "fresh") is None
+        assert not list(session.scalars(select(OutboundRecord.id)))
+
+
 @pytest.mark.parametrize("challenge", [2], indirect=True)
 def test_twenty_task_plan_credits_exact_commands_and_successful_lottery(challenge):
     repo, _, factory, _, now, send = challenge

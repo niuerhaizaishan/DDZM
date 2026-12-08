@@ -107,6 +107,7 @@ def defaults(*, task_plan=CURRENT_PLAN):
     return {
         "task_plan": task_plan,
         "enabled": False, "welcome_enabled": True, "guide_enabled": True, "group_ids": [],
+        "blocked_name_prefixes": ["游客", "用户", "DZMM", "u26"],
         "starts_at": None, "hours": 72, "task_reward": 5, "stage_reward": 10,
         "graduation_reward": 30, "title": "潜力股新秀",
         "welcome_text": "欢迎来到摸鱼公司！发送 /入职 你的名字 领取工号，开启{hours}小时新手挑战。"
@@ -182,7 +183,23 @@ def settings(session):
     return {**_settings_config(row.config if row else {}), "version": row.version if row else 0}
 
 
+def name_is_blocked(config, *names):
+    prefixes = tuple(prefix.casefold() for prefix in config["blocked_name_prefixes"])
+    return any(isinstance(name, str) and name.strip().casefold().startswith(prefixes) for name in names)
+
+
 def validate(config):
+    prefixes = config["blocked_name_prefixes"]
+    if not isinstance(prefixes, list) or len(prefixes) > 100 or not all(
+        isinstance(prefix, str) and 1 <= len(prefix.strip()) <= 64
+        and not any(char in prefix for char in "\r\n") for prefix in prefixes
+    ):
+        raise ValueError("名字屏蔽词须为最多100项、每项1–64字的前缀列表")
+    unique = {}
+    for prefix in prefixes:
+        prefix = prefix.strip()
+        unique.setdefault(prefix.casefold(), prefix)
+    config["blocked_name_prefixes"] = list(unique.values())
     for key in ("enabled", "welcome_enabled", "guide_enabled"):
         if type(config[key]) is not bool:
             raise ValueError(f"{key} 需要布尔值")

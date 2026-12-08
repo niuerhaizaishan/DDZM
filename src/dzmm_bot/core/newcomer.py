@@ -9,7 +9,7 @@ from sqlalchemy import or_, select
 
 from .newcomer_config import (
     CURRENT_TASKS, DIRECTIONS, TASKS, conflict_insert, current_plan, group_applies,
-    locked_settings, save_settings, settings, task_groups, task_numbers, with_current_copy,
+    locked_settings, name_is_blocked, save_settings, settings, task_groups, task_numbers, with_current_copy,
 )
 from .newcomer_models import (
     NewcomerExtension, NewcomerOutage, NewcomerPlayer, NewcomerReward,
@@ -17,7 +17,7 @@ from .newcomer_models import (
 )
 from .schema import (
     BEIJING, AuditEventRecord, BalanceTransactionRecord, DepartmentRecord, DepartmentRequestRecord,
-    HonorAwardRecord, UserRecord, beijing_now,
+    HonorAwardRecord, ReferralRecord, UserRecord, beijing_now,
 )
 
 
@@ -48,6 +48,20 @@ def claim_welcome(session, platform_id, at):
     return result.scalar_one_or_none() is not None
 
 
+def user_is_blocked(session, user, *, config=None):
+    employee = session.get(UserRecord, _id(user))
+    if employee is None:
+        return False
+    config = settings(session) if config is None else config
+    if not config["blocked_name_prefixes"]:
+        return False
+    nickname = employee.platform_nickname
+    if not nickname:
+        nickname = session.scalar(select(ReferralRecord.newcomer_name).where(
+            ReferralRecord.newcomer_platform_id == employee.platform_id))
+    return name_is_blocked(config, employee.display_name, nickname)
+
+
 def enroll(session, user, at, *, group_id=None):
     config = settings(session)
     if not group_applies(config, group_id, at):
@@ -55,7 +69,7 @@ def enroll(session, user, at, *, group_id=None):
     employee = session.get(UserRecord, _id(user))
     # The only caller is the successful new-employee branch. This guard also
     # prevents accidentally opening an account on a later command or re-join.
-    if employee is None or employee.joined_at != at:
+    if employee is None or employee.joined_at != at or user_is_blocked(session, employee, config=config):
         return []
     deadline = at + timedelta(hours=config["hours"])
     inserted = session.execute(conflict_insert(session, NewcomerPlayer).values(
@@ -73,6 +87,8 @@ def record_task(session, user, task_id, at, evidence, *, method="primary", exclu
         raise ValueError("未知任务或缺少完成凭据")
     player = _player(session, user, lock=True)
     if player is None or at < player.started_at:
+        return []
+    if user_is_blocked(session, player.user_id):
         return []
     if current_task and current_plan(player.rules):
         task_id = current_task
@@ -168,6 +184,8 @@ def _claim_key(rules, key):
 
 
 def _settle(session, player, at):
+    if user_is_blocked(session, player.user_id):
+        return []
     employee = session.get(UserRecord, player.user_id)
     task_labels = with_current_copy(player.rules)["task_labels"]
     tasks = {key: row for key, row in _tasks(session, player.user_id).items() if key in task_labels}

@@ -218,7 +218,7 @@ def test_holdings_summary(pilot):
     assert "小明，你的摸鱼持仓如下：" in result
     assert "-总持仓: 44.00摸鱼币" in result
     assert "-持仓盈亏: +4.00摸鱼币（+10.00%）" in result
-    assert "[1] 彻夜长硬（001）持股 2.0000 · 本金 40 · 现值 44.00（+10.00%）" in result
+    assert "[1] 彻夜长硬（001）持股 2.0000 · 均价 ¥20.00 · 本金 40 · 现值 44.00（+10.00%）" in result
     missing = repo.stock_request("player", ["持仓"], now, {}, direct=True)
     assert "-总持仓: 待补齐" in missing
 
@@ -239,7 +239,7 @@ def test_frozen_pool_preserves_existing_positions_and_rejects_admin_reorder(pilo
         row.state = state
     quotes = {**quote(now), old_symbol: {**quote(now, "22")[ACTIVE_SYMBOL], "name": "贵州茅台"}}
     assert "彻夜长硬（001）" in repo.stock_request("player", ["行情", "001"], now, quotes, direct=True)
-    assert "贵州茅台（旧001）持股 2.0000 · 本金 40 · 现值 44.00" in repo.stock_request(
+    assert "贵州茅台（旧001）持股 2.0000 · 均价 ¥20.00 · 本金 40 · 现值 44.00" in repo.stock_request(
         "player", ["持仓"], now, quotes, direct=True
     )
     assert "未找到" not in repo.stock_request("player", ["行情", "旧001"], now, quotes, direct=True)
@@ -304,7 +304,7 @@ def test_unnamed_stock_can_trade_and_relabels_existing_holdings(pilot):
             "name": "月下涨停", "owner_name": "小明", "owner_user_id": str(uid), "gift": "月亮纪念章",
         }}}
     reply = repo.stock_request("player", ["持仓"], now, quotes, group_id=gid)
-    assert "月下涨停（005）持股 2.0000 · 本金 40" in reply
+    assert "月下涨停（005）持股 2.0000 · 均价 ¥20.00 · 本金 40" in reply
     assert repo.stock_request("player", ["买入", "005", "40"], now, {}, group_id=gid, message_id="unnamed-buy") == receipt
     tomorrow = now + timedelta(days=1)
     sale = repo.stock_request("player", ["卖出", "005", "全部"], tomorrow, {
@@ -842,3 +842,78 @@ def test_fee_change_preserves_archived_report(pilot, monkeypatch):
     set_sell_fee(repo, 30)
     repo.run_stock_jobs(close)
     assert repo.stock_request("player", ["战报"], close, {}, group_id=gid) == report
+
+
+
+def test_holdings_merge_lots_using_share_weighted_price(pilot):
+    from copy import deepcopy
+
+    repo, factory, now, uid, gid = pilot
+    buy(repo, now)  # 40 / 20 = 2 shares.
+    tomorrow = now + timedelta(days=1)
+    repo.stock_request("player", ["买入", "001", "60"], tomorrow, quote(tomorrow, "25"), direct=True)
+    second_symbol = DEFAULT_SYMBOLS[1]
+    quotes = {**quote(tomorrow, "25"), second_symbol: quote(tomorrow)[ACTIVE_SYMBOL]}
+    repo.stock_request("player", ["买入", "002", "20"], tomorrow, quotes, direct=True)
+    before = deepcopy(repo_state(factory)["positions"])
+
+    result = repo.stock_request("player", ["持仓"], tomorrow, quotes, direct=True)
+    assert result.count("（001）") == 1
+    assert result.count("（002）") == 1
+    # (20 * 2 + 25 * 2.4) / 4.4 = 22.727..., rather than 22.5.
+    assert "持股 4.4000 · 均价 ¥22.73 · 本金 100 · 现值 110.00（+10.00%）" in result
+    assert "-总持仓: 130.00摸鱼币" in result
+    assert "-持仓盈亏: +10.00摸鱼币（+8.33%）" in result
+    assert repo_state(factory)["positions"] == before
+    missing = repo.stock_request("player", ["持仓"], tomorrow, {}, direct=True)
+    assert missing.count("（001）") == 1
+    assert "均价 ¥22.73 · 本金 100 · 现值 待补齐" in missing
+    assert "-总持仓: 待补齐" in missing
+
+
+def test_merged_holdings_recalculate_after_partial_sale_and_keep_t1(pilot):
+    repo, factory, now, uid, gid = pilot
+    buy(repo, now)
+    tomorrow = now + timedelta(days=1)
+    repo.stock_request("player", ["买入", "001", "60"], tomorrow, quote(tomorrow, "25"), direct=True)
+    result = repo.stock_request("player", ["卖出", "001", "20"], tomorrow, quote(tomorrow, "25"), direct=True)
+    assert "卖出 20 币" in result
+    holdings = repo.stock_request("player", ["持仓"], tomorrow, quote(tomorrow, "25"), direct=True)
+    assert holdings.count("（001）") == 1
+    assert "持股 3.6000 · 均价 ¥23.33 · 本金 84 · 现值 90.00（+7.14%）" in holdings
+    # The merged display must not make today's shares available for sale.
+    sold = repo.stock_request("player", ["卖出", "001", "全部"], tomorrow, quote(tomorrow, "25"), direct=True)
+    assert "卖出 30 币" in sold
+    remaining = repo.stock_request("player", ["持仓"], tomorrow, quote(tomorrow, "25"), direct=True)
+    assert "持股 2.4000 · 均价 ¥25.00 · 本金 60 · 现值 60.00" in remaining
+    state = repo_state(factory)
+    assert len(state["positions"]) == 2
+    assert sum(not p.get("sold") for p in state["positions"].values()) == 1
+
+
+def test_merged_holdings_support_legacy_costs_and_per_lot_valuation(pilot):
+    repo, factory, now, uid, gid = pilot
+    set_multiplier(repo, 2)
+    with factory.begin() as session:
+        row = session.get(StockExchangeRecord, 1)
+        common = {"user": str(uid), "symbol": ACTIVE_SYMBOL, "name": "测试股票", "date": now.date().isoformat()}
+        row.state = {**row.state, "positions": {
+            "low": {**common, "amount": 20, "price": "10"},
+            "high": {**common, "amount": 80, "price": "40", "shares": "2"},
+            "sold": {**common, "amount": 100, "price": "5", "sold": now.isoformat()},
+            "other-user": {**common, "user": str(uuid4()), "amount": 200, "price": "5"},
+        }}
+    result = repo.stock_request("player", ["持仓"], now, quote(now), direct=True)
+    # The high-cost lot has zero value at 2x volatility; sum each lot's value.
+    assert result.count("（001）") == 1
+    assert "持股 4.0000 · 均价 ¥25.00 · 本金 100 · 现值 60.00（-40.00%）" in result
+    assert "-总持仓: 60.00摸鱼币" in result
+    with factory.begin() as session:
+        row = session.get(StockExchangeRecord, 1)
+        row.state = {**row.state, "positions": {
+            "old-partial": {**common, "amount": 34, "price": "20", "remaining_shares": "1.65", "yuan_per_coin": 1},
+            "converted": {**common, "amount": 5, "price": "25", "shares": "2", "yuan_per_coin": 10},
+        }}
+    set_multiplier(repo, 1)
+    result = repo.stock_request("player", ["持仓"], now, quote(now, "25"), direct=True)
+    assert "持股 3.6500 · 均价 ¥22.74 · 本金 38 · 现值 46.25" in result

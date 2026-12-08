@@ -493,31 +493,36 @@ class StockExchangeMixin:
             own = {} if user is None else {k: p for k, p in state["positions"].items() if p["user"] == str(user.id)}
             currency = self.get_game_settings().currency_name
             if action == "持仓":
-                holdings = [(number, position) for number, position in own.items() if not position.get("sold")]
+                holdings = {}
+                for position in own.values():
+                    if not position.get("sold"):
+                        holdings.setdefault(position["symbol"], []).append(position)
                 if not holdings:
                     return f"{user.display_name}，你还没有在持股票。"
                 lines = []
                 total, principal = 0, 0
                 complete = True
-                for index, (number, position) in enumerate(holdings, 1):
-                    quote = quotes.get(position["symbol"])
-                    value = position_value(position, quote["price"], settings.volatility_multiplier) if quote else None
-                    cost_basis = decimal_value(position_cost_basis(position))
+                for index, (symbol, positions) in enumerate(holdings.items(), 1):
+                    quote = quotes.get(symbol)
+                    value = decimal_value(sum((position_value_fraction(p, quote["price"], settings.volatility_multiplier) for p in positions), Fraction(0))) if quote else None
+                    cost_basis = decimal_value(sum((position_cost_basis(p) for p in positions), Fraction(0)))
                     principal += cost_basis
                     complete = complete and value is not None
                     total += value or 0
-                    rate = f"{(value - cost_basis) / cost_basis * 100:+.2f}%" if value is not None else "待补齐"
-                    shares = position_shares(position)
+                    rate = f"{(value - cost_basis) / cost_basis * 100:+.2f}%" if value is not None and cost_basis else "待补齐"
+                    shares_fraction = sum((position_shares_fraction(p) for p in positions), Fraction(0))
+                    shares = decimal_value(shares_fraction)
+                    purchase_value = sum((position_shares_fraction(p) * Fraction(p["price"]) for p in positions), Fraction(0))
+                    average_price = f"¥{decimal_value(purchase_value / shares_fraction):.2f}" if shares_fraction else "待补齐"
                     cost_text = format(cost_basis, '.0f' if cost_basis == cost_basis.to_integral_value() else '.2f')
-                    symbol = position["symbol"]
                     code = state["stock_codes"][symbol]
-                    name = public_stock_name(state, symbol, position["name"])
+                    name = public_stock_name(state, symbol, positions[0]["name"])
                     label = ""
                     if symbol not in PUBLIC_CODES:
                         label = f" · 仅可卖出：/股市 卖出 {code} 全部"
                     elif current_holder(state, symbol) == str(user.id):
                         label = " · 👑 最大股东"
-                    lines.append(f"[{index}] {name}（{code}）持股 {shares:.4f} · 本金 {cost_text} · 现值 {format(value, '.2f') if value is not None else '待补齐'}（{rate}）{label}")
+                    lines.append(f"[{index}] {name}（{code}）持股 {shares:.4f} · 均价 {average_price} · 本金 {cost_text} · 现值 {format(value, '.2f') if value is not None else '待补齐'}（{rate}）{label}")
                 summary = [
                     f"{user.display_name}，你的摸鱼持仓如下：",
                     f"-总持仓: {total:.2f}{currency}" if complete else "-总持仓: 待补齐",

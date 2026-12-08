@@ -3,6 +3,7 @@ from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 import httpx
+import pytest
 from fastapi import FastAPI, Header, HTTPException
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, select
@@ -55,6 +56,35 @@ def mutation(version=None, key=None):
     if version is not None:
         result["If-Match"] = str(version)
     return result
+
+
+def test_name_prefixes_default_normalization_roundtrip_and_disable():
+    admin, _, _, _ = context()
+    headers = {"X-Admin-Token": "admin-token"}
+    url = "/api/game/newcomer/settings"
+    info = admin.get(url, headers=headers).json()["settings"]
+    assert info["blocked_name_prefixes"] == ["游客", "用户", "DZMM", "u26"]
+    response = admin.post(url, json={"blocked_name_prefixes": [" 测试 ", "DzMm", "dzmm"]},
+                          headers=mutation(info["version"]))
+    assert response.status_code == 200, response.text
+    assert response.json()["settings"]["blocked_name_prefixes"] == ["测试", "DzMm"]
+    info = admin.get(url, headers=headers).json()["settings"]
+    assert info["blocked_name_prefixes"] == ["测试", "DzMm"]
+    response = admin.post(url, json={"blocked_name_prefixes": []}, headers=mutation(info["version"]))
+    assert response.status_code == 200, response.text
+    assert admin.get(url, headers=headers).json()["settings"]["blocked_name_prefixes"] == []
+
+
+@pytest.mark.parametrize("invalid", [None, "用户", [""], ["   "], [7], [False],
+                                      ["a\nb"], ["a\rb"], ["x" * 65], ["x"] * 101])
+def test_name_prefix_settings_reject_invalid_input_without_changing_settings(invalid):
+    admin, _, _, _ = context()
+    headers = {"X-Admin-Token": "admin-token"}
+    url = "/api/game/newcomer/settings"
+    before = admin.get(url, headers=headers).json()
+    response = admin.post(url, json={"blocked_name_prefixes": invalid}, headers=mutation(0))
+    assert response.status_code == 422, response.text
+    assert admin.get(url, headers=headers).json() == before
 
 
 def test_newcomer_settings_auth_version_and_replay():

@@ -49,6 +49,7 @@ export async function mountNewcomer(root) {
     taskGroups = data.task_groups;
     for (const key of ['enabled','welcome_enabled','guide_enabled']) $('#' + key).checked = settings[key];
     for (const key of ['hours','task_reward','stage_reward','graduation_reward','title','welcome_text']) $('#' + key).value = settings[key];
+    $('#blocked_name_prefixes').value = settings.blocked_name_prefixes.join('\n');
     $('#program-status').textContent = settings.enabled ? '新手挑战已开启' : '新手挑战待开启';
     $('#settings-version').textContent = `规则版本 ${settings.version} · 开放起点 ${time(settings.starts_at)}`;
     $('#all-groups').checked = settings.group_ids.length === 0;
@@ -115,6 +116,7 @@ export async function mountNewcomer(root) {
       for (const key of ['enabled','welcome_enabled','guide_enabled']) changes[key] = $('#' + key).checked;
       for (const key of ['hours','task_reward','stage_reward','graduation_reward']) changes[key] = Number($('#' + key).value);
       for (const key of ['title','welcome_text']) changes[key] = $('#' + key).value;
+      changes.blocked_name_prefixes = $('#blocked_name_prefixes').value.split(/\r?\n/).map(value => value.trim()).filter(Boolean);
       changes.group_ids = $('#all-groups').checked ? [] : [...root.querySelectorAll('#groups input:checked')].map(x => x.value);
       if (!$('#all-groups').checked && !changes.group_ids.length) throw Error('请选择适用群，或选择所有已启用监听的群。');
       changes.task_labels = {}; changes.instructions = {}; changes.routes = {};

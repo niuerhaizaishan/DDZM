@@ -9,6 +9,7 @@ import logging
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Response, status
 from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
+from pydantic import Field, StrictInt
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 from uvicorn import Config, Server
@@ -109,7 +110,7 @@ from .api_models import (
     NumberBombSettingsResponse,
     NeverHaveIEverSettingsResponse,
     KingGameSettingsResponse,
-    TexasHoldemSettingsResponse,
+    TexasHoldemSettingsResponse as BaseTexasHoldemSettingsResponse,
     ClubGameEconomySettingResponse,
     ClubGameEconomySettingsResponse,
     DarkMarketSettingsResponse,
@@ -136,8 +137,8 @@ from .api_models import (
     DarkMarketForceDelistResponse,
     RedPacketSettingsResponse,
     GameplayParticipantResponse,
-    GameplaySummariesResponse,
-    GameplaySummaryResponse,
+    GameplaySummariesResponse as BaseGameplaySummariesResponse,
+    GameplaySummaryResponse as BaseGameplaySummaryResponse,
     QueueCountsResponse,
     RecalledRequest,
     SentRequest,
@@ -147,7 +148,7 @@ from .api_models import (
     SetNumberBombSettingsRequest,
     SetNeverHaveIEverSettingsRequest,
     SetKingGameSettingsRequest,
-    SetTexasHoldemSettingsRequest,
+    SetTexasHoldemSettingsRequest as BaseSetTexasHoldemSettingsRequest,
     SetClubGameEconomySettingRequest,
     SetRedPacketSettingsRequest,
     SetAIAssistantSettingsRequest,
@@ -309,6 +310,49 @@ def create_server(repository: CoreRepository, settings: Settings) -> Server:
         port=settings.core_api_port,
     )
     return Server(config)
+
+
+# Keep the brawl API extension local to the Texas routes' allowed module.
+class TexasHoldemSettingsResponse(BaseTexasHoldemSettingsResponse):
+    brawl_minimum_buy_in: int = 50
+    brawl_maximum_buy_in: int = 200
+    brawl_daily_start_limit: int = 1
+    brawl_blind_increase_hands: int = 2
+    deathmatch_daily_start_limit: int = 1
+    brawl_max_hands: int = 20
+    brawl_small_blind_percent: int = 5
+    brawl_big_blind_percent: int = 10
+    brawl_action_timeout_seconds: int = 60
+    brawl_timeout_kick_threshold: int = 3
+    brawl_exit_penalty_percent: int = 50
+
+
+
+class SetTexasHoldemSettingsRequest(BaseSetTexasHoldemSettingsRequest):
+    brawl_minimum_buy_in: StrictInt | None = Field(default=None, ge=1, le=99999)
+    brawl_maximum_buy_in: StrictInt | None = Field(default=None, ge=1, le=99999)
+    brawl_daily_start_limit: StrictInt | None = Field(default=None, ge=1, le=100)
+    brawl_blind_increase_hands: StrictInt | None = Field(default=None, ge=1, le=100)
+    deathmatch_daily_start_limit: StrictInt | None = Field(default=None, ge=1, le=100)
+    brawl_max_hands: StrictInt | None = Field(default=None, ge=0, le=100)
+    brawl_small_blind_percent: StrictInt | None = Field(default=None, ge=1, le=99)
+    brawl_big_blind_percent: StrictInt | None = Field(default=None, ge=2, le=100)
+    brawl_action_timeout_seconds: StrictInt | None = Field(default=None, ge=10, le=3600)
+    brawl_timeout_kick_threshold: StrictInt | None = Field(default=None, ge=0, le=10)
+    brawl_exit_penalty_percent: StrictInt | None = Field(default=None, ge=0, le=100)
+
+
+
+class GameplaySummaryResponse(BaseGameplaySummaryResponse):
+    hand_number: int = 1
+    forfeit_pool: int = 0
+    brawl_max_hands: int = 20
+    small_blind: int = 0
+    big_blind: int = 0
+
+
+class GameplaySummariesResponse(BaseGameplaySummariesResponse):
+    items: list[GameplaySummaryResponse] = Field(default_factory=list)
 
 
 def create_app_from_environment() -> FastAPI:
@@ -2709,10 +2753,16 @@ def create_app(
         _: Annotated[None, Depends(authorize)],
     ) -> TexasHoldemSettingsResponse:
         values = request.model_dump()
-        if values["rake_percent"] is None:
-            values["rake_percent"] = (
-                repository.get_texas_holdem_settings().rake_percent
-            )
+        current = repository.get_texas_holdem_settings()
+        for key in ("rake_percent", "brawl_minimum_buy_in", "brawl_maximum_buy_in",
+                    "brawl_daily_start_limit", "brawl_blind_increase_hands",
+                    "deathmatch_daily_start_limit", "brawl_max_hands", "brawl_small_blind_percent", "brawl_big_blind_percent", "brawl_action_timeout_seconds", "brawl_timeout_kick_threshold", "brawl_exit_penalty_percent"):
+            if values[key] is None:
+                values[key] = getattr(current, key)
+        if values["brawl_minimum_buy_in"] > values["brawl_maximum_buy_in"]:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "invalid brawl buy-in range")
+        if not (1 <= values["brawl_small_blind_percent"] < values["brawl_big_blind_percent"] <= 100):
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "invalid brawl blind percentages")
         settings = repository.set_texas_holdem_settings(**values)
         return TexasHoldemSettingsResponse(**settings.__dict__)
 
@@ -3067,6 +3117,7 @@ def create_app(
                         stack=participant.stack,
                         street_contribution=participant.street_contribution,
                         total_contribution=participant.total_contribution,
+                        consecutive_timeouts=participant.consecutive_timeouts,
                     )
                 elif summary.game_type == "number_bomb":
                     participant_values.update(
@@ -3100,6 +3151,11 @@ def create_app(
             }
             if summary.game_type == "texas_holdem":
                 values.update(
+                    hand_number=summary.hand_number,
+                    forfeit_pool=summary.forfeit_pool,
+                    brawl_max_hands=summary.brawl_max_hands,
+                    small_blind=summary.small_blind,
+                    big_blind=summary.big_blind,
                     button_seat=summary.button_seat,
                     current_seat=summary.current_seat,
                     board=list(summary.board),

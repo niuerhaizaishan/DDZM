@@ -640,7 +640,13 @@ function renderTexasHoldemSettings(settings) {
     <article><span>报名 / 行动</span><strong>${settings.signup_timeout_seconds} / ${settings.action_timeout_seconds} 秒</strong><small>超时自动处理</small></article>
     <article><span>盲注比例</span><strong>${settings.small_blind_percent}% / ${settings.big_blind_percent}%</strong><small>小盲 / 大盲，按带入金额计算</small></article>
     <article><span>德州抽水</span><strong>${settings.rake_percent}%</strong><small>群聊指令局与 Club 摸鱼币场；休闲场不抽水</small></article>
-    <article><span>每日发起</span><strong>${settings.daily_start_limit} 次</strong><small>按发起人统计</small></article>`;
+    <article><span>每日发起</span><strong>${settings.daily_start_limit} 次</strong><small>现金桌按发起人统计</small></article>
+    <article><span>乱斗带入</span><strong>${settings.brawl_minimum_buy_in}–${settings.brawl_maximum_buy_in}</strong><small>淘汰制多手连打，默认带入 100</small></article>
+    <article><span>乱斗每日发起</span><strong>${settings.brawl_daily_start_limit} 次</strong><small>与现金桌独立计数</small></article>
+    <article><span>赌命每日发起</span><strong>${settings.deathmatch_daily_start_limit} 次</strong><small>三种模式独立计数</small></article>
+    <article><span>乱斗手数上限</span><strong>${settings.brawl_max_hands || "不限"}</strong><small>赌命不限手数，直至剩一人</small></article>
+    <article><span>带入盲注比例</span><strong>${settings.brawl_small_blind_percent}% / ${settings.brawl_big_blind_percent}%</strong><small>乱斗 / 赌命不涨盲、无前注、自由加注</small></article>
+    <article><span>超时与退赛</span><strong>${settings.brawl_action_timeout_seconds} 秒 · ${settings.brawl_timeout_kick_threshold > 0 ? `连续 ${settings.brawl_timeout_kick_threshold} 次踢出` : "关闭自动踢出"}</strong><small>退赛 / 踢出扣原始带入 ${settings.brawl_exit_penalty_percent}%，不足则扣完剩余筹码</small></article>`;
 }
 
 
@@ -760,11 +766,12 @@ function renderTexasHoldemSession(gameplay) {
   card.innerHTML = games.map((game) => {
     const players = game.participants.map((player) => {
       const seat = player.number == null ? "" : `${player.number}号 `;
-      return `${seat}${player.display_name}（${player.state || "等待"}，筹码 ${player.stack ?? 0}，本轮 ${player.street_contribution ?? 0}，累计 ${player.total_contribution ?? 0}）`;
+      return `${seat}${player.display_name}（${({active: "存活", all_in: "全下", folded: "本手弃牌", eliminated: "淘汰", withdrawn: "退赛", kicked: "超时踢出"}[player.state] || player.state || "等待")}，筹码 ${player.stack ?? 0}，本轮 ${player.street_contribution ?? 0}，累计 ${player.total_contribution ?? 0}，连续超时 ${player.consecutive_timeouts ?? 0} 次）`;
     }).join("、");
     const board = game.board?.length ? game.board.join(" ") : "尚未发公共牌";
     const deadline = game.action_deadline ? formatHeartbeat(game.action_deadline) : "无";
     return `<article><span>${escapeHtml(game.group_name)}</span><strong>${escapeHtml(game.state || "未知状态")}</strong><small>牌局 ${escapeHtml(game.game_id)}</small></article>
+      <article><span>模式</span><strong>${game.mode === "brawl" ? `乱斗（第 ${game.hand_number ?? 1}/${game.brawl_max_hands || "不限"} 手）` : game.mode === "deathmatch" ? `赌命（第 ${game.hand_number ?? 1} 手）` : "现金桌"}</strong><small>罚金池 ${game.forfeit_pool ?? 0} · 比例盲注 ${game.small_blind ?? 0}/${game.big_blind ?? 0}</small></article>
       <article><span>公共牌</span><strong>${escapeHtml(board)}</strong><small>底池 ${game.pot ?? 0} · 当前需跟 ${game.to_call ?? 0}</small></article>
       <article><span>行动位</span><strong>${game.current_seat == null ? "—" : `${game.current_seat} 号`}</strong><small>庄位 ${game.button_seat ?? "—"} 号 · 截止 ${escapeHtml(deadline)}</small></article>
       <article><span>参与者</span><strong>${game.participants.length} 人</strong><small>${escapeHtml(players)}</small><button class="danger-button" type="button" data-force-end-game data-group-chat-id="${escapeHtml(game.group_chat_id)}" data-game-type="texas_holdem" data-game-id="${escapeHtml(game.game_id)}">强制结束</button></article>`;
@@ -1902,6 +1909,19 @@ async function openTexasHoldemSettingsModal() {
   document.querySelector("#texas-holdem-small-blind").value = settings.small_blind_percent;
   document.querySelector("#texas-holdem-big-blind").value = settings.big_blind_percent;
   document.querySelector("#texas-holdem-rake").value = settings.rake_percent;
+  document.querySelector("#texas-holdem-brawl-minimum-buy-in").value = settings.brawl_minimum_buy_in;
+  document.querySelector("#texas-holdem-brawl-maximum-buy-in").value = settings.brawl_maximum_buy_in;
+  document.querySelector("#texas-holdem-brawl-daily-start-limit").value = settings.brawl_daily_start_limit;
+  document.querySelector("#texas-holdem-brawl-blind-increase-hands").value = settings.brawl_blind_increase_hands;
+  document.querySelector("#texas-holdem-deathmatch-daily-start-limit").value = settings.deathmatch_daily_start_limit;
+  document.querySelector("#texas-holdem-brawl-max-hands").value = settings.brawl_max_hands;
+  document.querySelector("#texas-holdem-brawl-small-blind-percent").value = settings.brawl_small_blind_percent;
+  document.querySelector("#texas-holdem-brawl-big-blind-percent").value = settings.brawl_big_blind_percent;
+  document.querySelector("#texas-holdem-brawl-action-timeout-seconds").value = settings.brawl_action_timeout_seconds;
+  document.querySelector("#texas-holdem-brawl-timeout-kick-threshold").value = settings.brawl_timeout_kick_threshold;
+  document.querySelector("#texas-holdem-brawl-exit-penalty-percent").value = settings.brawl_exit_penalty_percent;
+
+
   texasHoldemSettingsModal.hidden = false;
   document.querySelector("#texas-holdem-minimum-players").focus();
 }
@@ -4761,15 +4781,41 @@ texasHoldemSettingsModal.addEventListener("click", async (event) => {
     small_blind_percent: Number(document.querySelector("#texas-holdem-small-blind").value),
     big_blind_percent: Number(document.querySelector("#texas-holdem-big-blind").value),
     rake_percent: Number(document.querySelector("#texas-holdem-rake").value),
+    brawl_minimum_buy_in: Number(document.querySelector("#texas-holdem-brawl-minimum-buy-in").value),
+    brawl_maximum_buy_in: Number(document.querySelector("#texas-holdem-brawl-maximum-buy-in").value),
+    brawl_daily_start_limit: Number(document.querySelector("#texas-holdem-brawl-daily-start-limit").value),
+    brawl_blind_increase_hands: Number(document.querySelector("#texas-holdem-brawl-blind-increase-hands").value),
+    deathmatch_daily_start_limit: Number(document.querySelector("#texas-holdem-deathmatch-daily-start-limit").value),
+    brawl_max_hands: Number(document.querySelector("#texas-holdem-brawl-max-hands").value),
+    brawl_small_blind_percent: Number(document.querySelector("#texas-holdem-brawl-small-blind-percent").value),
+    brawl_big_blind_percent: Number(document.querySelector("#texas-holdem-brawl-big-blind-percent").value),
+    brawl_action_timeout_seconds: Number(document.querySelector("#texas-holdem-brawl-action-timeout-seconds").value),
+    brawl_timeout_kick_threshold: Number(document.querySelector("#texas-holdem-brawl-timeout-kick-threshold").value),
+    brawl_exit_penalty_percent: Number(document.querySelector("#texas-holdem-brawl-exit-penalty-percent").value),
+
+
   };
-  const valid = Object.entries(payload).every(([key, value]) => key === "enabled" || Number.isInteger(value))
+  const filled = Object.keys(payload).filter(key => key.startsWith("brawl_") || key === "deathmatch_daily_start_limit")
+    .every(key => String(document.querySelector(`#texas-holdem-${key.replaceAll("_", "-")}`).value).trim() !== "");
+  const valid = filled && Object.entries(payload).every(([key, value]) => key === "enabled" || Number.isInteger(value))
     && payload.minimum_players >= 2 && payload.maximum_players <= 9 && payload.minimum_players <= payload.maximum_players
     && payload.minimum_buy_in >= 1 && payload.minimum_buy_in <= payload.maximum_buy_in && payload.maximum_buy_in <= 99999
     && payload.daily_start_limit >= 1 && payload.daily_start_limit <= 100
     && payload.signup_timeout_seconds >= 10 && payload.signup_timeout_seconds <= 3600
     && payload.action_timeout_seconds >= 10 && payload.action_timeout_seconds <= 3600
     && payload.small_blind_percent >= 1 && payload.small_blind_percent < payload.big_blind_percent && payload.big_blind_percent <= 100
-    && payload.rake_percent >= 0 && payload.rake_percent <= 100;
+    && payload.rake_percent >= 0 && payload.rake_percent <= 100
+    && payload.brawl_minimum_buy_in >= 1 && payload.brawl_minimum_buy_in <= payload.brawl_maximum_buy_in && payload.brawl_maximum_buy_in <= 99999
+    && payload.brawl_daily_start_limit >= 1 && payload.brawl_daily_start_limit <= 100
+    && payload.brawl_blind_increase_hands >= 1 && payload.brawl_blind_increase_hands <= 100
+    && payload.deathmatch_daily_start_limit >= 1 && payload.deathmatch_daily_start_limit <= 100
+    && payload.brawl_max_hands >= 0 && payload.brawl_max_hands <= 100
+    && payload.brawl_small_blind_percent >= 1 && payload.brawl_small_blind_percent <= 99
+    && payload.brawl_big_blind_percent >= 2 && payload.brawl_big_blind_percent <= 100
+    && payload.brawl_action_timeout_seconds >= 10 && payload.brawl_action_timeout_seconds <= 3600
+    && payload.brawl_timeout_kick_threshold >= 0 && payload.brawl_timeout_kick_threshold <= 10
+    && payload.brawl_exit_penalty_percent >= 0 && payload.brawl_exit_penalty_percent <= 100
+    && payload.brawl_small_blind_percent < payload.brawl_big_blind_percent && payload.brawl_big_blind_percent <= 100;
   if (!valid) {
     setResult("德州扑克设置范围无效，请检查人数、带入、时限与盲注比例", "error");
     return;

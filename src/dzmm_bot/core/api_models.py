@@ -1505,6 +1505,8 @@ class GameplayParticipantResponse(ApiModel):
     retired_at_round: int | None = None
     hearts: int | None = None
 
+    consecutive_timeouts: int = 0
+
 
 class GameplaySummaryResponse(ApiModel):
     group_chat_id: UUID

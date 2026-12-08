@@ -8,6 +8,7 @@
 <p id="notice" class="status" role="status" aria-live="polite" hidden></p>
 <section class="box"><h2>挑战设置</h2><p>开启后，首次入职的新人参加本轮挑战。任务文案、时限和奖励保存后用于新入职玩家，已有玩家保留原时限和奖励。原2-2「记忆考核」替换为「认识股市」：已完成的保留进度和奖励，未完成的改做新任务。</p>
 <form id="settings-form"><div class="checks"><label><input id="enabled" type="checkbox"> 开启新手挑战</label><label><input id="welcome_enabled" type="checkbox"> 入群欢迎</label><label><input id="guide_enabled" type="checkbox"> 日常操作引导</label></div>
+<label>用户名屏蔽词（每行一个）<textarea id="blocked_name_prefixes" rows="4" maxlength="6598" aria-describedby="blocked-name-help"></textarea></label><p id="blocked-name-help">按员工名字或已知平台昵称的开头匹配，忽略首尾空格和英文大小写。最多100项，每项1–64字；留空关闭名字屏蔽。命中后不发送新手欢迎、不新开挑战；已有挑战暂停任务记录、奖励和引导，保留原进度及已发奖励。保存后立即生效。</p>
 <p>任务完成提醒始终发到群里，并附下一步任务指引；关闭日常操作引导或玩家个人提醒不会关闭完成回执中的指引。群内操作在当前群提醒，私聊完成后发回入职群；暗网交易和游戏结算优先发到对应的播报群、游戏群。后台补发同样发送群内提醒。</p>
 <div class="fields"><label>挑战时长（小时）<input id="hours" type="number" min="1" max="8760" required></label><label>每项任务奖励<input id="task_reward" type="number" min="0" max="99999" required></label><label>每阶段奖励<input id="stage_reward" type="number" min="0" max="99999" required></label><label>限时毕业奖励<input id="graduation_reward" type="number" min="0" max="99999" required></label><label>毕业称号（有效期一个月）<input id="title" type="text" maxlength="64" required></label></div>
 <label>欢迎文案<textarea id="welcome_text" maxlength="1200" required></textarea></label><p>可用变量 <code>{name}</code> 昵称、<code>{hours}</code> 小时、<code>{total}</code> 总奖励、<code>{title}</code> 毕业称号。</p>

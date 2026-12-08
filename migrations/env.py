@@ -9,7 +9,7 @@ from dzmm_bot.core.schema import Base
 
 config = context.config
 if database_url := os.environ.get("DZMM_DATABASE_URL"):
-    config.set_main_option("sqlalchemy.url", database_url)
+    config.set_main_option("sqlalchemy.url", database_url.replace("%", "%%"))
 if config.config_file_name is not None:
     fileConfig(config.config_file_name)
 
