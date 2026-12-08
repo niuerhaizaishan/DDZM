@@ -30959,7 +30959,6 @@ class CoreRepository(BlackjackRepositoryMixin, RelationshipsMixin, ClubRepositor
             income = session.scalar(
                 select(func.coalesce(func.sum(BalanceTransactionRecord.amount), 0)).where(
                     BalanceTransactionRecord.user_id == user_id,
-                    BalanceTransactionRecord.amount > 0,
                     BalanceTransactionRecord.occurred_at >= start,
                     BalanceTransactionRecord.occurred_at < end,
                 )

@@ -11413,7 +11413,7 @@ def test_activity_settings_reject_non_increasing_thresholds(repository):
         )
 
 
-def test_activity_settlement_is_once_and_negative_does_not_reduce_today_income(
+def test_activity_settlement_is_once_and_today_income_includes_expenses(
     repository,
 ):
     from dzmm_bot.core.schema import BEIJING
@@ -11431,7 +11431,7 @@ def test_activity_settlement_is_once_and_negative_does_not_reduce_today_income(
     assert repository.find_user("u1").balance == -3
     assert repository.today_income(
         user.id, datetime(2026, 8, 6, 2, 0, tzinfo=BEIJING)
-    ) == 1
+    ) == -3
     repository.run_daily_jobs(today + timedelta(minutes=1))
     assert repository.find_user("u1").balance == -3
 

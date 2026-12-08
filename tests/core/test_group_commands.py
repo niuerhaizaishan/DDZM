@@ -2975,6 +2975,11 @@ def test_me_alias_shows_balance_level_and_today_income_without_count():
     assert "连续打卡：0 天" in reply
     assert "10" not in reply
 
+    user = repository.find_user("platform-xiaoming")
+    repository.record_balance_change(user.id, -5, "test", received_at)
+    _receive(service, "me-net", "platform-xiaoming", "/我", received_at)
+    assert "今日收益：-2 摸鱼币" in _latest_reply(factory)
+
 
 def test_undercover_group_commands_signup_deal_vote_and_settle():
     from dzmm_bot.core.schema import (
