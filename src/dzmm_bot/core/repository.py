@@ -12250,9 +12250,21 @@ class CoreRepository(RelationshipsMixin, ClubRepositoryMixin, ClubEconomyMixin, 
                 f"/加注 {minimum_raise_target} —— 最低加到本轮总额{minimum_raise_target}"
             )
         if player.stack > 0 and (
-            maximum_target <= game.current_bet or player.raise_open
+            maximum_target <= game.current_bet or player.raise_open or game.mode != "cash"
         ):
             actions.append(f"/全下 —— 投入剩余{player.stack}")
+        timeout_action = "自动弃牌" if to_call else "自动过牌"
+        if game.mode == "cash":
+            actions.append("/退出 —— 放弃本手，已投入筹码不退")
+            return "\n".join(
+                [
+                    f"下一位：{player.seat_number}号 {user.display_name}",
+                    f"底池：{sum(record.total_contribution for record, _ in rows)}{currency}",
+                    f"已投入：{player.street_contribution} | 需补齐：{to_call}",
+                    *actions,
+                    f"请在{game.action_timeout_seconds_snapshot}秒内行动；超时将{timeout_action}。",
+                ]
+            )
         street_name = {
             "preflop": "翻牌前",
             "flop": "翻牌",
@@ -12262,16 +12274,12 @@ class CoreRepository(RelationshipsMixin, ClubRepositoryMixin, ClubEconomyMixin, 
         actions.extend(
             (
                 "/弃牌 —— 放弃本手，已投入筹码不退",
-                (f"/退出 —— 离桌，扣原始带入{game.brawl_exit_penalty_percent_snapshot}%（不足则扣完剩余筹码）"
-                 if game.mode in {"brawl", "deathmatch"} else "/退出 —— 效果与弃牌相同"),
+                f"/退出 —— 离桌，扣原始带入{game.brawl_exit_penalty_percent_snapshot}%（不足则扣完剩余筹码）",
             )
         )
-        timeout_action = "自动弃牌" if to_call else "自动过牌"
         return (
-            (f"【轮到行动｜{street_name}】\n" if game.mode == "cash"
-             else f"【{self._texas_mode_label(game)}｜{street_name}｜轮到行动】\n")
-            + (f"盲注按带入 {game.brawl_small_blind_percent_snapshot}%/{game.brawl_big_blind_percent_snapshot}%（本桌 {game.small_blind_amount}/{game.big_blind_amount}），不涨盲、无前注｜自由加注（+1也可）\n" if game.mode != "cash" else "")
-            +
+            f"【{self._texas_mode_label(game)}｜{street_name}｜轮到行动】\n"
+            f"盲注按带入 {game.brawl_small_blind_percent_snapshot}%/{game.brawl_big_blind_percent_snapshot}%（本桌 {game.small_blind_amount}/{game.big_blind_amount}），不涨盲、无前注｜自由加注（+1也可）\n"
             f"当前：轮到 {player.seat_number} 号 {user.display_name}\n\n"
             f"底池：{sum(record.total_contribution for record, _ in rows)}{currency}\n"
             f"本轮最高下注：{game.current_bet}\n"

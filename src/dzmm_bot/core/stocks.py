@@ -526,7 +526,7 @@ class StockExchangeMixin:
                 summary = [
                     f"{user.display_name}，你的摸鱼持仓如下：",
                     f"-总持仓: {total:.2f}{currency}" if complete else "-总持仓: 待补齐",
-                    f"-持仓盈亏: {total - principal:+.2f}{currency}（{Decimal(total - principal) / principal * 100:+.2f}%）" if complete else "-持仓盈亏: 待补齐",
+                    f"-持仓盈亏: {total - principal:+.2f}{currency}（{Decimal(total - principal) / principal * 100:+.2f}%）" if complete and principal else "-持仓盈亏: 待补齐",
                     "-持有股票:",
                 ]
                 return "\n".join(summary + lines + [f"现值为扣除卖出手续费前的金额，卖出收取 {fee_percent_text(settings.sell_fee_percent)}% 手续费，扣费后到账向下取整。"])
