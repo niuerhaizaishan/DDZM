@@ -1,0 +1,78 @@
+{
+  "schema_version": 1,
+  "delivery_target": "formal-card",
+  "submit_listing": false,
+  "projects": {
+    "fishing-sequel": {
+      "root": "gamefy/fishing-sequel",
+      "card_id": "4014516",
+      "site": "https://www.dzmm.ai",
+      "backend": "platform-functions",
+      "build_inputs": ["src", "scripts"],
+      "checks": [
+        ["node", "tests/core.test.mjs"],
+        ["node", "tests/server.test.mjs"],
+        ["node", "tests/collections.test.mjs"],
+        ["node", "tests/presentation.test.mjs"]
+      ],
+      "build": [["node", "scripts/build.mjs"]]
+    },
+    "ghost-merchant": {
+      "root": "ghost-merchant-gamefy",
+      "card_id": "3948030",
+      "site": "https://www.dzmm.ai",
+      "backend": "platform-rt",
+      "build_inputs": ["tools"],
+      "checks": [["node", "--test", "tests/*.test.cjs"]],
+      "build": [["node", "tools/build-room.cjs"]]
+    },
+    "lottery-shop": {
+      "root": "gamefy/lottery-shop",
+      "card_id": "3998805",
+      "site": "https://www.dzmm.ai",
+      "backend": "platform-functions",
+      "checks": [["node", "tests/leaderboard.mjs"]],
+      "build": []
+    },
+    "chess": {
+      "root": "gamefy/chess",
+      "card_id": "3761638",
+      "site": null,
+      "backend": "external",
+      "checks": [["node", "--test", "tests/game.test.mjs"]],
+      "build": []
+    },
+    "doudizhu": {
+      "root": "gamefy/doudizhu",
+      "card_id": "3763357",
+      "site": null,
+      "backend": "external",
+      "checks": [["node", "--test", "tests/*.test.mjs"]],
+      "build": []
+    },
+    "drawguess": {
+      "root": "gamefy/drawguess",
+      "card_id": "3767285",
+      "site": null,
+      "backend": "external",
+      "checks": [["node", "--test", "tests/*.test.mjs"]],
+      "build": []
+    },
+    "club": {
+      "root": "gamefy/club",
+      "card_id": "3799452",
+      "site": null,
+      "backend": "external",
+      "checks": [["node", "--test", "tests/*.test.mjs"]],
+      "build": []
+    },
+    "mistrealm": {
+      "root": "gamefy/mistrealm",
+      "card_id": "3769848",
+      "site": null,
+      "backend": "external",
+      "checks": [["node", "--test", "tests/*.test.mjs"]],
+      "build": []
+    }
+  }
+}

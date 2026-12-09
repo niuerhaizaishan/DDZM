@@ -15,22 +15,22 @@ from dzmm_bot.core.mistrealm_repository import MistrealmError
 from dzmm_bot.core.mistrealm_v3_cards import STARTER_DECKS
 from dzmm_bot.core.schema import MistrealmPlayerRecord as P,MistrealmRatingRecord as R,MistrealmRankedMatchRecord as M,MistrealmSeasonRecord as S
 
-URL=os.environ.get('MISTREALM_RANKED_TEST_DATABASE_URL')
+URL=os.environ.get('MISTREALM_RANKED_TEST_DATABASE_URL') or os.environ.get('MISTREALM_TEST_DATABASE_URL')
 pytestmark=pytest.mark.skipif(not URL,reason='requires disposable MISTREALM_RANKED_TEST_DATABASE_URL')
 NOW=datetime(2026,10,16,4,tzinfo=timezone.utc)
 
 
-def test_ranked_migration_concurrency_and_rollover(monkeypatch):
-    monkeypatch.setenv('DZMM_DATABASE_URL',URL)
-    cfg=Config('alembic.ini');command.stamp(cfg,'20261014_110');command.upgrade(cfg,'20261016_120')
-    engine=create_engine(URL);f=sessionmaker(engine,expire_on_commit=False);repo=CoreRepository(f);decks={}
+def test_ranked_migration_concurrency_and_rollover(monkeypatch, mistrealm_database_url, request):
+    monkeypatch.setenv('DZMM_DATABASE_URL',mistrealm_database_url)
+    cfg=Config('alembic.ini');command.stamp(cfg,'20261014_110');command.upgrade(cfg,'20261019_122')
+    engine=create_engine(mistrealm_database_url);f=sessionmaker(engine,expire_on_commit=False);repo=CoreRepository(f);decks={}
     for uid in ['a','b','c','d']:
         repo.mistrealm_register(uid,uid,None,NOW)
         d=STARTER_DECKS[0];decks[uid]=UUID(repo.mistrealm_save_deck(uid,None,d['name'],d['faction'],d['leader'],d['counts'],NOW,3)['id'])
     # Preference survives fresh sessions; the additive migration keeps existing decks.
     for uid in decks:assert repo.mistrealm_decks(uid,NOW,3)['selected_deck_id']==str(decks[uid])
     command.downgrade(cfg,'20261016_119')
-    command.upgrade(cfg,'20261016_120')
+    command.upgrade(cfg,'20261019_122')
     for uid in decks:
         assert repo.mistrealm_decks(uid,NOW,3)['selected_deck_id']==str(decks[uid])
         repo.mistrealm_select_v3_deck(uid,decks[uid],NOW)
@@ -87,6 +87,6 @@ def test_ranked_migration_concurrency_and_rollover(monkeypatch):
     command.downgrade(cfg,'20261016_118')
     assert 'mistrealm_ratings' not in inspect(engine).get_table_names()
     with engine.connect() as c:assert list(c.execute(text('select platform_uid,name from mistrealm_players order by platform_uid')))==original
-    command.upgrade(cfg,'20261016_120')
+    command.upgrade(cfg,'20261019_122')
     with f() as s:assert all(p.queue_mode=='casual' for p in s.scalars(select(P)))
     engine.dispose()

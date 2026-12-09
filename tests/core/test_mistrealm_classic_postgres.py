@@ -13,17 +13,17 @@ from dzmm_bot.core.repository import CoreRepository
 from dzmm_bot.core.schema import MistrealmSeatRecord as Seat, MistrealmRoomRecord as Room
 from dzmm_bot.core.mistrealm_classic_cards import STARTER_DECKS
 
-URL=os.environ.get('MISTREALM_CLASSIC_TEST_DATABASE_URL')
+URL=os.environ.get('MISTREALM_CLASSIC_TEST_DATABASE_URL') or os.environ.get('MISTREALM_TEST_DATABASE_URL')
 pytestmark=pytest.mark.skipif(not URL,reason='requires disposable Classic PostgreSQL')
 NOW=datetime(2026,10,15,tzinfo=timezone.utc)
 
 
-def test_migrations_concurrent_pairing_and_saved_snapshot(monkeypatch):
-    assert '127.0.0.1:18746/mistrealm_classic_test' in URL
-    monkeypatch.setenv('DZMM_DATABASE_URL',URL)
+def test_migrations_concurrent_pairing_and_saved_snapshot(monkeypatch, mistrealm_database_url, request):
+    monkeypatch.setenv('DZMM_DATABASE_URL',mistrealm_database_url)
     config=Config('alembic.ini');command.stamp(config,'20261014_110')
-    command.upgrade(config,'20261015_112');command.upgrade(config,'20261015_113')
-    engine=create_engine(URL);factory=sessionmaker(engine,expire_on_commit=False);repo=CoreRepository(factory)
+    command.upgrade(config,'20261019_122')
+    engine=create_engine(mistrealm_database_url);factory=sessionmaker(engine,expire_on_commit=False);repo=CoreRepository(factory)
+    request.addfinalizer(engine.dispose)
     decks={}
     for uid in ['a','b','c','d']:
         repo.mistrealm_register(uid,uid,None,NOW)

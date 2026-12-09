@@ -18,12 +18,13 @@ URL=os.environ.get('MISTREALM_TEST_DATABASE_URL')
 pytestmark=pytest.mark.skipif(not URL,reason='requires disposable PostgreSQL MISTREALM_TEST_DATABASE_URL')
 NOW=datetime(2026,10,15,tzinfo=timezone.utc)
 
-def test_migration_and_concurrent_seats(monkeypatch):
-    monkeypatch.setenv('DZMM_DATABASE_URL',URL)
+def test_migration_and_concurrent_seats(monkeypatch, mistrealm_database_url, request):
+    monkeypatch.setenv('DZMM_DATABASE_URL',mistrealm_database_url)
     config=Config('alembic.ini')
     command.stamp(config,'20261014_110')
-    command.upgrade(config,'20261016_120')
-    engine=create_engine(URL)
+    command.upgrade(config,'20261019_122')
+    engine=create_engine(mistrealm_database_url)
+    request.addfinalizer(engine.dispose)
     repo=CoreRepository(sessionmaker(engine,expire_on_commit=False))
     for uid in ['a','b','c','d']:
         repo.mistrealm_register(uid,uid,None,NOW)

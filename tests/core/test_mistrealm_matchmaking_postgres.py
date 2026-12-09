@@ -19,12 +19,13 @@ pytestmark=pytest.mark.skipif(not URL,reason='requires disposable PostgreSQL')
 NOW=datetime(2026,10,15,tzinfo=timezone.utc)
 
 
-def test_pairing_and_cancellation_races(monkeypatch):
-    monkeypatch.setenv('DZMM_DATABASE_URL',URL)
+def test_pairing_and_cancellation_races(monkeypatch, mistrealm_database_url, request):
+    monkeypatch.setenv('DZMM_DATABASE_URL',mistrealm_database_url)
     config=Config('alembic.ini')
     command.stamp(config,'20261014_110')
-    command.upgrade(config,'20261016_120')
-    engine=create_engine(URL)
+    command.upgrade(config,'20261019_122')
+    engine=create_engine(mistrealm_database_url)
+    request.addfinalizer(engine.dispose)
     factory=sessionmaker(engine,expire_on_commit=False)
     repo=CoreRepository(factory)
     for uid in ['a','b','c','d','e','f','g']:

@@ -30,3 +30,8 @@ gamefy-workstation/publish/art.js
 output/imagegen/mistrealm-expedition/masters/
 outputs/mistrealm-3.19.0-release/
 gamefy/mistrealm/.dzmm/
+
+# Workstation credentials and transient browser state.
+imagegen.local.json
+.tmp_ego/
+.deepseek-harness/

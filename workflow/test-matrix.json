@@ -1,0 +1,127 @@
+{
+  "schema_version": 1,
+  "default_python": "python",
+  "modules": {
+    "admin": {
+      "description": "后台管理与运营页面后端测试",
+      "type": "pytest",
+      "paths": [
+        "tests/admin"
+      ],
+      "requires_postgres": false
+    },
+    "core": {
+      "description": "核心服务与业务规则测试",
+      "type": "pytest",
+      "paths": [
+        "tests/core"
+      ],
+      "requires_postgres": true
+    },
+    "ai": {
+      "description": "AI Worker 与相关服务测试",
+      "type": "pytest",
+      "paths": [
+        "tests/ai"
+      ],
+      "requires_postgres": false
+    },
+    "browser": {
+      "description": "浏览器 Worker 测试",
+      "type": "pytest",
+      "paths": [
+        "tests/browser"
+      ],
+      "requires_postgres": false
+    },
+    "deploy": {
+      "description": "部署与打包配置测试",
+      "type": "pytest",
+      "paths": [
+        "tests/deploy"
+      ],
+      "requires_postgres": false
+    },
+    "runtime": {
+      "description": "公共运行时测试",
+      "type": "pytest",
+      "paths": [
+        "tests/runtime"
+      ],
+      "requires_postgres": false
+    },
+    "uno": {
+      "description": "UNO 小游戏后端测试",
+      "type": "pytest",
+      "paths": [
+        "tests/uno"
+      ],
+      "requires_postgres": false
+    },
+    "feiye": {
+      "description": "Feiye 模块测试",
+      "type": "pytest",
+      "paths": [
+        "tests/feiye"
+      ],
+      "requires_postgres": false
+    },
+    "gamefy-chess": {
+      "description": "象棋小游戏前端模块",
+      "type": "npm",
+      "workdir": "gamefy/chess",
+      "commands": [
+        [
+          "npm",
+          "test"
+        ],
+        [
+          "npm",
+          "run",
+          "build"
+        ]
+      ]
+    },
+    "gamefy-fishing-sequel": {
+      "description": "钓鱼续作小游戏前端模块",
+      "type": "npm",
+      "workdir": "gamefy/fishing-sequel",
+      "commands": [
+        [
+          "npm",
+          "test"
+        ],
+        [
+          "npm",
+          "run",
+          "build"
+        ]
+      ]
+    },
+    "workflow": {
+      "description": "Codex workflow behavior checks",
+      "type": "pytest",
+      "paths": [
+        "tests/workflow"
+      ],
+      "requires_postgres": false
+    },
+    "postgres": {
+      "description": "Isolated PostgreSQL race and migration checks",
+      "type": "pytest",
+      "paths": [
+        "tests/core/test_mistrealm_postgres.py",
+        "tests/core/test_mistrealm_matchmaking_postgres.py"
+      ],
+      "requires_postgres": true
+    },
+    "full": {
+      "description": "All repository tests",
+      "type": "pytest",
+      "paths": [
+        "tests"
+      ],
+      "requires_postgres": true
+    }
+  }
+}
