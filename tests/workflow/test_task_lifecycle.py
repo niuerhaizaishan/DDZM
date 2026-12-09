@@ -184,3 +184,26 @@ function global:gh {{
     assert result.returncode == 0, result.stderr
     calls = [json.loads(line) for line in audit.read_text(encoding='utf-8-sig').splitlines()]
     assert '--draft' in next(call for call in calls if 'create' in call)
+
+
+@pytest.mark.parametrize('matching_url', [True, False])
+def test_database_stop_clears_only_its_own_connection_variable(project, matching_url):
+    _, config, value = project
+    value['test_environment'] = {'env_id': 'test', 'ssh_alias': 'test-only'}
+    config.write_text(json.dumps(value), encoding='utf-8')
+    run = Path(value['automation_root']) / 'runs/test-task'
+    run.mkdir(parents=True)
+    url = 'postgresql://test-only@127.0.0.1:60000/ddzm_test_0123456789abcdef'
+    manifest = {'database': 'ddzm_test_0123456789abcdef', 'ssh_alias': 'test-only',
+                'port': 60000, 'tunnel_pid': 0, 'url': url}
+    (run / 'postgres.local.json').write_text(json.dumps(manifest), encoding='utf-8')
+    existing = url if matching_url else 'postgresql://separate-test-connection'
+    command = ("function global:ssh { $global:LASTEXITCODE=0 }; "
+               f"$env:MISTREALM_TEST_DATABASE_URL='{existing}'; "
+               f"& '{SCRIPTS / 'isolated-postgres.ps1'}' -LocalConfigPath '{config}' -TaskId test-task -Stop; "
+               "Write-Output ('remaining=' + $env:MISTREALM_TEST_DATABASE_URL)")
+    result = subprocess.run([SHELL, '-NoProfile', '-Command', command], capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    assert not (run / 'postgres.local.json').exists()
+    remaining = next(line for line in result.stdout.splitlines() if line.startswith('remaining='))
+    assert remaining == 'remaining=' + ('' if matching_url else existing)

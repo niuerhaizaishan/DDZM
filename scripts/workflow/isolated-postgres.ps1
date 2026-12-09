@@ -28,7 +28,9 @@ function Remove-TestDatabase($Manifest) {
 
 if ($Stop) {
     if (Test-Path -LiteralPath $manifestPath) {
-        Remove-TestDatabase (Read-JsonFile $manifestPath)
+        $recorded = Read-JsonFile $manifestPath
+        Remove-TestDatabase $recorded
+        if ($env:MISTREALM_TEST_DATABASE_URL -eq $recorded.url) { $env:MISTREALM_TEST_DATABASE_URL = $null }
         Remove-Item -LiteralPath $manifestPath
     }
     Write-Output 'Isolated PostgreSQL stopped and removed.'
@@ -47,6 +49,8 @@ $listener.Stop()
 $manifest = [PSCustomObject]@{ database=$database; ssh_alias=$sshAlias; port=$port; tunnel_pid=0;
     url="postgresql+psycopg://${database}:${password}@127.0.0.1:${port}/$database" }
 Write-JsonAtomic $manifestPath $manifest
+$previousDatabaseUrl = $env:MISTREALM_TEST_DATABASE_URL
+$previousDatabaseName = $env:DDZM_ISOLATED_DATABASE
 try {
     $sql = "CREATE ROLE $database LOGIN PASSWORD '$password';`nALTER ROLE $database SET statement_timeout = '30s';`nALTER ROLE $database SET lock_timeout = '10s';`nALTER ROLE $database SET idle_in_transaction_session_timeout = '60s';`nCREATE DATABASE $database OWNER $database;"
     $sql | & ssh -o BatchMode=yes -o ConnectTimeout=10 $sshAlias 'sudo -n -u postgres psql -v ON_ERROR_STOP=1' 2>&1 | Out-Null
@@ -69,4 +73,7 @@ try {
     Remove-TestDatabase $manifest
     Remove-Item -LiteralPath $manifestPath
     throw
+} finally {
+    $env:MISTREALM_TEST_DATABASE_URL = $previousDatabaseUrl
+    $env:DDZM_ISOLATED_DATABASE = $previousDatabaseName
 }
