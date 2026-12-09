@@ -31,8 +31,9 @@ if ($rev.dirty_count -gt 0) {
 }
 
 $verification = Read-JsonFile -Path $paths.VerifySummaryJson
-if ($verification.status -ne 'passed' -or $verification.dirty -or $verification.tree_sha -ne $rev.tree_sha -or -not @($verification.results | Where-Object { $_.module -eq 'full' -and $_.status -eq 'passed' }).Count) {
-    throw 'Publish requires passed verification of the current clean tree.'
+$fullChecks = @($verification.results | Where-Object { $_.module -eq 'full' -and $_.exit_code -eq 0 })
+if ($verification.status -notin @('passed', 'partial') -or $verification.dirty -or $verification.tree_sha -ne $rev.tree_sha -or $fullChecks.Count -eq 0) {
+    throw 'Publish requires completed full verification of the current clean tree. Resolve failures and blocked checks first.'
 }
 
 # Verify acceptance matches current code tree
@@ -63,6 +64,15 @@ $titleToUse = if (-not [string]::IsNullOrWhiteSpace($PrTitle)) { $PrTitle } else
 $bodyPath = if (-not [string]::IsNullOrWhiteSpace($PrBodyFile)) { $PrBodyFile } else { $paths.PrMd }
 if (-not (Test-Path -LiteralPath $bodyPath)) {
     throw "PR body file not found: $bodyPath. Generate pr.md from workflow/templates/pr.md first."
+}
+
+# Keep skipped checks visible to reviewers in the draft PR.
+if ($verification.status -eq 'partial') {
+    $counts = $fullChecks[0].counts
+    $body = [System.IO.File]::ReadAllText($bodyPath, $script:Utf8NoBom)
+    $body += "`n`n## Verification coverage`n`nFull verification completed with partial coverage. Passed: $($counts.passed), failed: $($counts.failures), errors: $($counts.errors), skipped: $($counts.skipped). Skipped checks remain unverified.`n"
+    $bodyPath = Join-Path $paths.RunDir 'pr-with-verification.md'
+    if (-not $DryRun) { Write-TextUtf8 -Path $bodyPath -Text $body }
 }
 
 $forkOwner = ($cfg.git.fork_repo -split '/')[0]

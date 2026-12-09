@@ -70,4 +70,3 @@ try {
     Remove-Item -LiteralPath $manifestPath
     throw
 }
-

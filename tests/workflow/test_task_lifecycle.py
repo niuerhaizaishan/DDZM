@@ -125,3 +125,62 @@ def test_windows_powershell_records_successful_creation(project):
                              '-Slug', 'legacy', '-Title', 'Legacy task'], capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
     assert (Path(value['automation_root']) / 'runs/legacy-task/task.json').exists()
+
+
+def test_acceptance_rejects_replaced_shared_deployment(project):
+    _, config, value = project
+    assert create(config).returncode == 0
+    value['test_environment'] = {'deploy_root': '/opt/example-test', 'ssh_alias': 'test-only'}
+    config.write_text(json.dumps(value), encoding='utf-8')
+    run = Path(value['automation_root']) / 'runs/test-task'
+    wt = Path(value['worktrees_root']) / 'test-task/DDZM'
+    tree = subprocess.check_output(['git', '-C', str(wt), 'rev-parse', 'HEAD^{tree}'], text=True).strip()
+    (run / 'release.json').write_text(json.dumps({'deployed': True, 'tree_sha': tree, 'release_id': 'candidate'}), encoding='utf-8')
+    proof = run / 'proof.txt'
+    proof.write_text('Executed browser scenario', encoding='utf-8')
+    command = ("function global:ssh { $global:LASTEXITCODE=0; '/opt/example-test/releases/replaced' }; "
+               f"& '{SCRIPTS / 'accept-test.ps1'}' -LocalConfigPath '{config}' -TaskId test-task "
+               f"-Passed $true -Checks 'observed' -EvidencePaths '{proof}'")
+    result = subprocess.run([SHELL, '-NoProfile', '-Command', command], capture_output=True, text=True)
+    assert result.returncode != 0
+    assert not (run / 'acceptance.json').exists()
+
+
+def test_pr_requires_full_verification_and_defaults_to_draft(project):
+    _, config, value = project
+    assert create(config).returncode == 0
+    value['git'].update(fork_remote='fork', upstream_remote='origin')
+    config.write_text(json.dumps(value), encoding='utf-8')
+    run = Path(value['automation_root']) / 'runs/test-task'
+    wt = Path(value['worktrees_root']) / 'test-task/DDZM'
+    for remote, repo in [('fork', 'niuerhaizaishan/DDZM'), ('origin', 'Czl0411/DDZM')]:
+        subprocess.run(['git', '-C', str(wt), 'remote', 'add', remote, f'https://github.com/{repo}.git'], check=True)
+    tree = subprocess.check_output(['git', '-C', str(wt), 'rev-parse', 'HEAD^{tree}'], text=True).strip()
+    summary = {'status': 'passed', 'dirty': False, 'tree_sha': tree, 'results': [{'module': 'workflow', 'status': 'passed'}]}
+    (run / 'checks').mkdir(exist_ok=True)
+    verify_path = run / 'checks/verify-summary.json'
+    verify_path.write_text(json.dumps(summary), encoding='utf-8')
+    (run / 'pr.md').write_text('Task change and verification', encoding='utf-8')
+    denied = run_script('publish-pr.ps1', config, '-TaskId', 'test-task', '-SkipTestAcceptance', '-DryRun')
+    assert denied.returncode != 0
+    summary['results'] = [{'module': 'full', 'status': 'passed', 'exit_code': 0}]
+    verify_path.write_text(json.dumps(summary), encoding='utf-8')
+    audit = run / 'gh-arguments.jsonl'
+    real_git = shutil.which('git').replace("'", "''")
+    command = f"""
+function global:git {{
+    if ($args -contains 'push') {{ $global:LASTEXITCODE=0; return }}
+    & '{real_git}' @args
+    $global:LASTEXITCODE=$LASTEXITCODE
+}}
+function global:gh {{
+    ConvertTo-Json -InputObject @($args) -Compress | Add-Content -LiteralPath '{audit}'
+    $global:LASTEXITCODE=0
+    if ($args -contains 'list') {{ '[]' }} else {{ 'https://github.com/example/repo/pull/1' }}
+}}
+& '{SCRIPTS / 'publish-pr.ps1'}' -LocalConfigPath '{config}' -TaskId test-task -SkipTestAcceptance
+"""
+    result = subprocess.run([SHELL, '-NoProfile', '-Command', command], capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    calls = [json.loads(line) for line in audit.read_text(encoding='utf-8-sig').splitlines()]
+    assert '--draft' in next(call for call in calls if 'create' in call)
