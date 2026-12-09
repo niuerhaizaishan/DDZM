@@ -56,14 +56,15 @@ from .mistrealm_expedition_repository import MistrealmExpeditionMixin
 class MistrealmRepositoryMixin(MistrealmSocialMixin, MistrealmRankedMixin, MistrealmProfileMixin, MistrealmExpeditionMixin):
     @staticmethod
     def _mr_player(session, uid):
-        p = session.scalar(select(Player).where(Player.platform_uid == uid).with_for_update())
+        # Keep player writes serialized while allowing history and receipt foreign-key checks.
+        p = session.scalar(select(Player).where(Player.platform_uid == uid).with_for_update(key_share=True))
         if p is None:
             raise MistrealmError("请先登记玩家", 401)
         return p
 
     def mistrealm_register(self, uid, name, avatar, now):
         with self._session() as session:
-            p = session.scalar(select(Player).where(Player.platform_uid == uid).with_for_update())
+            p = session.scalar(select(Player).where(Player.platform_uid == uid).with_for_update(key_share=True))
             if p is None:
                 try:
                     with session.begin_nested():
@@ -586,10 +587,10 @@ class MistrealmRepositoryMixin(MistrealmSocialMixin, MistrealmRankedMixin, Mistr
                 gap=func.abs(Player.queue_snapshot['ranked']['rating'].as_integer()-score)
                 candidates=candidates.where(Player.queue_snapshot['ranked']['season'].as_integer()==season.id,
                     gap<=search_radius((now-p.queued_at).total_seconds())).order_by(gap,Player.queued_at,Player.id)
-                candidate=next((other for other in session.scalars(candidates.with_for_update(skip_locked=True).limit(20))
+                candidate=next((other for other in session.scalars(candidates.with_for_update(key_share=True,skip_locked=True).limit(20))
                     if abs(other.queue_snapshot['ranked']['rating']-score)<=search_radius((now-other.queued_at).total_seconds())),None)
             else:
-                candidate=session.scalar(candidates.order_by(Player.queued_at,Player.id).with_for_update(skip_locked=True).limit(1))
+                candidate=session.scalar(candidates.order_by(Player.queued_at,Player.id).with_for_update(key_share=True,skip_locked=True).limit(1))
             if candidate is None:
                 if rules_version == 3 and ms(now)-ms(p.queued_at) >= bots.MATCH_WAIT_MS:
                     state = bots.new_match(uid, deepcopy(p.queue_snapshot), ms(now), SystemRandom())

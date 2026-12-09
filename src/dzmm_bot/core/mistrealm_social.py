@@ -39,7 +39,7 @@ def profile(p):
 class MistrealmSocialMixin:
     def _social_pair(self,session,uid,target):
         # Lock both players in stable order; serializes reverse invites and acceptance.
-        players=list(session.scalars(select(Player).where(Player.platform_uid.in_([uid,target])).order_by(Player.id).with_for_update().execution_options(populate_existing=True)))
+        players=list(session.scalars(select(Player).where(Player.platform_uid.in_([uid,target])).order_by(Player.id).with_for_update(key_share=True).execution_options(populate_existing=True)))
         if uid==target: fail('不能对自己进行此操作')
         if len(players)!=2: fail('玩家不存在',404)
         me=next(p for p in players if p.platform_uid==uid)

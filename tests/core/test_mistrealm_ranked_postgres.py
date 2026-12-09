@@ -10,10 +10,11 @@ from alembic import command
 from alembic.config import Config
 from sqlalchemy import create_engine,select,func,text,inspect
 from sqlalchemy.orm import sessionmaker
+from sqlalchemy.exc import OperationalError
 from dzmm_bot.core.repository import CoreRepository
 from dzmm_bot.core.mistrealm_repository import MistrealmError
 from dzmm_bot.core.mistrealm_v3_cards import STARTER_DECKS
-from dzmm_bot.core.schema import MistrealmPlayerRecord as P,MistrealmRatingRecord as R,MistrealmRankedMatchRecord as M,MistrealmSeasonRecord as S
+from dzmm_bot.core.schema import MistrealmPlayerRecord as P,MistrealmRatingRecord as R,MistrealmRankedMatchRecord as M,MistrealmSeasonRecord as S,MistrealmHistoryRecord as H
 
 URL=os.environ.get('MISTREALM_RANKED_TEST_DATABASE_URL') or os.environ.get('MISTREALM_TEST_DATABASE_URL')
 pytestmark=pytest.mark.skipif(not URL,reason='requires disposable MISTREALM_RANKED_TEST_DATABASE_URL')
@@ -27,6 +28,21 @@ def test_ranked_migration_concurrency_and_rollover(monkeypatch, mistrealm_databa
     for uid in ['a','b','c','d']:
         repo.mistrealm_register(uid,uid,None,NOW)
         d=STARTER_DECKS[0];decks[uid]=UUID(repo.mistrealm_save_deck(uid,None,d['name'],d['faction'],d['leader'],d['counts'],NOW,3)['id'])
+    # Player updates remain exclusive, while related-row FK checks can proceed.
+    with f.begin() as holder:
+        repo._mr_player(holder,'a')
+        with pytest.raises(OperationalError) as blocked:
+            with f.begin() as challenger:
+                challenger.execute(text("SET LOCAL lock_timeout = '100ms'"))
+                repo._mr_player(challenger,'a')
+        assert blocked.value.orig.sqlstate=='55P03'
+    with f.begin() as holder:
+        me,_=repo._social_pair(holder,'a','b')
+        with f() as writer:
+            writer.execute(text("SET LOCAL lock_timeout = '100ms'"))
+            writer.add(H(match_id=uuid4(),player_id=me.id,finished_at=NOW,seat=0,summary={},actions=[]))
+            writer.flush()
+            writer.rollback()
     # Preference survives fresh sessions; the additive migration keeps existing decks.
     for uid in decks:assert repo.mistrealm_decks(uid,NOW,3)['selected_deck_id']==str(decks[uid])
     command.downgrade(cfg,'20261016_119')
@@ -56,18 +72,36 @@ def test_ranked_migration_concurrency_and_rollover(monkeypatch, mistrealm_databa
         users=[s.get(P,p).platform_uid for p in [m.player_a,m.player_b]]
     room=repo.mistrealm_view(UUID(room_id),users[0],NOW)
     barrier=Barrier(2)
+    room_lock_barrier=Barrier(2)
+    original_room_lock=repo._mr_room
+    def synchronized_room_lock(session, target_room):
+        # Both requests retain their player locks before competing for the room.
+        room_lock_barrier.wait(timeout=10)
+        return original_room_lock(session,target_room)
+    request_ids={uid:uuid4() for uid in users}
     def concede(uid):
         barrier.wait()
-        try:return repo.mistrealm_action(UUID(room_id),uid,UUID(room['match_id']),room['state']['version'],uuid4(),'concede',{},NOW)
+        try:return repo.mistrealm_action(UUID(room_id),uid,UUID(room['match_id']),room['state']['version'],request_ids[uid],'concede',{},NOW)
         except (MistrealmError,ValueError):return None
-    with ThreadPoolExecutor(2) as pool:results=list(pool.map(concede,users))
+    with monkeypatch.context() as concurrent_requests:
+        concurrent_requests.setattr(repo,'_mr_room',synchronized_room_lock)
+        with ThreadPoolExecutor(2) as pool:results=list(pool.map(concede,users))
     assert any(results)
+    succeeded=next(uid for uid,result in zip(users,results) if result is not None)
+    replay=repo.mistrealm_action(UUID(room_id),succeeded,UUID(room['match_id']),room['state']['version'],request_ids[succeeded],'concede',{},NOW+timedelta(seconds=1))
+    assert replay==results[users.index(succeeded)]
     with f() as s:
         a=s.get(M,UUID(room['match_id']))
-        assert a.finished_at and sum(a.result['deltas'])==0
+        assert a.finished_at==NOW and sum(a.result['deltas'])==0
+        assert a.result==replay['state']['ranked']['result']
         values=list(s.scalars(select(R).where(R.player_id.in_([a.player_a,a.player_b]))))
         assert sum(r.wins for r in values)==1 and sum(r.losses for r in values)==1
         assert sum(r.rating for r in values)==2000
+        histories=list(s.scalars(select(H).where(H.match_id==UUID(room['match_id']))))
+        assert {history.player_id for history in histories}=={a.player_a,a.player_b}
+        assert len(histories)==2
+        assert all(history.summary['winner']==a.result['winner'] for history in histories)
+        assert all(history.summary['ranked']['result']==a.result for history in histories)
     # Concurrent readers do not grant an unfinished season early or duplicate rewards.
     with f.begin() as s:s.get(S,1).ends_at=NOW+timedelta(seconds=1)
     later=NOW+timedelta(seconds=2)
