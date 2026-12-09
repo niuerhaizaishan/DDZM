@@ -78,3 +78,16 @@ def test_real_npm_command_starts_on_windows(checkout, tmp_path):
     matrix = {'modules': {'npm': {'type': 'npm', 'workdir': '.', 'commands': [['npm', '--version']]}}}
     result = verify.verify(checkout, tmp_path / 'checks', ['npm'], matrix)
     assert result['status'] == 'passed'
+
+
+def test_checkout_source_takes_precedence_over_editable_install(checkout, tmp_path, monkeypatch):
+    current = checkout / 'src/example_package'
+    current.mkdir(parents=True)
+    (current / '__init__.py').write_text('value = "current"\n', encoding='utf-8')
+    previous = tmp_path / 'previous/example_package'
+    previous.mkdir(parents=True)
+    (previous / '__init__.py').write_text('value = "previous"\n', encoding='utf-8')
+    monkeypatch.setenv('PYTHONPATH', str(previous.parent))
+    (checkout / 'test_value.py').write_text('from example_package import value\ndef test_value():\n    assert value == "current"\n', encoding='utf-8')
+    matrix = {'modules': {'sample': {'type': 'pytest', 'paths': ['test_value.py']}}}
+    assert verify.verify(checkout, tmp_path / 'checks', ['sample'], matrix)['status'] == 'passed'

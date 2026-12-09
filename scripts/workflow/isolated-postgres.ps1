@@ -48,7 +48,7 @@ $manifest = [PSCustomObject]@{ database=$database; ssh_alias=$sshAlias; port=$po
     url="postgresql+psycopg://${database}:${password}@127.0.0.1:${port}/$database" }
 Write-JsonAtomic $manifestPath $manifest
 try {
-    $sql = "CREATE ROLE $database LOGIN PASSWORD '$password';`nCREATE DATABASE $database OWNER $database;"
+    $sql = "CREATE ROLE $database LOGIN PASSWORD '$password';`nALTER ROLE $database SET statement_timeout = '30s';`nALTER ROLE $database SET lock_timeout = '10s';`nALTER ROLE $database SET idle_in_transaction_session_timeout = '60s';`nCREATE DATABASE $database OWNER $database;"
     $sql | & ssh -o BatchMode=yes -o ConnectTimeout=10 $sshAlias 'sudo -n -u postgres psql -v ON_ERROR_STOP=1' 2>&1 | Out-Null
     if ($LASTEXITCODE -ne 0) { throw 'Cannot create isolated PostgreSQL database' }
     $tunnel = Start-Process ssh -WindowStyle Hidden -PassThru -RedirectStandardOutput (Join-Path $paths.RunDir 'postgres-tunnel.log') -RedirectStandardError (Join-Path $paths.RunDir 'postgres-tunnel-error.log') -ArgumentList @('-N', '-o', 'BatchMode=yes', '-o', 'ExitOnForwardFailure=yes', '-o', 'ServerAliveInterval=30', '-L', "127.0.0.1:${port}:127.0.0.1:$remotePort", $sshAlias)

@@ -95,6 +95,7 @@ def verify(repo, output, modules, matrix, allow_skip=False):
             command = [shutil.which(command[0]) or command[0], *command[1:]]
             log = output / f'{name}-{index}.log'
             env = {**os.environ, 'PYTHONUTF8': '1', 'PYTHONIOENCODING': 'utf-8'}
+            env['PYTHONPATH'] = str(repo / 'src') + os.pathsep + env.get('PYTHONPATH', '')
             with log.open('w', encoding='utf-8') as stream:
                 try:
                     result = subprocess.run(command, cwd=cwd, env=env, stdout=stream,
