@@ -6,7 +6,7 @@ export interface RoleRule { player_count: number; civilian_count: number; underc
 export interface DurationRule { player_count: number; minimum_seconds: number; maximum_seconds: number }
 export interface MemoryLevel { level: number; answer_length: number; reward: number }
 export interface SettingsMap {
-  'texas-holdem': { enabled: boolean; minimum_players: number; maximum_players: number; minimum_buy_in: number; maximum_buy_in: number; daily_start_limit: number; signup_timeout_seconds: number; action_timeout_seconds: number; small_blind_percent: number; big_blind_percent: number; rake_percent: number };
+  'texas-holdem': { enabled: boolean; minimum_players: number; maximum_players: number; minimum_buy_in: number; maximum_buy_in: number; daily_start_limit: number; signup_timeout_seconds: number; action_timeout_seconds: number; small_blind_percent: number; big_blind_percent: number; rake_percent: number; brawl_daily_start_limit: number; deathmatch_daily_start_limit: number; brawl_max_hands: number; brawl_action_timeout_seconds: number; brawl_timeout_kick_threshold: number; brawl_exit_penalty_percent: number };
   'liar-dice': { enabled: boolean; min_players: number; turn_seconds: number };
   'undercover': { enabled: boolean; vote_seconds: number; whiteboard_win_remaining: number; signup_timeout_minutes: number; roles: RoleRule[] };
   'blame-bomb': { enabled: boolean; signup_timeout_seconds: number; turn_timeout_seconds: number; durations: DurationRule[] };
@@ -33,6 +33,7 @@ export const saveSettings = <K extends RuleGameKey>(key: K, body: SettingsMap[K]
 export interface PublicPlayer { display_name: string; number?: number; state?: string; stack?: number; street_contribution?: number; total_contribution?: number }
 export interface PublicGame {
   group_chat_id: string; group_name: string; game_type: string; game_id: string; state: string; participants: PublicPlayer[];
+  mode?: "cash" | "brawl" | "deathmatch"; hand_number?: number; brawl_max_hands?: number; forfeit_pool?: number; small_blind?: number; big_blind?: number;
   board?: string[]; pot?: number; to_call?: number; current_seat?: number; button_seat?: number; current_speaker_name?: string;
   round_number?: number; current_call?: { count: number; face: number }; responded_count?: number; expected_response_count?: number;
   signup_deadline?: string; action_deadline?: string;

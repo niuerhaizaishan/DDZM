@@ -1,6 +1,6 @@
 # DZMM Admin V2 · Phase 2
 
-采用 [Soybean Admin](https://github.com/soybeanjs/soybean-admin) 的 Vue 3、Naive UI、Pinia、UnoCSS 技术组合与管理工作台结构，按 DZMM 现有接口独立搭建。本阶段负责工程骨架与交互；视觉规范和最终审图由 Antigravity 主导。
+采用 [Soybean Admin](https://github.com/soybeanjs/soybean-admin) 的 Vue 3、Naive UI、Pinia、UnoCSS 技术组合与管理工作台结构，按 DZMM 现有接口独立搭建。Codex 统一负责实现、行为验证与浏览器视觉验收，职责以根目录 AGENTS.md 为准。
 
 ## 本地运行
 
@@ -54,10 +54,10 @@ python admin-web/scripts/phase2_smoke.py
 
 新增路由覆盖入口、history 回退、静态 MIME、缺失资源、构建缺失与路径穿越防护。原有 `/`、`/static/*`、`/api/*`、`/login-console/*` 未调整。
 
-浏览器脚本使用明确模拟的接口响应验证登录、权限、缓存、搜索、旧版桥接、401/409 与主题交互，默认使用已安装的 Windows Chrome（可用 `PHASE0_CHROME` 指定其他 Chromium 路径）。截图与客观宽度数据写入 `output/phase0-browser/`，由 Antigravity 审图；该脚本不代表生产接口可用性验收。
+浏览器脚本使用明确模拟的接口响应验证登录、权限、缓存、搜索、旧版桥接、401/409 与主题交互，默认使用已安装的 Windows Chrome（可用 `PHASE0_CHROME` 指定其他 Chromium 路径）。截图与客观宽度数据写入 `output/phase0-browser/`，由 Codex 审图；该脚本不代表生产接口可用性验收。
 
-Phase 1 使用已构建的 SPA、真实 Chromium 与严格模拟接口校验读写方法、字段及版本头。结果、请求摘要和截图保存在 `output/phase1-browser/`，可通过 `PHASE1_CHROME` 指定浏览器。覆盖 1440 / 390、浅深主题、抽屉、分页、登录归属、图片处理、409、503、空态与定时器释放；截图由 Antigravity 审查，不由脚本判断视觉质量。
+Phase 1 使用已构建的 SPA、真实 Chromium 与严格模拟接口校验读写方法、字段及版本头。结果、请求摘要和截图保存在 `output/phase1-browser/`，可通过 `PHASE1_CHROME` 指定浏览器。覆盖 1440 / 390、浅深主题、抽屉、分页、登录归属、图片处理、409、503、空态与定时器释放；截图由 Codex 审查，不由脚本判断视觉质量。
 
 若 Windows 构建出现系统临时目录清理权限错误，可在当前 PowerShell 进程中将 `TEMP`、`TMP` 指向工作区内可写临时目录，再运行相同构建命令。
 
-Phase 2 的逐游戏覆盖、接口版本约定与文件清单见 [交付记录](../docs/phase2-delivery.md)。浏览器截图和 DOM/请求检查结果写入 `output/phase2-browser/`，由 Antigravity 审图。
+Phase 2 的逐游戏覆盖、接口版本约定与文件清单见 [交付记录](../docs/phase2-delivery.md)。浏览器截图和 DOM/请求检查结果写入 `output/phase2-browser/`，由 Codex 审图。

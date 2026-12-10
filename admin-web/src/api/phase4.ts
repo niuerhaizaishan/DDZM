@@ -7,7 +7,7 @@ import { encode, type Page, type Versioned } from './workbench';
 import { query } from './phase3';
 
 export interface NamedUser extends Data { id: string; name: string; number: number }
-export interface StockDashboard extends Data { version: number; settings: Data; summary: Data; stocks: Data[]; employees: NamedUser[]; holdings: Data[]; orders: Data[]; reports: Data[]; groups: Data[]; funding: Data[]; log: Data[]; benefit_usage: Data[] }
+export interface StockDashboard extends Data { push_group_ids: string[]; quote_push_deliveries: Data[]; version: number; settings: Data; summary: Data; stocks: Data[]; employees: NamedUser[]; holdings: Data[]; orders: Data[]; reports: Data[]; groups: Data[]; funding: Data[]; log: Data[]; benefit_usage: Data[] }
 export interface Naming extends Data { profiles: Data[]; applications: Data[]; available_count: number }
 export interface Relationships extends Data { version: number; settings: Data; users: NamedUser[]; relationships: Data[]; applications: Data[]; intimacy: Data[]; audit: Data[] }
 export interface NewcomerSettings extends Data { settings: Data & {version:number; task_labels:Data; instructions:Data; routes:Data}; task_groups: {name:string;tasks:string[]}[]; task_numbers:Data; available_routes:Data; completion_conditions:Data; groups:Data[] }

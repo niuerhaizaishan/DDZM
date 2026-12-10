@@ -139,6 +139,25 @@
         "tests"
       ],
       "requires_postgres": true
+    },
+    "admin-web": {
+      "description": "新版后台前端规则、类型和构建验证",
+      "type": "npm",
+      "workdir": "admin-web",
+      "commands": [
+        [
+          "pnpm",
+          "test"
+        ],
+        [
+          "pnpm",
+          "typecheck"
+        ],
+        [
+          "pnpm",
+          "build"
+        ]
+      ]
     }
   }
 }

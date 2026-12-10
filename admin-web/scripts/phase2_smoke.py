@@ -41,7 +41,7 @@ def main():
     assert server.started
     stamp = '2026-11-29T14:00:00+08:00'
     settings = {
-        'texas-holdem': dict(enabled=True, minimum_players=2, maximum_players=9, minimum_buy_in=10, maximum_buy_in=1000, daily_start_limit=10, signup_timeout_seconds=120, action_timeout_seconds=60, small_blind_percent=1, big_blind_percent=2, rake_percent=20),
+        'texas-holdem': dict(enabled=True, minimum_players=2, maximum_players=9, minimum_buy_in=10, maximum_buy_in=1000, daily_start_limit=10, signup_timeout_seconds=120, action_timeout_seconds=60, small_blind_percent=1, big_blind_percent=2, rake_percent=20, brawl_minimum_buy_in=50, brawl_maximum_buy_in=200, brawl_daily_start_limit=1, brawl_blind_increase_hands=2, deathmatch_daily_start_limit=1, brawl_max_hands=20, brawl_small_blind_percent=5, brawl_big_blind_percent=10, brawl_action_timeout_seconds=60, brawl_timeout_kick_threshold=3, brawl_exit_penalty_percent=50),
         'liar-dice': dict(enabled=True, min_players=2, turn_seconds=60),
         'undercover': dict(enabled=True, vote_seconds=90, whiteboard_win_remaining=3, signup_timeout_minutes=5, roles=[dict(player_count=i, civilian_count=i-2, undercover_count=1, whiteboard_count=1) for i in range(4,9)]),
         'blame-bomb': dict(enabled=True, signup_timeout_seconds=120, turn_timeout_seconds=30, durations=[dict(player_count=i, minimum_seconds=60, maximum_seconds=180) for i in range(3,9)]),
@@ -129,8 +129,9 @@ def main():
             mutations.append(dict(path=path,method=method,body=body,version=request.headers.get('if-match')))
             if path.endswith('/settings') and '/star-disk/' not in path:
                 key = path.split('/')[3]
-                assert method == 'PATCH' and set(body) == set(settings[key]), (key,body)
-                settings[key] = body
+                compatibility = {'brawl_minimum_buy_in', 'brawl_maximum_buy_in', 'brawl_blind_increase_hands', 'brawl_small_blind_percent', 'brawl_big_blind_percent'} if key == 'texas-holdem' else set()
+                assert method == 'PATCH' and set(body) == set(settings[key]) - compatibility, (key,body)
+                settings[key] = {**settings[key], **body}
                 state['version'] += 1
                 route.fulfill(json=dict(**body,version=state['version']))
                 return
