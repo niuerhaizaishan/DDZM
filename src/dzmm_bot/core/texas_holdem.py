@@ -324,6 +324,7 @@ def apply_betting_action(
     amount: int | None = None,
     *,
     allow_unrestricted_raise: bool = False,
+    minimum_raise_increment: int | None = None,
 ) -> BettingActionResult:
     if round_state.current_seat != seat:
         raise TexasHoldemRuleError("not_your_turn")
@@ -381,7 +382,10 @@ def apply_betting_action(
                 raise TexasHoldemRuleError("raise_too_small")
         else:
             raise_size = target - round_state.current_bet
-            full_raise = allow_unrestricted_raise or raise_size >= round_state.last_full_raise
+            minimum_raise = minimum_raise_increment or round_state.last_full_raise
+            if action == "raise" and minimum_raise_increment and raise_size < minimum_raise:
+                raise TexasHoldemRuleError("raise_too_small")
+            full_raise = allow_unrestricted_raise or raise_size >= minimum_raise
             if not full_raise and committed != player.stack:
                 raise TexasHoldemRuleError("raise_too_small")
             new_current_bet = target

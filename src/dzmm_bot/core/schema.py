@@ -1480,6 +1480,7 @@ class TexasHoldemGameRecord(Base):
     hand_seats: Mapped[list[int] | None] = mapped_column(JSON)
 
     brawl_max_hands_snapshot: Mapped[int] = mapped_column(Integer, default=20, server_default="20", nullable=False)
+    brawl_rules_version: Mapped[int] = mapped_column(Integer, default=1, server_default="0", nullable=False)
     brawl_small_blind_percent_snapshot: Mapped[int] = mapped_column(Integer, default=5, server_default="5", nullable=False)
     brawl_big_blind_percent_snapshot: Mapped[int] = mapped_column(Integer, default=10, server_default="10", nullable=False)
     brawl_action_timeout_seconds_snapshot: Mapped[int] = mapped_column(Integer, default=60, server_default="60", nullable=False)

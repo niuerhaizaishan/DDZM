@@ -2,6 +2,23 @@
   "schema_version": 1,
   "default_python": "python",
   "modules": {
+    "group-games-stock": {
+      "description": "德州、股市、星盘与关联群指令、服务和接口回归",
+      "type": "pytest",
+      "paths": [
+        "tests/core/test_texas_holdem.py",
+        "tests/core/test_stocks.py",
+        "tests/core/test_stock_naming.py",
+        "tests/core/test_star_disk_game.py",
+        "tests/core/test_star_disk_content.py",
+        "tests/core/test_star_disk_timing.py",
+        "tests/core/test_group_commands.py",
+        "tests/core/test_service.py",
+        "tests/core/test_ai_knowledge.py",
+        "tests/core/test_app.py"
+      ],
+      "requires_postgres": true
+    },
     "admin": {
       "description": "后台管理与运营页面后端测试",
       "type": "pytest",

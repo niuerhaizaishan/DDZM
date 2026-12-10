@@ -295,7 +295,7 @@ def _brawl_rows(t, game_id):
 
 
 @pytest.mark.parametrize("mode", ["brawl", "deathmatch"])
-@pytest.mark.parametrize("buy_in,sb,bb", [(50, 3, 5), (100, 5, 10), (200, 10, 20)])
+@pytest.mark.parametrize("buy_in,sb,bb", [(50, 5, 10), (100, 5, 10), (200, 5, 10)])
 def test_percent_blinds_no_ante_across_hands_and_frozen_settings(brawl_table, mode, buy_in, sb, bb):
     t = brawl_table
     t.repo.set_texas_holdem_settings(**replace(t.repo.get_texas_holdem_settings(),
@@ -324,8 +324,8 @@ def test_percent_blinds_no_ante_across_hands_and_frozen_settings(brawl_table, mo
 
 @pytest.mark.parametrize("mode", ["brawl", "deathmatch"])
 @pytest.mark.parametrize("buy_in,sb_percent,bb_percent,expected", [
-    (1, 5, 10, (1, 2)), (2, 5, 10, (1, 2)),
-    (50, 99, 100, (49, 50)), (2, 99, 100, (1, 2)),
+    (1, 5, 10, (5, 10)), (2, 5, 10, (5, 10)),
+    (50, 99, 100, (5, 10)), (2, 99, 100, (5, 10)),
 ])
 def test_brawl_percent_blinds_rounding_caps_and_signup_snapshot(
     brawl_table, mode, buy_in, sb_percent, bb_percent, expected
@@ -581,7 +581,7 @@ def test_brawl_failed_delivery_retries_only_current_live_players(brawl_table):
 
 @pytest.mark.parametrize("command,amount,accepted", [
     ("/德州扑克 乱斗", 100, True), ("/德州扑克 乱斗 50", 50, True),
-    ("/德州扑克 乱斗 200", 200, True), ("/德州扑克 乱斗 49", 49, False),
+    ("/德州扑克 乱斗 200", 200, True), ("/德州扑克 乱斗 49", 49, True),
     ("/德州扑克 乱斗 201", 201, False), ("/德州扑克 乱斗 1.5", 0, False),
     ("/德州扑克 乱斗 50 多余", 0, False)])
 def test_brawl_command_creation_defaults_and_ranges(brawl_table, command, amount, accepted):
@@ -593,10 +593,10 @@ def test_brawl_command_creation_defaults_and_ranges(brawl_table, command, amount
     assert t.repo.find_user("brawl-1").balance == 1000 - (amount if accepted else 0)
     if accepted:
         assert summary.mode == "brawl" and summary.buy_in == amount
-        expected = {50: (3, 5), 100: (5, 10), 200: (10, 20)}[amount]
+        expected = (5, 10)
         assert (summary.small_blind, summary.big_blind) == expected
         player_name = t.repo.find_user("brawl-1").display_name
-        assert f"【德州扑克乱斗】{player_name} 发起了一局乱斗，统一带入 {amount} 摸鱼币。" in reply
+        assert f"【德州扑克乱斗】{player_name} 发起了一局乱斗，本人带入及本桌上限 {amount} 摸鱼币。" in reply
         assert "当前人数：1人" in reply and "【乱斗】最多20手" in reply
         assert "中途退赛扣原始带入的50%" in reply
 
@@ -638,8 +638,8 @@ def test_brawl_help_explains_percent_blinds(brawl_table, command):
     t = brawl_table
     reply = GroupCommandHandler(t.repo).handle(InboundMessage(str(uuid4()), "brawl-1", command, t.now))
     if command == "/德州扑克":
-        assert "5%/10%" in reply
-        assert "不涨盲、无前注、自由加注" in reply
+        assert "小盲5、大盲10" in reply
+        assert "每次加注增量至少10" in reply
     else:
         assert "/德州扑克 带入金额：创建 2 至 9 人单局现金桌" in reply
     assert "/德州扑克 乱斗 [金额]" in reply
@@ -653,8 +653,8 @@ def test_brawl_ai_rules_use_current_percentages(brawl_table, question):
         brawl_small_blind_percent=6, brawl_big_blind_percent=12).__dict__)
     context = t.repo.build_ai_authoritative_context("brawl-1", question, t.now)
     assert "texas_holdem" in context.topics
-    assert "盲注按原始带入 6%/12%向上取整，不涨盲、无前注、自由加注" in context.live_facts_text
-    assert "创建牌局时冻结比例" in context.live_facts_text
+    assert "新局固定小盲5、大盲10，无前注；每次加注增量至少10" in context.live_facts_text
+    assert "旧局沿用开局快照" in context.live_facts_text
     assert "/德州扑克 赌命 [金额]" in context.commands_text
     assert "创建德州扑克现金桌、乱斗或赌命报名" in context.commands_text
 
@@ -679,7 +679,8 @@ def test_brawl_default_100_obeys_custom_range_and_signup_timeout_refunds(brawl_t
     settings = t.repo.get_texas_holdem_settings().__dict__
     t.repo.set_texas_holdem_settings(**{**settings, "brawl_maximum_buy_in": 90})
     reply = GroupCommandHandler(t.repo).handle(InboundMessage(str(uuid4()), "brawl-1", "/德州扑克 乱斗", t.now))
-    assert "90" in reply and t.repo.texas_holdem_summary(t.now).state is None
+    assert "100" in reply and t.repo.texas_holdem_summary(t.now).state == "signup"
+    assert t.repo.leave_texas_holdem("brawl-1", t.now).status == "signup_left"
     assert t.repo.start_texas_holdem_signup("brawl-1", 50, t.now, mode="brawl").status == "created"
     assert t.repo.leave_texas_holdem("brawl-1", t.now).status == "signup_left"
     assert t.repo.find_user("brawl-1").balance == 1000
@@ -1079,7 +1080,7 @@ def test_unrestricted_raise_reopens_after_short_all_in(action):
     state = _round(stacks={1:100, 2:3, 3:100}, bets={1:10, 2:10, 3:10},
                    current_bet=10, last_full_raise=10, current_seat=2)
     state = replace(state, acted_seats=frozenset({1,3}), raise_open_seats=frozenset({2}))
-    result = apply_betting_action(state, 2, action, 11 if action == "raise" else None,
+    result = apply_betting_action(state, 2, action, 13 if action == "raise" else None,
                                   allow_unrestricted_raise=True)
     assert result.state.raise_open_seats == frozenset({1,3})
     assert result.state.acted_seats == frozenset({2})
@@ -1092,7 +1093,7 @@ def test_unrestricted_raise_reopens_after_short_all_in(action):
 
 @pytest.mark.parametrize("alias,mode", [("乱斗","brawl"),("乱斗局","brawl"),
     ("赌命","deathmatch"),("读命","deathmatch"),("赌命局","deathmatch"),("读命局","deathmatch")])
-@pytest.mark.parametrize("amount,accepted", [(None,True),(50,True),(200,True),(49,False),(201,False)])
+@pytest.mark.parametrize("amount,accepted", [(None,True),(50,True),(200,True),(49,True),(201,False)])
 def test_three_mode_aliases_and_buy_in_validation(brawl_table, alias, mode, amount, accepted):
     t = brawl_table
     service = _texas_command_service(t)
@@ -1139,12 +1140,13 @@ def test_signup_fixes_spelling_in_saved_templates(brawl_table, mode, scenario):
 
 
 @pytest.mark.parametrize("mode", ["brawl", "deathmatch"])
-def test_unrestricted_one_chip_repository_raise_and_frozen_sixty_seconds(brawl_table, mode):
+def test_minimum_ten_chip_repository_raise_and_frozen_sixty_seconds(brawl_table, mode):
     t = brawl_table
     game_id = _brawl_start(t, count=3, mode=mode)
     assert t.repo.texas_holdem_summary(t.now).action_deadline == t.now + timedelta(seconds=60)
     t.repo.set_texas_holdem_settings(**replace(t.repo.get_texas_holdem_settings(), brawl_action_timeout_seconds=90).__dict__)
-    assert _brawl_act(t, "raise", 11).status == "acted"
+    assert _brawl_act(t, "raise", 11).status == "raise_too_small"
+    assert _brawl_act(t, "raise", 20).status == "acted"
     summary = t.repo.texas_holdem_summary(t.now)
     assert summary.to_call > 0 and summary.action_deadline == t.now + timedelta(seconds=60)
     assert _brawl_rows(t, game_id)[0].brawl_action_timeout_seconds_snapshot == 60
@@ -1206,7 +1208,7 @@ def test_successful_manual_action_clears_timeouts_only_on_success(brawl_table, a
             game.current_bet = player.street_contribution
     assert _brawl_act(t, "raise", 0).status == "raise_too_small"
     assert next(p for p in _brawl_rows(t,game_id)[1] if p.seat_number == current.seat_number).consecutive_timeouts == 2
-    assert _brawl_act(t, action, 11 if action == "raise" else None).status in {"acted","street_advanced"}
+    assert _brawl_act(t, action, 20 if action == "raise" else None).status in {"acted","street_advanced"}
     assert next(p for p in _brawl_rows(t,game_id)[1] if p.seat_number == current.seat_number).consecutive_timeouts == 0
 
 
@@ -1760,9 +1762,9 @@ def test_tournament_action_prompt_format(brawl_table, mode, label):
         game = session.get(TexasHoldemGameRecord, game_id)
         rows = t.repo._texas_hand_players(session, game)
         prompt = t.repo._texas_action_prompt(session, game, rows)
-    assert prompt.startswith(f"【{label}｜翻牌前】\n轮到行动：")
-    assert "本轮最高下注：20\n已投入：10 | 需补齐：10\n剩余筹码：190\n\n" in prompt
-    assert "/加注 21 —— 最低加到本轮总额21" in prompt
+    assert prompt.startswith(f"【{label}｜翻牌前】\n公共牌：尚未翻牌\n轮到行动：")
+    assert "本轮最高下注：10\n已投入：5 | 需补齐：5\n剩余筹码：195\n\n" in prompt
+    assert "/加注 20 —— 最低加到本轮总额20" in prompt
     assert "可操作：" not in prompt and "盲注按带入" not in prompt
     assert prompt.endswith("请在60秒内行动；超时将自动弃牌。")
 
@@ -1809,3 +1811,117 @@ def test_cash_settlement_cancels_pending_private_cards(request, fixture_name):
             TexasHoldemPlayerRecord.game_id == game_id)).all()
         assert all(player.private_outbound_id is None for player in players)
     assert t.repo.leave_texas_holdem("brawl-1", t.now).status == "no_game"
+
+
+
+@pytest.mark.parametrize("fixture_name", ["brawl_table", "postgres_brawl_table"])
+@pytest.mark.parametrize("winner,expected,rake", [(2, {1:50, 2:120, 3:0}, 10), (3, {1:50, 2:40, 3:83}, 7)])
+def test_unequal_buy_ins_real_all_in_side_pots(request, monkeypatch, fixture_name, winner, expected, rake):
+    t = request.getfixturevalue(fixture_name)
+    prefix = _cards("S2 HA CK D2 DA DK C3 S4 H7 C9 C5 DJ C6 HQ" if winner == 2 else
+                    "S2 HK CA D2 DK DA C3 S4 H7 C9 C5 DJ C6 HQ")
+    deck = [*prefix, *(card for card in build_deck() if card not in prefix)]
+    def shuffle(items):
+        if isinstance(items[0], Card):
+            items[:] = deck
+        else:
+            items.sort(key=lambda row: row[1].platform_id)
+    monkeypatch.setattr(t.repo._texas_holdem_random, "shuffle", shuffle)
+    created = t.repo.start_texas_holdem_signup("brawl-1", 100, t.now, mode="brawl", brawl_max_hands=1)
+    assert created.status == "created"
+    for player, amount in ((2,50),(3,30)):
+        assert t.repo.join_texas_holdem(f"brawl-{player}",t.now,buy_in=amount).status == "joined"
+        assert t.repo.join_texas_holdem(f"brawl-{player}",t.now,buy_in=amount).status == "already_joined"
+    assert t.repo.start_texas_holdem_hand("brawl-1",t.now).status == "dealing"
+    _brawl_deliver(t)
+    for _ in range(6):
+        if t.repo.texas_holdem_summary(t.now).state is None:
+            break
+        result = _brawl_act(t,"all_in")
+        assert result.status in {"acted", "street_advanced", "settled"}
+    game, players = _brawl_rows(t,created.game_id)
+    assert game.settlement_complete and game.rake_amount == rake
+    assert {p.seat_number:p.stack for p in players} == expected
+    with t.factory() as session:
+        pots = list(session.scalars(select(TexasHoldemPotRecord).where(TexasHoldemPotRecord.game_id==created.game_id).order_by(TexasHoldemPotRecord.pot_number)))
+        assert [p.amount for p in pots] == [90,40,50]
+        assert pots[0].winner_seats == [winner] and pots[1].winner_seats == [2] and pots[2].winner_seats == [1]
+    assert sum(t.repo.find_user(f"brawl-{i}").balance for i in range(1,4)) == 3000-rake
+    assert t.repo.run_texas_holdem_jobs(t.now) == []
+
+
+@pytest.mark.parametrize("mode", ["brawl", "deathmatch"])
+def test_join_amount_command_validates_table_cap_and_refunds_own_amount(brawl_table, mode):
+    t=brawl_table
+    send=_texas_command_service(t)
+    send("brawl-1",f"/德州扑克 {'乱斗' if mode=='brawl' else '赌命'} 100")
+    for invalid in ("0","-1","101","201","1.5","50 extra"):
+        send("brawl-2",f"/加入 {invalid}")
+        assert t.repo.find_user("brawl-2").balance == 1000
+    assert "已加入" in send("brawl-2","/加入 50")
+    assert t.repo.find_user("brawl-2").balance == 950
+    assert "已加入" in send("brawl-3","/加入")
+    assert t.repo.find_user("brawl-3").balance == 900
+    send("brawl-2","/退出")
+    assert t.repo.find_user("brawl-2").balance == 1000
+    t.repo.abort_texas_holdem(t.repo.texas_holdem_summary(t.now).game_id, t.now)
+    assert t.repo.find_user("brawl-3").balance == 1000
+
+
+def test_cash_public_cards_and_all_in_skip_remain_in_every_prompt(brawl_table):
+    t=brawl_table
+    game_id=_brawl_start(t,count=3,mode="cash")
+    for _ in range(3):
+        current=_brawl_current(t)
+        result=_brawl_act(t,"call" if t.repo.texas_holdem_summary(t.now).to_call else "check")
+    summary=t.repo.texas_holdem_summary(t.now)
+    assert summary.state == "flop" and len(summary.board)==3
+    current=_brawl_current(t)
+    reply=_texas_command_service(t)(current.platform_id,"/当前游戏")
+    assert "公共牌：" in reply and all(card in reply for card in summary.board)
+    result=_brawl_act(t,"all_in")
+    assert "已全下" in result.public_message and "跳过后续行动" in result.public_message
+    assert all(card in result.public_message for card in summary.board)
+    assert "/弃牌" in result.public_message
+    assert _brawl_current(t).platform_id != current.platform_id
+
+
+def test_new_brawl_short_all_in_does_not_reopen_raise_rights():
+    state=BettingRound(players=(BettingPlayer(1,100,20),BettingPlayer(2,5,20),BettingPlayer(3,100,20)),
+        current_bet=20,last_full_raise=10,current_seat=2,acted_seats=frozenset({1}),raise_open_seats=frozenset({2,3}))
+    result=apply_betting_action(state,2,"all_in",minimum_raise_increment=10)
+    assert result.state.current_bet==25 and 1 not in result.state.raise_open_seats
+    with pytest.raises(TexasHoldemRuleError,match="raise_too_small"):
+        apply_betting_action(state,2,"raise",25,minimum_raise_increment=10)
+
+
+@pytest.mark.parametrize("fixture_name", ["brawl_table", "postgres_brawl_table"])
+def test_mixed_buy_in_withdrawal_and_void_use_each_players_own_basis(request, fixture_name):
+    t = request.getfixturevalue(fixture_name)
+    created = t.repo.start_texas_holdem_signup("brawl-1", 100, t.now, mode="brawl")
+    for number, amount in ((2, 50), (3, 30)):
+        assert t.repo.join_texas_holdem(f"brawl-{number}", t.now, buy_in=amount).status == "joined"
+    t.repo.start_texas_holdem_hand("brawl-1", t.now)
+    user = t.repo.find_user("brawl-2")
+    _, rows = _brawl_rows(t, created.game_id)
+    player = next(p for p in rows if p.user_id == user.id)
+    refund = max(0, player.stack - 25)
+    t.repo.leave_texas_holdem("brawl-2", t.now)
+    assert t.repo.find_user("brawl-2").balance == 950 + refund
+    assert t.repo.abort_texas_holdem(created.game_id, t.now)
+    assert all(t.repo.find_user(f"brawl-{i}").balance == 1000 for i in (1, 2, 3))
+    assert not t.repo.abort_texas_holdem(created.game_id, t.now)
+
+
+def test_pre_upgrade_brawl_keeps_its_percentage_blinds_and_same_buy_in(brawl_table):
+    t = brawl_table
+    created = t.repo.start_texas_holdem_signup("brawl-1", 50, t.now, mode="brawl")
+    with t.factory.begin() as session:
+        session.get(TexasHoldemGameRecord, created.game_id).brawl_rules_version = 0
+    assert t.repo.join_texas_holdem("brawl-2", t.now, buy_in=25).status == "invalid_buy_in"
+    assert t.repo.join_texas_holdem("brawl-2", t.now).status == "joined"
+    t.repo.start_texas_holdem_hand("brawl-1", t.now)
+    _brawl_deliver(t)
+    summary = t.repo.texas_holdem_summary(t.now)
+    assert (summary.small_blind, summary.big_blind) == (3, 5)
+    assert _brawl_act(t, "raise", 6).status == "acted"

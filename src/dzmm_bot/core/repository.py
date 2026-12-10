@@ -122,7 +122,7 @@ from .dark_market import (
     render_listing_summary,
 )
 from .group_games import GROUP_GAME_LABELS, GROUP_GAME_TYPES, normalized_group_game_types
-from .star_disk_models import StarDiskGame, StarDiskPlayer
+from .star_disk_models import StarDiskGame, StarDiskPlayer, StarDiskRound
 from .star_disk_game import force_star_disk_end, run_star_disk_jobs, star_disk_summary
 from .blackjack_repository import BLACKJACK_ACTIVE, BlackjackRepositoryMixin
 from .chess_repository import ChessRepositoryMixin
@@ -5642,6 +5642,7 @@ class CoreRepository(BlackjackRepositoryMixin, RelationshipsMixin, ClubRepositor
                 .join(StarDiskGame, StarDiskGame.id == StarDiskPlayer.game_id)
                 .where(
                     StarDiskPlayer.user_id == user_id,
+                    StarDiskPlayer.left_at.is_(None),
                     StarDiskGame.active_key.is_not(None),
                     *(() if group_chat_id is None else (StarDiskGame.group_chat_id == group_chat_id,)),
                 ),
@@ -6035,9 +6036,8 @@ class CoreRepository(BlackjackRepositoryMixin, RelationshipsMixin, ClubRepositor
         if "texas_holdem" in topic_set:
             settings = self.get_texas_holdem_settings()
             lines.append(
-                f"德州扑克乱斗/赌命：盲注按原始带入 {settings.brawl_small_blind_percent}%/"
-                f"{settings.brawl_big_blind_percent}%向上取整，不涨盲、无前注、自由加注；"
-                "创建牌局时冻结比例，后续后台修改不影响已有牌局。"
+                "德州扑克乱斗/赌命：新局固定小盲5、大盲10，无前注；每次加注增量至少10。"
+                "开桌金额为本桌带入上限，最高200，/加入 金额 自选带入；全下后跳过行动，按主池/边池结算，不能赢取未覆盖投入。旧局沿用开局快照。"
             )
         if "player_activity" in topic_set:
             facts = self.list_ai_activity_facts(platform_id)
@@ -11644,6 +11644,8 @@ class CoreRepository(BlackjackRepositoryMixin, RelationshipsMixin, ClubRepositor
 
     @staticmethod
     def _texas_brawl_blinds(game: TexasHoldemGameRecord) -> tuple[int, int]:
+        if game.brawl_rules_version >= 1:
+            return 5, 10
         sb = max(1, (game.buy_in * game.brawl_small_blind_percent_snapshot + 99) // 100)
         bb = max(2, (game.buy_in * game.brawl_big_blind_percent_snapshot + 99) // 100)
         if game.buy_in >= 2:
@@ -11727,8 +11729,8 @@ class CoreRepository(BlackjackRepositoryMixin, RelationshipsMixin, ClubRepositor
             mode != "brawl" or type(brawl_max_hands) is not int or not 1 <= brawl_max_hands <= 100
         ):
             return TexasHoldemResult("invalid_hand_limit")
-        minimum = settings.brawl_minimum_buy_in if mode != "cash" else settings.minimum_buy_in
-        maximum = settings.brawl_maximum_buy_in if mode != "cash" else settings.maximum_buy_in
+        minimum = 1 if mode != "cash" else settings.minimum_buy_in
+        maximum = 200 if mode != "cash" else settings.maximum_buy_in
         daily_limit = {"cash": settings.daily_start_limit, "brawl": settings.brawl_daily_start_limit, "deathmatch": settings.deathmatch_daily_start_limit}[mode]
         with self.transaction():
             with self._session() as session:
@@ -11776,6 +11778,7 @@ class CoreRepository(BlackjackRepositoryMixin, RelationshipsMixin, ClubRepositor
                     active_key="global",
                     buy_in=buy_in,
                     mode=mode,
+                    brawl_rules_version=1,
                     brawl_blind_increase_hands_snapshot=settings.brawl_blind_increase_hands,
                     brawl_max_hands_snapshot=settings.brawl_max_hands if brawl_max_hands is None else brawl_max_hands,
                     brawl_small_blind_percent_snapshot=settings.brawl_small_blind_percent,
@@ -11820,6 +11823,7 @@ class CoreRepository(BlackjackRepositoryMixin, RelationshipsMixin, ClubRepositor
         platform_id: str,
         now: datetime,
         group_chat_id: UUID = PRIMARY_GROUP_CHAT_ID,
+        *, buy_in: int | None = None,
     ) -> TexasHoldemResult:
         now = now.astimezone(BEIJING)
         with self.transaction():
@@ -11857,15 +11861,20 @@ class CoreRepository(BlackjackRepositoryMixin, RelationshipsMixin, ClubRepositor
                     return TexasHoldemResult("full", game.id, count)
                 if not self._has_direct_chat(session, platform_id):
                     return TexasHoldemResult("direct_chat_required", game.id, count)
-                if user.balance < game.buy_in:
+                amount = game.buy_in if buy_in is None else buy_in
+                variable_buy_in = game.mode != "cash" and game.brawl_rules_version >= 1
+                if (type(amount) is not int or not 1 <= amount <= game.buy_in
+                        or (not variable_buy_in and amount != game.buy_in)):
+                    return TexasHoldemResult("invalid_buy_in", game.id, count)
+                if user.balance < amount:
                     return TexasHoldemResult("insufficient_balance", game.id, count)
-                self._apply_balance_change(user, -game.buy_in, "texas_holdem_buy_in", now)
+                self._apply_balance_change(user, -amount, "texas_holdem_buy_in", now)
                 session.add(
                     TexasHoldemPlayerRecord(
                         game_id=game.id,
                         user_id=user.id,
-                        original_buy_in=game.buy_in,
-                        stack=game.buy_in,
+                        original_buy_in=amount,
+                        stack=amount,
                         state="joined",
                         joined_at=now,
                     )
@@ -12177,7 +12186,7 @@ class CoreRepository(BlackjackRepositoryMixin, RelationshipsMixin, ClubRepositor
             if result is None:
                 action_text = self._texas_action_prompt(session, game, rows)
             else:
-                action_text = "所有可行动玩家均已全下，自动发完公共牌并结算。"
+                action_text = "已无后续下注需要，自动发完公共牌并结算。"
                 if result.public_message:
                     action_text += "\n\n" + result.public_message
             opening = (
@@ -12185,7 +12194,6 @@ class CoreRepository(BlackjackRepositoryMixin, RelationshipsMixin, ClubRepositor
                  if game.mode in {"brawl", "deathmatch"} else "【德州扑克】底牌已全部送达，进入翻牌前。\n")
                 + f"座位：{roster}\n"
                 + f"小盲 {delivered_blinds[0]}，大盲 {delivered_blinds[1]}"
-                + (f"｜开局时间：{(game.started_at or now).astimezone(BEIJING):%m-%d %H:%M:%S}" if game.mode == "cash" else "")
             )
             self.enqueue_system_outbound(
                 opening + ("\n" if game.mode == "cash" else "\n\n") + action_text,
@@ -12224,6 +12232,22 @@ class CoreRepository(BlackjackRepositoryMixin, RelationshipsMixin, ClubRepositor
             ),
         )
 
+    @staticmethod
+    def _texas_legal_actions(game, player):
+        if (game.state not in {"preflop", "flop", "turn", "river"} or player is None
+                or player.state != "active" or player.stack <= 0 or player.seat_number != game.current_seat):
+            return ()
+        to_call = max(0, game.current_bet - player.street_contribution)
+        legacy = game.mode != "cash" and game.brawl_rules_version == 0
+        increment = (1 if legacy else 10) if game.mode != "cash" else game.last_full_raise
+        maximum = player.street_contribution + player.stack
+        actions = ["check" if to_call == 0 else "call"]
+        if (player.raise_open or legacy) and maximum >= game.current_bet + increment:
+            actions.append("raise")
+        if maximum <= game.current_bet or player.raise_open or legacy:
+            actions.append("all_in")
+        return (*actions, "fold")
+
     def _texas_action_prompt(
         self,
         session: Session,
@@ -12258,20 +12282,29 @@ class CoreRepository(BlackjackRepositoryMixin, RelationshipsMixin, ClubRepositor
         else:
             actions.append(f"/跟注 —— 投入{to_call}")
         maximum_target = player.street_contribution + player.stack
-        minimum_raise_target = game.current_bet + (1 if game.mode != "cash" else game.last_full_raise)
-        if (player.raise_open or game.mode != "cash") and maximum_target >= minimum_raise_target:
+        legacy_brawl = game.mode != "cash" and game.brawl_rules_version == 0
+        minimum_increment = (1 if legacy_brawl else 10) if game.mode != "cash" else game.last_full_raise
+        minimum_raise_target = game.current_bet + minimum_increment
+        if (player.raise_open or legacy_brawl) and maximum_target >= minimum_raise_target:
             actions.append(
                 f"/加注 {minimum_raise_target} —— 最低加到本轮总额{minimum_raise_target}"
             )
         if player.stack > 0 and (
-            maximum_target <= game.current_bet or player.raise_open or game.mode != "cash"
+            maximum_target <= game.current_bet or player.raise_open or legacy_brawl
         ):
             actions.append(f"/全下 —— 投入剩余{player.stack}")
         timeout_action = "自动弃牌" if to_call else "自动过牌"
+        board_line = "公共牌：" + (" ".join(format_card(self._texas_card_from_payload(card)) for card in game.board) or "尚未翻牌")
+        all_in_lines = [f"{record.seat_number}号 {person.display_name} 已全下，本手累计投入{record.total_contribution}，跳过后续行动，保留对应底池争夺资格。"
+                        for record, person in rows if record.state == "all_in"]
         if game.mode == "cash":
+            actions.append("/弃牌 —— 放弃本手，已投入筹码不退")
             actions.append("/退出 —— 放弃本手，已投入筹码不退")
             return "\n".join(
                 [
+                    f"【标准模式｜{dict(preflop='翻牌前', flop='翻牌', turn='转牌', river='河牌')[game.state]}】",
+                    board_line,
+                    *all_in_lines,
                     f"下一位：{player.seat_number}号 {user.display_name}",
                     f"底池：{sum(record.total_contribution for record, _ in rows)}{currency}",
                     f"已投入：{player.street_contribution} | 需补齐：{to_call}",
@@ -12293,7 +12326,7 @@ class CoreRepository(BlackjackRepositoryMixin, RelationshipsMixin, ClubRepositor
         )
         return (
             f"【{self._texas_mode_label(game)}｜{street_name}】\n"
-            + ("公共牌：" + " ".join(format_card(self._texas_card_from_payload(card)) for card in game.board) + "\n\n" if game.board else "")
+            + board_line + "\n" + ("\n".join(all_in_lines) + "\n" if all_in_lines else "")
             + f"轮到行动：{player.seat_number}号 {user.display_name}\n"
             f"底池：{sum(record.total_contribution for record, _ in rows)}{currency}\n"
             f"本轮最高下注：{game.current_bet}\n"
@@ -12705,7 +12738,8 @@ class CoreRepository(BlackjackRepositoryMixin, RelationshipsMixin, ClubRepositor
                 player.seat_number or 0,
                 action,
                 amount,
-                allow_unrestricted_raise=game.mode != "cash",
+                allow_unrestricted_raise=game.mode != "cash" and game.brawl_rules_version == 0,
+                minimum_raise_increment=10 if game.mode != "cash" and game.brawl_rules_version >= 1 else None,
             )
         except TexasHoldemRuleError as exc:
             return TexasHoldemResult(exc.code, game.id)
@@ -13048,12 +13082,7 @@ class CoreRepository(BlackjackRepositoryMixin, RelationshipsMixin, ClubRepositor
                 else max(0, game.current_bet - current.street_contribution)
             )
             legal: tuple[str, ...] = ()
-            if current is not None and game.state not in {"signup", "dealing"}:
-                legal = (
-                    ("check", "raise", "all_in", "fold")
-                    if to_call == 0
-                    else ("call", "raise", "all_in", "fold")
-                )
+            legal = self._texas_legal_actions(game, current)
             return TexasHoldemSummary(
                 state=game.state,
                 mode=game.mode,
@@ -13571,13 +13600,8 @@ class CoreRepository(BlackjackRepositoryMixin, RelationshipsMixin, ClubRepositor
                         texas_game.current_bet - actor.street_contribution,
                     )
                     if actor.seat_number == texas_game.current_seat:
-                        commands = (
-                            *(("/过牌",) if to_call == 0 else ("/跟注",)),
-                            "/加注 金额",
-                            "/全下",
-                            "/弃牌",
-                            "私聊 /看牌",
-                        )
+                        names = {"check": "/过牌", "call": "/跟注", "raise": "/加注 金额", "all_in": "/全下", "fold": "/弃牌"}
+                        commands = (*(names[action] for action in self._texas_legal_actions(texas_game, actor)), "/退出", "私聊 /看牌")
                     role = (
                         f"参与者（座位 {actor.seat_number}号，"
                         f"筹码 {actor.stack}，当前需跟 {to_call}）"
@@ -13970,6 +13994,9 @@ class CoreRepository(BlackjackRepositoryMixin, RelationshipsMixin, ClubRepositor
         if summary.game_type is None:
             return GameplayAdminSummary(group_chat_id, group_name)
         if summary.game_type == "star_disk":
+            with self._session() as session:
+                turn = session.get(StarDiskRound, (summary.game_id, summary.round_number)) if summary.round_number else None
+                current_seat = turn.actor_seat if turn else None
             return GameplayAdminSummary(
                 group_chat_id=group_chat_id, group_name=group_name,
                 game_type="star_disk", game_id=summary.game_id, state=summary.state,
@@ -13977,8 +14004,7 @@ class CoreRepository(BlackjackRepositoryMixin, RelationshipsMixin, ClubRepositor
                 signup_deadline=summary.phase_deadline if summary.state == "signup" else None,
                 action_deadline=summary.phase_deadline if summary.state != "signup" else None,
                 round_number=summary.round_number,
-                current_seat=((summary.round_number - 1) % len(summary.participant_names) + 1
-                              if summary.round_number else None),
+                current_seat=current_seat,
                 current_speaker_name=summary.current_speaker_name,
             )
         if summary.game_type == "texas_holdem":

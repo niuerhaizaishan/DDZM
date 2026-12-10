@@ -94,7 +94,7 @@ async function save() {
 (async () => {
   context.renderTexasHoldemSettings(settings);
   const html = element('#texas-holdem-settings-card').innerHTML;
-  assert.ok(html.includes('60–240') && html.includes('3 次') && html.includes('5% / 10%') && html.includes('不涨盲、无前注、自由加注') && html.includes('20') && html.includes('60 秒'));
+  assert.ok(html.includes('1–200') && html.includes('3 次') && html.includes('5 / 10') && html.includes('加注增量至少10') && html.includes('20') && html.includes('60 秒'));
   await context.openTexasHoldemSettingsModal();
   assert.equal(loads, 0);
   assert.equal(modal.hidden, false);
@@ -144,9 +144,9 @@ async function save() {
     assert.equal(context.configurationVersion, 2);
     assert.equal(modal.hidden, true);
     assert.equal(results.at(-1)[1], 'success');
-    assert.ok(element('#texas-holdem-settings-card').innerHTML.includes(`${valid.brawl_minimum_buy_in}–${valid.brawl_maximum_buy_in}`));
+    assert.ok(element('#texas-holdem-settings-card').innerHTML.includes("1–200"));
     const rendered = element('#texas-holdem-settings-card').innerHTML;
-    assert.ok(rendered.includes(`${valid.brawl_small_blind_percent}% / ${valid.brawl_big_blind_percent}%`));
+    assert.ok(rendered.includes("5 / 10"));
     assert.ok(rendered.includes(`${valid.brawl_action_timeout_seconds} 秒`));
     assert.ok(rendered.includes(`原始带入 ${valid.brawl_exit_penalty_percent}%`));
     if (valid.brawl_max_hands === 0) assert.ok(rendered.includes('不限'));

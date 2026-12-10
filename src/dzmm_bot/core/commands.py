@@ -1087,7 +1087,7 @@ class GroupCommandHandler:
                 )
             if summary.game_type == "texas_holdem":
                 return self._texas_holdem_join(
-                    message.sender_platform_id, received_at, group_chat_id
+                    message.sender_platform_id, received_at, group_chat_id, content=content
                 )
             if summary.game_type == "blame_bomb":
                 return self._blame_join(
@@ -1642,6 +1642,13 @@ class GroupCommandHandler:
             "calling": "叫牌中",
             "round_end": "回合结束",
         }.get(summary.state, "进行中")
+        if summary.game_type == "texas_holdem":
+            texas = self._repository.texas_holdem_summary(received_at, **({} if group_chat_id is None else {"group_chat_id": group_chat_id}))
+            state_name += "\n公共牌：" + (" ".join(texas.board) or "尚未翻牌")
+            state_name += f"\n底池：{texas.total_pot}"
+            for player in texas.players:
+                if player.state == "all_in":
+                    state_name += f"\n{player.seat_number}号 {player.display_name} 已全下，本手累计投入{player.total_contribution}，跳过后续行动，保留对应底池争夺资格。"
         if summary.game_type == "king_game":
             state_name = f"{state_name}（当前 {len(summary.participant_names)} 人）"
         if (
@@ -3989,8 +3996,8 @@ class GroupCommandHandler:
         )
         values = {
             "{带入}": buy_in,
-            "{最低带入}": settings.brawl_minimum_buy_in if mode != "cash" else settings.minimum_buy_in,
-            "{最高带入}": settings.brawl_maximum_buy_in if mode != "cash" else settings.maximum_buy_in,
+            "{最低带入}": 1 if mode != "cash" else settings.minimum_buy_in,
+            "{最高带入}": 200 if mode != "cash" else settings.maximum_buy_in,
             "{最少人数}": settings.minimum_players,
         }
         if result.status == "created":
@@ -4017,13 +4024,20 @@ class GroupCommandHandler:
         return self._reply("/德州扑克", scenario, received_at, values)
 
     def _texas_holdem_join(
-        self, platform_id: str, received_at, group_chat_id=None
+        self, platform_id: str, received_at, group_chat_id=None, *, content="/加入"
     ) -> str:
+        parts = content.split()
+        if len(parts) > 2 or (len(parts) == 2 and (not parts[1].isascii() or not parts[1].isdigit())):
+            return "请发送 /加入 或 /加入 金额，例如 /加入 50。"
+        amount = int(parts[1]) if len(parts) == 2 else None
         result = self._repository.join_texas_holdem(
             platform_id,
             received_at,
+            buy_in=amount,
             **({} if group_chat_id is None else {"group_chat_id": group_chat_id}),
         )
+        if result.status == "invalid_buy_in":
+            return "带入金额须为正整数且不超过本桌上限；标准模式须与开桌金额相同。"
         scenarios = {
             "joined": "texas_joined",
             "already_joined": "texas_already_joined",
@@ -5979,7 +5993,7 @@ class GroupCommandHandler:
                 "【德州扑克】",
                 (
                     ("/德州扑克", "/德州扑克 带入金额：创建 2 至 9 人单局现金桌\n/德州扑克 乱斗 [金额] [手数]：默认带入100、默认20手\n/德州扑克 赌命 [金额]：剩1人结束"),
-                    ("/加入", "/加入：按本局统一带入加入报名"),
+                    ("/加入", "/加入 [金额]：乱斗/赌命可自选1至本桌上限的金额，最高200；省略按上限带入，标准模式同额"),
                     ("/开始", "/开始：至少2人后由任一参与者开始发牌"),
                     ("/看牌", "私聊 /看牌：仅查看自己的两张底牌"),
                     ("/过牌", "/过牌：无需跟注时让牌"),
@@ -6650,8 +6664,10 @@ class GroupCommandHandler:
             if scenario in {"created_brawl", "created_deathmatch"}:
                 template = template.replace("代入筹码", "带入筹码")
             elif scenario == "usage" and template in {
+                '请发送 /德州扑克 带入金额，或 /德州扑克 乱斗 [金额] /德州扑克 赌命 [金额]（默认100；乱斗局、读命、赌命局、读命局均可）。乱斗/赌命默认盲注按带入5%/10%向上取整，不涨盲、无前注、自由加注。',
+                '请发送 /德州扑克 带入金额、/德州扑克 乱斗 [金额] [手数] 或 /德州扑克 赌命 [金额]（默认带入100；乱斗局、读命、赌命局、读命局均可）。乱斗可指定 1–100 手，例如 /德州扑克 乱斗 200 10，省略时默认20手。乱斗/赌命默认盲注按带入5%/10%向上取整，不涨盲、无前注、自由加注。',
                 "请发送 /德州扑克 带入金额，例如 /德州扑克 20。",
-                "请发送 /德州扑克 带入金额，或 /德州扑克 乱斗 [金额] /德州扑克 赌命 [金额]（默认100；乱斗局、读命、赌命局、读命局均可）。乱斗/赌命默认盲注按带入5%/10%向上取整，不涨盲、无前注、自由加注。",
+                "请发送 /德州扑克 带入金额，或 /德州扑克 乱斗 [金额] /德州扑克 赌命 [金额]（默认100；乱斗局、读命、赌命局、读命局均可）。乱斗/赌命每手固定小盲5、大盲10，无前注；每次加注增量至少10。开桌金额为本桌带入上限，最高200；支持 /加入 50。",
             }:
                 template = definition.default
         elif command == "/结束游戏" and scenario == "texas_cannot_end" and template in {

@@ -40,6 +40,7 @@ class StarDiskPlayer(Base):
     user_id: Mapped[UUID] = mapped_column(ForeignKey("users.id"), primary_key=True)
     seat: Mapped[int] = mapped_column(Integer)
     display_name: Mapped[str] = mapped_column(String(64))
+    left_at: Mapped[datetime | None] = mapped_column(BeijingDateTime)
 
 
 class StarDiskRound(Base):
@@ -48,6 +49,8 @@ class StarDiskRound(Base):
     game_id: Mapped[UUID] = mapped_column(ForeignKey("star_disk_games.id"), primary_key=True)
     sequence: Mapped[int] = mapped_column(Integer, primary_key=True)
     actor_seat: Mapped[int] = mapped_column(Integer)
+    circle: Mapped[int | None] = mapped_column(Integer)
+    cancelled_reason: Mapped[str | None] = mapped_column(String(64))
     started_at: Mapped[datetime] = mapped_column(BeijingDateTime)
     aspect: Mapped[str | None] = mapped_column(String(16))
     star: Mapped[str | None] = mapped_column(String(8))

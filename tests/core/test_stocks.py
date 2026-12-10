@@ -26,7 +26,7 @@ def pilot():
         session.add(GroupChatRecord(id=gid, name="试点", chatroom_id="group-1", listening_enabled=True, games_enabled=True, random_events_enabled=False, announcements_enabled=True, created_at=now, updated_at=now))
         session.add(UserRecord(id=uid, platform_id="player", display_name="小明", employee_number=1, balance=500, joined_at=now))
     repo = CoreRepository(factory)
-    config = StockSettings(enabled=True, group_ids=[gid], employee_ids=[uid]).model_dump(mode="json")
+    config = StockSettings(enabled=True, group_ids=[gid], report_group_ids=[gid], employee_ids=[uid]).model_dump(mode="json")
     with factory.begin() as session:
         session.add(StockExchangeRecord(id=1, settings=config, state={"pool": 0, "orders": {}, "positions": {}, "reports": {}}))
     repo.set_stock_settings(config)
@@ -88,7 +88,7 @@ def test_buy_replay_and_removed_commands(pilot):
     repo, factory, now, uid, gid = pilot
     _, reply = buy(repo,now)
     assert repo.stock_request("player", ["买入","001","40"],now,quote(now),direct=True,message_id="buy-1") == reply
-    assert "帮助" in repo.stock_request("player",["流水"],now,{},direct=True)
+    assert "我的股市流水" in repo.stock_request("player",["流水"],now,{},direct=True)
     assert "帮助" in repo.stock_request("player",["确认","old"],now,{},direct=True)
 
 
@@ -137,7 +137,7 @@ def test_normal_command_entry(pilot, monkeypatch):
         replies = session.scalars(select(OutboundRecord.text)).all()
     assert len(replies) == len(commands)
     assert any("彻夜长硬（001）" in reply for reply in replies)
-    assert sum("持仓" in reply for reply in replies) == 2
+    assert sum("持仓" in reply for reply in replies) == 3
 
 
 def test_group_buy_confirm_and_sell(pilot):
@@ -343,7 +343,7 @@ def test_holdings_preserve_fractional_profit(pilot):
 def test_compact_market_display(pilot):
     repo, factory, now, uid, gid = pilot
     result = repo.stock_request("player", [], now, quote(now), direct=True)
-    assert result.startswith("📈 第1/4页 · 查询11-11 10:00:00 · 摸鱼交易所\n行情更新：2026-11-11T10:00:00")
+    assert result.startswith("📈 第1/4页 · 查询11-11 10:00:00 · 摸鱼交易所\n大盘")
     assert "⚪彻夜长硬（001） · ¥20 · +0.00% ➖" in result
     assert "未冠名（005）行情待补齐" in result
     assert "板块" not in result
@@ -425,7 +425,7 @@ def repo_state(factory):
 
 def test_rules_removed_and_holdings_wording(pilot):
     repo, factory, now, uid, gid = pilot
-    assert "帮助 股市" in repo.stock_request("player", ["规则"], now, {}, direct=True)
+    assert "交易开放群" in repo.stock_request("player", ["规则"], now, {}, direct=True)
     buy(repo, now)
     result = repo.stock_request("player", ["持仓"], now, quote(now), direct=True)
     assert "现值" in result
@@ -445,8 +445,8 @@ def test_ten_stock_pages_are_complete_two_messages_and_personal(pilot):
     first = repo.stock_request("player", [], now, quotes, direct=True)
     assert "大盘 · 沪深300：行情待补齐" in first
     assert "第1/4页 · 本页10支 · 共40支" in first
-    assert first.splitlines()[3].startswith("⚪彻夜长硬（001）")
-    assert first.startswith('📈 第1/4页 · 查询11-11 10:00:00 · 摸鱼交易所\n行情更新：')
+    assert first.splitlines()[2].startswith("⚪彻夜长硬（001）")
+    assert first.startswith('📈 第1/4页 · 查询11-11 10:00:00 · 摸鱼交易所\n大盘')
     refreshed = repo.stock_request("player", [], now + timedelta(seconds=1), quotes, direct=True)
     assert refreshed.startswith('📈 第1/4页 · 查询11-11 10:00:01')
     assert refreshed.splitlines()[1:] == first.splitlines()[1:]
@@ -917,3 +917,62 @@ def test_merged_holdings_support_legacy_costs_and_per_lot_valuation(pilot):
     set_multiplier(repo, 1)
     result = repo.stock_request("player", ["持仓"], now, quote(now, "25"), direct=True)
     assert "持股 3.6500 · 均价 ¥22.74 · 本金 38 · 现值 46.25" in result
+
+
+
+def test_query_any_group_but_money_and_naming_remain_restricted(pilot):
+    repo,factory,now,uid,gid=pilot
+    other=uuid4()
+    for args in ([],["行情","001"],["持仓"],["流水"],["规则"]):
+        assert "尚未开放" not in repo.stock_request("player",args,now,quote(now),group_id=other)
+    before=repo.find_user("player").balance
+    assert "尚未开放" in repo.stock_request("player",["买入","001","50"],now,quote(now),group_id=other)
+    assert repo.find_user("player").balance==before
+    assert "开放股市" in repo.stock_naming_command("player","005 测试股 纪念章",other,now)
+
+
+def test_single_stock_stats_combine_users_and_exclude_sold_positions(pilot):
+    repo,factory,now,uid,gid=pilot
+    common={"symbol":ACTIVE_SYMBOL,"date":"2026-11-10","price":"20","amount":40,"user":str(uid)}
+    with factory.begin() as session:
+        row=session.get(StockExchangeRecord,1)
+        row.state={**row.state,"positions":{"a":common,"b":{**common,"amount":20},"sold":{**common,"sold":True}}}
+    result=repo.stock_request("player",["行情","001"],now,quote(now),group_id=gid)
+    assert "当前总持仓：3.0000股 · 持仓人数：1人" in result
+    assert "持仓本金：60币" in result and "当前最大股东：小明" in result
+    assert "最大股东持仓：3.0000股" in result
+    assert "行情更新：" not in result
+
+
+def test_independent_push_groups_schedules_deduplicate_and_recover(pilot,monkeypatch):
+    from dzmm_bot.core.schema import OutboundRecord
+    repo,factory,now,uid,gid=pilot
+    theater=uuid4()
+    with factory.begin() as session:
+        session.add(GroupChatRecord(id=theater,name="地下剧场",chatroom_id="theater",listening_enabled=True,
+            announcements_enabled=True,games_enabled=True,random_events_enabled=False,created_at=now,updated_at=now))
+    settings=repo.get_stock_settings();settings.pop("pool_balance")
+    settings.update(group_ids=[],report_group_ids=[theater],report_enabled=True,quote_push_enabled=True,quote_push_times=["10:00","14:00"])
+    repo.set_stock_settings(settings)
+    monkeypatch.setattr("dzmm_bot.core.stocks.TencentStockFeed.quotes",lambda self,symbols,at:quote(at))
+    repo.run_stock_jobs(now)
+    repo.run_stock_jobs(now+timedelta(seconds=30))
+    CoreRepository(factory).run_stock_jobs(now+timedelta(minutes=2))
+    with factory() as session:
+        messages=list(session.scalars(select(OutboundRecord).where(OutboundRecord.group_chat_id==theater)))
+        assert len(messages)==1 and "股市定时播报" in messages[0].text
+        assert all(m.group_chat_id!=gid for m in messages)
+    repo.run_stock_jobs(now.replace(hour=14,minute=6))
+    with factory() as session:
+        assert len(list(session.scalars(select(OutboundRecord))))==1
+    repo.run_stock_jobs(now.replace(hour=15,minute=15))
+    assert "股市战报" in repo.stock_request("player",["战报"],now.replace(hour=15,minute=16),{},group_id=gid)
+    with factory() as session:
+        text="\n".join(session.scalars(select(OutboundRecord.text).where(OutboundRecord.group_chat_id==theater)))
+        assert "股市战报" in text
+    # Explicit empty recipients disable delivery, independent of the trading groups.
+    settings.update(report_group_ids=[],quote_push_times=["14:00"])
+    repo.set_stock_settings(settings)
+    repo.run_stock_jobs(now.replace(hour=14,minute=1))
+    with factory() as session:
+        assert len(list(session.scalars(select(OutboundRecord))))==2

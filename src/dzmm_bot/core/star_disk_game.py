@@ -22,6 +22,7 @@ STATES = {
 TIMEOUTS = {"awaiting_spin": "未转盘", "awaiting_pick": "未选人", "awaiting_continue": "等待继续"}
 ASPECTS = ("XUANWU", "BAIHU", "QINGLONG", "ZHUQUE")
 LIGHTS = ("BLUE", "YELLOW", "RED")
+LIGHT_ICONS = {"BLUE": "🔵", "YELLOW": "🟡", "RED": "🔴"}
 SINGLE = ASPECTS[:2]
 SIGNUP_SECONDS = 300
 MIN_PLAYERS = 4
@@ -57,19 +58,26 @@ def _round(session, game):
 
 
 def _new_round(session, game, now, player_count):
+    players = _roster(session, game)
+    active = [p for p in players if p.left_at is None]
+    previous = _round(session, game)
+    last_seat = previous.actor_seat if previous else 0
+    actor = next((p for p in active if p.seat > last_seat), active[0])
+    circle = ((previous.circle or ((previous.sequence - 1) // player_count + 1))
+              + (actor.seat <= last_seat)) if previous else 1
     game.round_number += 1
     game.state = "awaiting_spin"
     game.deadline = None
     if game.started_at is None:
         game.started_at = now
     turn = StarDiskRound(game_id=game.id, sequence=game.round_number,
-                         actor_seat=(game.round_number - 1) % player_count + 1, started_at=now)
+                         actor_seat=actor.seat, circle=circle, started_at=now)
     session.add(turn)
     return turn
 
 
 def _progress(game, turn, player_count):
-    circle = (turn.sequence - 1) // player_count + 1
+    circle = turn.circle or (turn.sequence - 1) // player_count + 1
     position = f"第{turn.sequence}轮／第{circle}圈 · {turn.actor_seat}号"
     if _vote_paused(turn):
         return position + " · 本轮已暂停。发送 /继续 恢复原进度。"
@@ -82,11 +90,11 @@ def _progress(game, turn, player_count):
 
 
 def _names(players):
-    return "｜".join(f"{p.seat}号 {p.display_name}" for p in players) or "暂无报名"
+    return "｜".join(f"{p.seat}号 {p.display_name}" + ("（已离席）" if p.left_at else "") for p in players) or "暂无报名"
 
 
 def _player_label(players, seat):
-    player = players[seat - 1]
+    player = next(p for p in players if p.seat == seat)
     return f"{player.seat}号 {player.display_name}"
 
 
@@ -111,11 +119,13 @@ def _vote_status(turn, players):
     if not vote:
         return ""
     target = _player_label(players, vote["target"])
+    if vote.get("cancelled"):
+        return f"针对 {target} 的投票因玩家离席已取消。"
     if vote["approved"]:
         if _vote_paused(turn):
             return f"针对 {target} 的本轮投票已通过。本轮暂停中，发送 /继续 恢复原进度。"
         return f"针对 {target} 的本轮投票已通过，已恢复原进度。"
-    return f"针对 {target} 的投票：{len(vote['voters'])}/{len(players) // 2 + 1} 票。其他本局玩家可发 /确认惩罚。"
+    return f"针对 {target} 的投票：{len(vote['voters'])}/{vote.get('required_votes', len(players) // 2 + 1)} 票。其他本局玩家可发 /确认惩罚。"
 
 
 def _status(session, game, turn, players, now, event=None):
@@ -127,9 +137,11 @@ def _status(session, game, turn, players, now, event=None):
     content = _names(players)
     if turn.aspect:
         cards = _cards(session, game)
-        labels = "｜".join(cards[key]["name"] for key in (turn.aspect, turn.star, turn.light))
+        labels = "｜".join((LIGHT_ICONS.get(key, "") + cards[key]["name"]) for key in (turn.aspect, turn.star, turn.light))
         content += f"\n本轮组合：{labels}。"
-        if turn.selected:
+        if turn.cancelled_reason:
+            content += "\n" + turn.cancelled_reason + "，本轮安排已取消，发送 /继续。"
+        elif turn.selected:
             content += "\n" + _roles(turn, players)
         elif game.state == "awaiting_continue" or turn.timeout_stage == "awaiting_continue":
             content += "本签略过。"
@@ -144,12 +156,12 @@ def _status(session, game, turn, players, now, event=None):
 def _spin(session, game, turn, players):
     cards = _cards(session, game)
     if turn.aspect is None:
-        turn.aspect, turn.star, turn.light = draw(turn.sequence, first_circle_size=len(players))
+        turn.aspect, turn.star, turn.light = draw(turn.sequence, first_circle_size=(len(players) if turn.circle is None or all(p.left_at is None for p in players) else turn.sequence if turn.circle == 1 else 0))
         game.state = ("awaiting_continue" if any(cards[x].get("skip", False)
                       for x in (turn.aspect, turn.star, turn.light)) else "awaiting_pick")
     rows = [cards[x] for x in (turn.aspect, turn.star, turn.light)]
     event = f"{turn.actor_seat}号转盘 · " + "｜".join(row["name"] for row in rows)
-    body = "\n".join(f"{label}：{row['content']}" for label, row in zip(("四象", "任务", "灯色"), rows))
+    body = "\n".join(f"{label}【{LIGHT_ICONS.get(row['id'], '')}{row['name']}】：{row['content']}" for label, row in zip(("四象", "星宿", "灯色"), rows))
     if turn.selected:
         body += "\n" + _roles(turn, players)
     elif game.state == "awaiting_continue":
@@ -170,7 +182,7 @@ def _pick(session, game, turn, players, numbers, now):
         event = "当前阶段不能选人。"
     elif (len(numbers) != (1 if turn.aspect in SINGLE else 2)
           or len(set(numbers)) != len(numbers)
-          or any(not 1 <= n <= len(players) or n == turn.actor_seat for n in numbers)):
+          or any(n not in {p.seat for p in players if p.left_at is None} or n == turn.actor_seat for n in numbers)):
         event = "请按四象要求选择其他玩家的有效编号，每人只能选一次。"
     else:
         turn.selected = list(numbers)
@@ -180,19 +192,22 @@ def _pick(session, game, turn, players, numbers, now):
 
 
 def _penalty_vote(session, game, turn, players, member, action, numbers, now):
-    if game.state not in ("awaiting_pick", "awaiting_continue"):
+    if not turn.aspect or turn.cancelled_reason or game.state not in ("awaiting_pick", "awaiting_continue"):
         return _status(session, game, turn, players, now, "请在本轮转盘公布结果后操作。")
     vote = turn.penalty_vote
     if action == "propose_penalty":
         if vote:
             return _status(session, game, turn, players, now, "本轮已有违规投票。")
-        if len(numbers) != 1 or not 1 <= numbers[0] <= len(players) or numbers[0] == member.seat:
+        if len(numbers) != 1 or numbers[0] not in {p.seat for p in players if p.left_at is None} or numbers[0] == member.seat:
             return _status(session, game, turn, players, now, "请指定另一位本局玩家，例如 /发起惩罚 2。")
-        turn.penalty_vote = {"target": numbers[0], "proposer": member.seat, "voters": [], "approved": False}
+        turn.penalty_vote = {"target": numbers[0], "proposer": member.seat, "voters": [], "approved": False,
+                             "required_votes": sum(p.left_at is None for p in players) // 2 + 1}
         return _status(session, game, turn, players, now,
                        f"{_player_label(players, member.seat)} 发起本轮违规投票。")
     if not vote:
         return _status(session, game, turn, players, now, "本轮没有待确认的违规投票。")
+    if vote.get("cancelled"):
+        return _status(session, game, turn, players, now, "本轮违规投票因离席已取消。")
     if vote["approved"]:
         return _status(session, game, turn, players, now, "本轮违规投票已通过。")
     if member.seat == vote["target"]:
@@ -200,7 +215,7 @@ def _penalty_vote(session, game, turn, players, member, action, numbers, now):
     if member.seat in vote["voters"]:
         return _status(session, game, turn, players, now, "你已为本轮投票。")
     voters = [*vote["voters"], member.seat]
-    approved = len(voters) > len(players) // 2
+    approved = len(voters) >= vote.get("required_votes", len(players) // 2 + 1)
     turn.penalty_vote = {**vote, "voters": voters, "approved": approved,
                         **({"resume_state": game.state, "resumed": False} if approved else {})}
     if not approved:
@@ -208,22 +223,22 @@ def _penalty_vote(session, game, turn, players, member, action, numbers, now):
     settings = session.get(StarDiskSettings, 1)
     notice_key = settings.penalty_notice if settings else DEFAULT_PENALTY_NOTICE
     template = (settings.penalty_notice_template if settings else None) or legacy_notice_template(notice_key)
-    target = players[vote["target"] - 1]
-    proposer = players[vote["proposer"] - 1]
+    target = next(p for p in players if p.seat == vote["target"])
+    proposer = next(p for p in players if p.seat == vote["proposer"])
     notice = render_notice_template(template, {
         "玩家编号": target.seat, "玩家名字": target.display_name,
         "玩家": _player_label(players, target.seat),
         "发起者编号": proposer.seat, "发起者名字": proposer.display_name,
         "发起者": _player_label(players, proposer.seat),
-        "确认人数": len(voters), "总人数": len(players),
-        "通过票数": len(players) // 2 + 1, "轮次": turn.sequence,
+        "确认人数": len(voters), "总人数": sum(p.left_at is None for p in players),
+        "通过票数": vote.get("required_votes", len(players) // 2 + 1), "轮次": turn.sequence,
     })
     return _status(session, game, turn, players, now, notice)
 
 
 def _vote_paused(turn):
     # Existing approved votes also pause until explicitly resumed after upgrading.
-    return bool(turn and turn.penalty_vote and turn.penalty_vote["approved"]
+    return bool(turn and turn.penalty_vote and not turn.penalty_vote.get("cancelled") and turn.penalty_vote["approved"]
                 and not turn.penalty_vote.get("resumed", False))
 
 
@@ -238,7 +253,7 @@ def _statistics(session, game, players):
     for turn in session.scalars(select(StarDiskRound).where(StarDiskRound.game_id == game.id)):
         actor = people[turn.actor_seat]
         actor["opportunities"] += 1
-        if turn.timeout_stage:
+        if turn.timeout_stage in TIMEOUTS:
             timeouts[turn.timeout_stage] += 1
         if turn.aspect:
             aspects[turn.aspect] += 1
@@ -266,7 +281,7 @@ def _end(session, game, players, now, reason):
     game.statistics = totals
     reason_label = {"manual": "玩家结束", "left": "有玩家退出", "empty": "报名已取消",
                     "signup_timeout": "报名5分钟未开始，已自动取消",
-                    "forced": "后台结束"}[reason]
+                    "forced": "后台结束", "insufficient": "剩余不足3人"}[reason]
     if not game.started_at:
         return _notice("色色星盘已结束", _names(players), f"{reason_label}，尚未正式开始。转盘0次。")
     cards = _cards(session, game)
@@ -330,7 +345,18 @@ def _join(session, game, players, member, user, now):
 
 def _leave(session, game, players, member, now):
     if game.state != "signup":
-        return _end(session, game, players, now, "left")
+        member.left_at = now
+        if sum(p.left_at is None for p in players) < 3:
+            return _end(session, game, players, now, "insufficient")
+        turn = _round(session, game)
+        if turn.penalty_vote and not turn.penalty_vote.get("cancelled"):
+            if _vote_paused(turn):
+                game.state = turn.penalty_vote.get("resume_state", game.state)
+            turn.penalty_vote = {**turn.penalty_vote, "cancelled": True}
+        if turn.actor_seat == member.seat or member.seat in (turn.selected or []):
+            turn.cancelled_reason = f"{member.seat}号玩家离席"
+            game.state = "awaiting_continue"
+        return _status(session, game, turn, players, now, f"{member.seat}号已离席，其他玩家继续，编号保持不变。")
     seat = member.seat
     session.delete(member)
     players.remove(member)
@@ -370,8 +396,8 @@ def star_disk_action(repo, action: str, platform_id: str, now: datetime,
             if not user:
                 return "请先 /入职 再报名。"
             return _join(session, game, players, member, user, now)
-        if not member:
-            return "只有本局玩家可以操作。"
+        if not member or member.left_at is not None:
+            return "只有本局仍在场玩家可以操作。"
         if action == "begin":
             if game.state != "signup":
                 return _status(session, game, turn, players, now, "本局已经开始。")
@@ -397,6 +423,8 @@ def star_disk_action(repo, action: str, platform_id: str, now: datetime,
             next_turn = _new_round(session, game, now, len(players))
             return _status(session, game, next_turn, players, now, "进入下一轮。")
         if not turn or game.state == "timed_out" or action == "continue":
+            return _status(session, game, turn, players, now)
+        if turn.cancelled_reason:
             return _status(session, game, turn, players, now)
         if turn.actor_seat != member.seat:
             return _status(session, game, turn, players, now, f"本轮轮到{turn.actor_seat}号。")
@@ -426,9 +454,9 @@ def star_disk_summary(session: Session, game, platform_id, now):
 
     players = _roster(session, game)
     user_id = session.scalar(select(UserRecord.id).where(UserRecord.platform_id == platform_id))
-    member = next((p for p in players if p.user_id == user_id), None)
+    member = next((p for p in players if p.user_id == user_id and p.left_at is None), None)
     turn = _round(session, game)
-    actor = players[turn.actor_seat-1] if turn else None
+    actor = next((p for p in players if turn and p.seat == turn.actor_seat), None)
     state = "penalty_paused" if _vote_paused(turn) else game.state
     commands = ["/当前游戏"]
     if state == "signup" and not member:
@@ -447,10 +475,10 @@ def star_disk_summary(session: Session, game, platform_id, now):
             vote = turn.penalty_vote
             if not vote:
                 commands.append("/发起惩罚 X")
-            elif not vote["approved"] and member.seat != vote["target"] and member.seat not in vote["voters"]:
+            elif not vote.get("cancelled") and not vote["approved"] and member.seat != vote["target"] and member.seat not in vote["voters"]:
                 commands.append("/确认惩罚")
     return ActiveGameplaySummary(game_type="star_disk", game_id=game.id, state=state,
-        participant_names=tuple(p.display_name for p in players), available_commands=tuple(commands),
+        participant_names=tuple(p.display_name + ("（已离席）" if p.left_at else "") for p in players), available_commands=tuple(commands),
         actor_role="participant" if member else "nonparticipant", actor_number=member.seat if member else None,
         current_speaker_name=actor.display_name if actor else None, round_number=game.round_number,
         phase_deadline=game.deadline if state == "signup" else None)

@@ -15,7 +15,7 @@ from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
-from .schema import BEIJING, StockExchangeRecord, UserRecord
+from .schema import BEIJING, StockExchangeRecord, UserRecord, GroupChatRecord
 from .stock_catalog import DEFAULT_SYMBOLS, PUBLIC_CODES, SAMPLE_NAMES
 from .stock_naming import OPEN_NAME, bind_founders, retire_naming_drafts, stock_profile
 from .stock_shareholders import (
@@ -97,6 +97,15 @@ class StockSettings(BaseModel):
     freshness_seconds: int = Field(default=15, ge=5, le=60, strict=True)
     report_enabled: StrictBool = False
     report_time: str = "15:15"
+    quote_push_enabled: StrictBool = False
+    quote_push_times: list[str] = Field(default_factory=lambda: ["10:00", "14:00"], max_length=12)
+
+    @field_validator("quote_push_times")
+    @classmethod
+    def validate_push_times(cls, values):
+        if len(set(values)) != len(values) or any(not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", value) for value in values):
+            raise ValueError("推送时间须为不重复的 HH:MM 北京时间，最多12个")
+        return sorted(values)
 
     @field_validator("symbols")
     @classmethod
@@ -276,9 +285,83 @@ def tradable(quote, now, freshness):
     )
 
 
+def stock_holding_stats(state, quotes, multiplier=1, symbol=None):
+    positions = [p for p in state["positions"].values()
+                 if not p.get("sold") and (symbol is None or p["symbol"] == symbol)
+                 and position_shares_fraction(p) > 0]
+    complete = all(quotes.get(p["symbol"]) for p in positions)
+    largest_holder = current_holder(state, symbol) if symbol else None
+    largest_shares = sum((position_shares_fraction(p) for p in positions if p["user"] == largest_holder), Fraction())
+    return {"largest_holder_shares": str(decimal_value(largest_shares)), "holding_shares": str(decimal_value(sum((position_shares_fraction(p) for p in positions), Fraction()))),
+            "holder_count": len({p["user"] for p in positions}),
+            "holding_principal": str(sum((decimal_value(position_cost_basis(p)) for p in positions), Decimal(0))),
+            "holding_value": str(sum((position_value(p, quotes[p["symbol"]]["price"], multiplier) for p in positions), Decimal(0))) if complete else None}
+
+
+def stock_push_groups(session, settings):
+    groups = list(session.scalars(select(GroupChatRecord).where(
+        GroupChatRecord.deleted_at.is_(None), GroupChatRecord.listening_enabled.is_(True),
+        GroupChatRecord.announcements_enabled.is_(True))))
+    selected = settings.get("report_group_ids")
+    if selected is None:
+        matches = [g for g in groups if g.name.strip() == "地下剧场"]
+        return matches if len(matches) == 1 else []
+    return [g for g in groups if str(g.id) in selected]
+
+
 class StockExchangeMixin:
+    def run_stock_quote_push_jobs(self, now):
+        now = now.astimezone(BEIJING)
+        if now.weekday() > 4:
+            return
+        def pending(settings, state):
+            return [slot for slot in settings["quote_push_times"]
+                    if 0 <= (now - datetime.combine(now.date(), time.fromisoformat(slot), BEIJING)).total_seconds() < 300
+                    and f"{now.date()}:{slot}" not in state.get("quote_push_deliveries", {})]
+        with self._session() as session:
+            row = self._stock_record(session)
+            settings = StockSettings.model_validate(row.settings).model_dump(mode="json")
+            if (not settings["enabled"] or not settings["quote_push_enabled"]
+                    or not pending(settings, row.state) or not stock_push_groups(session, settings)):
+                return
+        try:
+            quotes = TencentStockFeed().quotes(self.stock_quote_symbols(), now)
+        except (httpx.HTTPError, UnicodeError):
+            return
+        quotes = {s: q for s, q in quotes.items() if datetime.fromisoformat(q["time"]).astimezone(BEIJING).date() == now.date()}
+        if not any(symbol in quotes for symbol in DEFAULT_SYMBOLS):
+            return
+        with self.transaction(), self._session() as session:
+            self._lock_gameplay_gate(session)
+            row = self._stock_record(session)
+            settings = StockSettings.model_validate(row.settings).model_dump(mode="json")
+            if not settings["enabled"] or not settings["quote_push_enabled"]:
+                return
+            state = deepcopy(row.state)
+            stats = stock_holding_stats(state, quotes, settings["volatility_multiplier"])
+            ranked = sorted((s for s in settings["symbols"] if s in quotes),
+                            key=lambda s: quote_change(quotes[s], settings["volatility_multiplier"]), reverse=True)
+            for slot in pending(settings, state):
+                lines = [f"📈 股市定时播报 · {now:%m-%d} {slot}", benchmark_line(quotes.get("sh000300")),
+                         f"持仓人数：{stats['holder_count']}人 · 持仓本金：{stats['holding_principal']}币",
+                         f"持仓现值：{stats['holding_value'] or '待补齐'}币", "涨幅前三："]
+                for symbol in ranked[:3]:
+                    lines.append(quote_line(state["stock_codes"][symbol], public_stock_name(state, symbol), quotes[symbol], settings["volatility_multiplier"]))
+                lines.append("跌幅前三：")
+                for symbol in ranked[-3:][::-1]:
+                    lines.append(quote_line(state["stock_codes"][symbol], public_stock_name(state, symbol), quotes[symbol], settings["volatility_multiplier"]))
+                lines.append("发送 /股市 查看行情，/股市 行情 001 查看最大股东及持仓统计。")
+                records = []
+                for group in stock_push_groups(session, settings):
+                    outbound = self.enqueue_system_outbound("\n".join(lines), group_chat_id=group.id, destination_chatroom_id=group.chatroom_id)
+                    records.append({"group": str(group.id), "outbound": str(outbound.id)})
+                if records:
+                    state.setdefault("quote_push_deliveries", {})[f"{now.date()}:{slot}"] = records
+            row.state = state
+
     def run_stock_jobs(self, now, refresh=False):
         now = now.astimezone(BEIJING)
+        self.run_stock_quote_push_jobs(now)
         if now.weekday() > 4 or now.time() < time(15):
             return
         day = now.date().isoformat()
@@ -379,12 +462,12 @@ class StockExchangeMixin:
                 f"卖出手续费共{fees}币",
             ])
             text += shareholder_report(session, state, day)
-            for gid in settings["group_ids"]:
+            for gid in dict.fromkeys([*settings["group_ids"], *(str(g.id) for g in stock_push_groups(session, settings))]):
                 groups[gid] = text
-                if settings["report_enabled"] and str(gid) in (settings.get("report_group_ids") if settings.get("report_group_ids") is not None else settings["group_ids"]) and not existed:
+                if settings["report_enabled"] and gid in {str(g.id) for g in stock_push_groups(session, settings)} and not existed:
                     outbound = self.enqueue_system_outbound(text, group_chat_id=UUID(gid), destination_chatroom_id=self.group_chat_destination(UUID(gid)))
                     state.setdefault("report_deliveries", []).append({"day": day, "group": gid, "outbound": str(outbound.id), "time": now.isoformat()})
-            state["reports"][day] = {"groups": groups, "personal": personal, "values": values,
+            state["reports"][day] = {"groups": groups, "text": text, "personal": personal, "values": values,
                                      "volatility_multiplier": settings["volatility_multiplier"],
                                      "sell_fee_percent": settings["sell_fee_percent"]}
             row.state = state
@@ -430,11 +513,12 @@ class StockExchangeMixin:
         with self.transaction(), self._session() as session:
             row = self._stock_record(session)
             for group_id in settings["group_ids"]:
-                from .schema import GroupChatRecord
                 if session.get(GroupChatRecord, UUID(group_id)) is None:
                     raise ValueError("目标群不存在")
-            if settings["report_group_ids"] is not None and not set(settings["report_group_ids"]).issubset(settings["group_ids"]):
-                raise ValueError("战报接收群必须为已开放群")
+            for gid in settings["report_group_ids"] or []:
+                group = session.get(GroupChatRecord, UUID(gid))
+                if group is None or group.deleted_at is not None or not group.listening_enabled or not group.announcements_enabled:
+                    raise ValueError("推送接收群须已启用监听和接收公告")
             if not set(settings["paused_symbols"]).issubset(settings["symbols"]):
                 raise ValueError("暂停买入的股票必须在股票池中")
             for user_id in settings["employee_ids"]:
@@ -486,12 +570,20 @@ class StockExchangeMixin:
             order_id = ("buy:" if action == "买入" else "sell:") + platform_id + ":" + str(message_id) if action in {"买入", "卖出"} and message_id else uuid4().hex
             if action in {"买入", "卖出"} and state["orders"].get(order_id, {}).get("done"):
                 return state["orders"][order_id]["result"]
-            if not direct and str(group_id) not in row.settings["group_ids"]:
-                return "本群尚未开放摸鱼交易所。"
+            query = action in {"看盘", "行情", "下一页", "上一页", "持仓", "战报", "流水", "规则"} or (action.isascii() and action.isdigit())
+            if not direct and not query and str(group_id) not in row.settings["group_ids"]:
+                return "本群尚未开放摸鱼交易所交易，请前往交易开放群。"
             if action in {"买入", "卖出", "持仓"} and user is None:
                 return "请先在群内发送 /入职 名字。"
             own = {} if user is None else {k: p for k, p in state["positions"].items() if p["user"] == str(user.id)}
             currency = self.get_game_settings().currency_name
+            if action == "规则":
+                return f"所有已监听群可查询股市，买卖和冠名须在交易开放群操作。T+1；每日买入上限{settings.daily_limit}币，持仓本金上限{settings.holding_limit}币，卖出手续费{fee_percent_text(settings.sell_fee_percent)}%。"
+            if action == "流水":
+                if user is None:
+                    return "请先在群内发送 /入职 名字。"
+                orders = sorted((o for o in state["orders"].values() if o.get("done") and o["user"] == str(user.id)), key=lambda o: o["done"], reverse=True)[:10]
+                return "\n".join(["📒 我的股市流水", *(f"{o['done'][:19]} {o['action']} {state['stock_codes'].get(o['symbol'], o['symbol'])} · 到账/扣款{o['paid']:+}币" for o in orders)]) if orders else "暂无个人股市流水。"
             if action == "持仓":
                 holdings = {}
                 for position in own.values():
@@ -537,7 +629,7 @@ class StockExchangeMixin:
                     return "该交易日战报尚未生成。"
                 if direct:
                     return report["personal"].get(str(user.id), "该交易日没有个人股市记录。") if user else "请先入职。"
-                return report["groups"].get(str(group_id), "该交易日没有本群战报。")
+                return report.get("text") or next(iter(report["groups"].values()), "该交易日战报尚未生成。")
             if action in {"看盘", "行情", "下一页", "上一页"} or action.isascii() and action.isdigit():
                 selected = settings.symbols
                 if action == "行情":
@@ -546,19 +638,18 @@ class StockExchangeMixin:
                     selected = [s for s in state["stock_codes"] if args[1] in {s[2:], s, state["stock_codes"][s]}]
                     if not selected:
                         return "该股票尚未加入股票池。"
-                stamp = max(
-                    (datetime.fromisoformat(quotes[symbol]["time"]).astimezone(BEIJING)
-                     for symbol in selected if quotes.get(symbol)), default=None,
-                )
-                timestamp = stamp.strftime("%Y-%m-%dT%H:%M:%S") if stamp else "行情时间待补齐"
                 market_line = benchmark_line(quotes.get("sh000300"))
-                heading = [f"行情更新：{timestamp}", market_line]
+                heading = [market_line]
                 if action == "行情":
                     symbol = selected[0]
                     code = state["stock_codes"][symbol]
                     name = public_stock_name(state, symbol, quotes.get(symbol, {}).get("name"))
                     line = quote_line(code, name, quotes.get(symbol), settings.volatility_multiplier)
-                    detail = ["📈 摸鱼交易所", *heading, line]
+                    stats = stock_holding_stats(state, quotes, settings.volatility_multiplier, symbol)
+                    detail = ["📈 摸鱼交易所", *heading, line,
+                              f"当前总持仓：{Decimal(stats['holding_shares']):.4f}股 · 持仓人数：{stats['holder_count']}人",
+                              f"持仓本金：{stats['holding_principal']}币 · 持仓现值：{stats['holding_value'] or '待补齐'}币",
+                              f"最大股东持仓：{Decimal(stats['largest_holder_shares']):.4f}股"]
                     if symbol in PUBLIC_CODES:
                         profile = stock_profile(state, code)
                         if profile["name"] != OPEN_NAME:
@@ -788,9 +879,14 @@ class StockExchangeMixin:
                     "raw_change": quote["change"] if quote else None,
                     "change": str(quote_change(quote, settings["volatility_multiplier"])) if quote else None,
                     **shareholder_status(session, state, symbol, now),
+                    **stock_holding_stats(state, quotes, settings["volatility_multiplier"], symbol),
                 })
             return {
                 'settings': {**settings, 'pool_balance': state['pool']}, 'groups': groups,
+                'push_group_ids': [str(g.id) for g in stock_push_groups(session, settings)],
+                'quote_push_deliveries': [{**d, 'slot': slot, 'status': outbound.status if outbound else 'unknown'}
+                    for slot, records in state.get('quote_push_deliveries', {}).items() for d in records
+                    for outbound in [session.get(OutboundRecord, UUID(d['outbound']))]],
                 'benchmark_line': benchmark_line(quotes.get('sh000300')),
                 'quote_page_size': STOCK_QUOTE_PAGE_SIZE,
                 'query_time': now.strftime('%m-%d %H:%M:%S'),
@@ -807,7 +903,7 @@ class StockExchangeMixin:
                 'orders': sorted(orders,key=lambda o:o['done'],reverse=True), 'holdings':holdings,
                 'employees':[{'id':uid,'name':u.display_name,'number':u.employee_number,'balance':u.balance,
                     'daily_bought':sum(-o['paid'] for o in today if o['user']==uid and o['action']=='买入')} for uid,u in users.items()],
-                'reports':[{'day':day,'text':next(iter(r['groups'].values()),''),'deliveries':[d for d in deliveries if d['day']==day]}
+                'reports':[{'day':day,'text':r.get('text') or next(iter(r['groups'].values()),''),'deliveries':[d for d in deliveries if d['day']==day]}
                            for day,r in sorted(state['reports'].items(),reverse=True)],
                 'funding':[{'key':key,**value} for key,value in state.get('funding',{}).items()],
                 'log':state.get('admin_log',[])[-200:][::-1],
@@ -824,8 +920,8 @@ class StockExchangeMixin:
             state = deepcopy(row.state)
             if key in state.setdefault('report_send_keys', {}):
                 return state['report_send_keys'][key]
-            if gid not in row.settings['group_ids'] or day not in state['reports']:
-                raise ValueError('请选择已开放群和已生成战报')
+            if gid not in {str(g.id) for g in stock_push_groups(session, row.settings)} or day not in state['reports']:
+                raise ValueError('请选择推送接收群和已生成战报')
             history = [d for d in state.get('report_deliveries',[]) if d['day']==day and d['group']==gid]
             if history:
                 last = session.get(OutboundRecord, UUID(history[-1]['outbound']))
@@ -833,7 +929,7 @@ class StockExchangeMixin:
                     raise ValueError('战报仍在发送队列，请勿重复提交')
                 if last and last.status != 'failed' and request.get('confirm_resend') is not True:
                     raise ValueError('该群已有发送记录，请确认后补发')
-            text = state['reports'][day]['groups'].get(gid) or next(iter(state['reports'][day]['groups'].values()),None)
+            text = state['reports'][day].get('text') or state['reports'][day]['groups'].get(gid) or next(iter(state['reports'][day]['groups'].values()),None)
             if not text:
                 raise ValueError('战报内容为空')
             outbound = self.enqueue_system_outbound(text,group_chat_id=UUID(gid),destination_chatroom_id=self.group_chat_destination(UUID(gid)))

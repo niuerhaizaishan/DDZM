@@ -642,11 +642,11 @@ function renderTexasHoldemSettings(settings) {
     <article><span>盲注比例</span><strong>${settings.small_blind_percent}% / ${settings.big_blind_percent}%</strong><small>小盲 / 大盲，按带入金额计算</small></article>
     <article><span>德州抽水</span><strong>${settings.rake_percent}%</strong><small>群聊指令局与 Club 摸鱼币场；休闲场不抽水</small></article>
     <article><span>每日发起</span><strong>${settings.daily_start_limit} 次</strong><small>现金桌按发起人统计</small></article>
-    <article><span>乱斗带入</span><strong>${settings.brawl_minimum_buy_in}–${settings.brawl_maximum_buy_in}</strong><small>淘汰制多手连打，默认带入 100</small></article>
+    <article><span>乱斗带入</span><strong>1–200</strong><small>开桌金额为本桌上限，/加入 金额 自选带入</small></article>
     <article><span>乱斗每日发起</span><strong>${settings.brawl_daily_start_limit} 次</strong><small>与现金桌独立计数</small></article>
     <article><span>赌命每日发起</span><strong>${settings.deathmatch_daily_start_limit} 次</strong><small>三种模式独立计数</small></article>
     <article><span>乱斗手数上限</span><strong>${settings.brawl_max_hands || "不限"}</strong><small>赌命不限手数，直至剩一人</small></article>
-    <article><span>带入盲注比例</span><strong>${settings.brawl_small_blind_percent}% / ${settings.brawl_big_blind_percent}%</strong><small>乱斗 / 赌命不涨盲、无前注、自由加注</small></article>
+    <article><span>固定大小盲</span><strong>5 / 10</strong><small>乱斗 / 赌命无前注，加注增量至少10</small></article>
     <article><span>超时与退赛</span><strong>${settings.brawl_action_timeout_seconds} 秒 · ${settings.brawl_timeout_kick_threshold > 0 ? `连续 ${settings.brawl_timeout_kick_threshold} 次踢出` : "关闭自动踢出"}</strong><small>退赛 / 踢出扣原始带入 ${settings.brawl_exit_penalty_percent}%，不足则扣完剩余筹码</small></article>`;
 }
 

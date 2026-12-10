@@ -348,7 +348,9 @@ def test_signup_exit_compacts_and_started_exit_ends(context):
     context.send("/加入", 5)
     context.send("/开始")
     context.send("/退出", 3)
-    assert context.game().finish_reason == "left" and context.game().active_key is None
+    assert context.game().finish_reason is None and context.game().active_key is not None
+    context.send("/退出", 4)
+    assert context.game().finish_reason == "insufficient" and context.game().active_key is None
 
 
 def test_six_players_manual_start_number_selection_and_first_circle(context, monkeypatch):
@@ -493,3 +495,52 @@ def test_probabilities_obey_first_circle_legal_sets_and_later_weights():
     assert {star[0] for _, star, _ in later} == set("NWES")
     assert {light for _, _, light in later} == set(star_disk_game.LIGHTS)
     assert set(rng.weights) == {(3, 4, 3)}
+
+
+
+def test_departure_keeps_seats_rounds_admin_state_and_active_context(context,monkeypatch):
+    fixed_draw(monkeypatch,aspect="QINGLONG")
+    context.start()
+    context.send("/退出",2)
+    assert not context.repository.user_has_active_game_context("user-2")
+    context.send("/转")
+    assert context.turn().light == "BLUE"
+    _,invalid=context.send("/选 2 3")
+    assert "有效编号" in invalid
+    context.send("/选 3 4")
+    context.send("/继续")
+    assert context.turn(2).actor_seat==3
+    admin=context.repository.current_gameplay_admin_summary(NOW)
+    assert admin.current_seat==3 and "已离席" in admin.participants[1].display_name
+    context.send("/转",3)
+    context.send("/选 1 4",3)
+    context.send("/继续",3)
+    context.send("/转",4)
+    context.send("/选 1 3",4)
+    context.send("/继续",4)
+    assert context.turn(4).actor_seat==1 and context.turn(4).circle==2
+    _,reply=context.send("/转")
+    assert "星宿【" in reply and "灯色【🔵" in reply
+
+
+@pytest.mark.parametrize("phase",["awaiting_spin","awaiting_pick","awaiting_continue","paused"])
+def test_current_actor_exit_cancels_arrangement_and_can_continue(context,monkeypatch,phase):
+    fixed_draw(monkeypatch)
+    context.start()
+    if phase!="awaiting_spin":
+        context.send("/转")
+    if phase in {"awaiting_continue","paused"}:
+        context.send("/选 2")
+    if phase=="paused":
+        context.send("/发起惩罚 2")
+        for seat in (1,3,4): context.send("/确认惩罚",seat)
+    context.send("/退出")
+    assert context.game().state=="awaiting_continue"
+    context.send("/发起惩罚 3",2)
+    context.send("/确认惩罚",4)
+    assert not star_disk_game._vote_paused(context.turn())
+    # Simulate a fresh service instance reading the same persistent game.
+    context.service=CoreService(context.repository,GroupCommandHandler(context.repository))
+    context.send("/继续",2)
+    assert context.turn(2).actor_seat==2
+    assert context.turn(1).cancelled_reason
