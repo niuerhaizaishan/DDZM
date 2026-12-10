@@ -385,3 +385,34 @@ def test_newcomer_receives_credit_only_for_nonvoid_manual_play(table,monkeypatch
     with table[1]() as s:
         credited=set(s.scalars(select(NewcomerTask.task_id).where(NewcomerTask.user_id==iter_user(table,"p1")[0])))
         assert ("v2:4-1" in credited) == (not void)
+
+
+def test_signup_refunds_included_in_actual_session_ledger(table):
+    send(table,"dealer","/21点 20 200",0)
+    send(table,"p1","/加入",1)
+    send(table,"p1","/退出",2)
+    send(table,"p2","/加入",3)
+    text=send(table,"dealer","/退出",4)
+    assert "闲家累计投入40" in text and "闲家累计返还40" in text
+    assert all(b==1000 for b in balances(table).values())
+    assert game(table).runtime["stats"][str(iter_user(table,"p1")[0])]["returned"]==20
+    assert_conserved(table)
+
+
+def test_unavailable_actions_currency_and_void_audit(table,monkeypatch):
+    from dzmm_bot.core.schema import AuditEventRecord
+    start(table,monkeypatch,[("hearts",10),("spades",10),("clubs",8),("diamonds",7)])
+    assert "分牌暂未开放" in send(table,"p1","/分牌",5)
+    assert "不开放边注" in send(table,"p2","/边注",6)
+    assert "摸鱼币" in send(table,"p1","/当前游戏",7)
+    send(table,"p1","/退出",8)
+    assert "本手结束后离席" in send(table,"p1","/当前游戏",9)
+    g=game(table)
+    assert table[0].blackjack_admin(game_id=str(g.id))["items"][0]["private_delivery"]=="sent"
+    table[0].void_blackjack_hand(str(g.id),1,NOW+timedelta(seconds=10),actor="验收管理员",reason="手动纠正测试")
+    with table[1]() as s:
+        h=s.get(BlackjackHandRecord,(g.id,1))
+        assert h.payload["void_actor"]=="验收管理员" and h.payload["void_reason"]=="手动纠正测试"
+        event=s.scalar(select(AuditEventRecord).where(AuditEventRecord.event_type=="blackjack_hand_void"))
+        assert event.actor=="验收管理员" and event.payload["refunds"]==20
+    assert_conserved(table)

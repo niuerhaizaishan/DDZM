@@ -5272,4 +5272,4 @@ def test_blackjack_admin_relay_requires_version_and_idempotency(client, core, he
     void="/api/game/blackjack/test-game/void-hand"
     assert client.post(void,json={"number":1}).status_code==401
     response=client.post(void,headers={**headers,"If-Match":str(response.json()["version"]),"Idempotency-Key":"blackjack-void-1"},json={"number":1,"end":False})
-    assert response.status_code==200 and saved[-1]==("test-game",{"number":1,"end":False})
+    assert response.status_code==200 and saved[-1][0]=="test-game" and saved[-1][1]["number"]==1 and saved[-1][1]["actor"]

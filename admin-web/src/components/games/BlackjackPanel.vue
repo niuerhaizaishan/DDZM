@@ -8,8 +8,8 @@ import { useAction, useMobile } from '../../composables/workbench';
 
 interface Rules { enabled:boolean; maximum_players:number; maximum_opening_guarantee:number; signup_seconds:number; between_seconds:number; delivery_seconds:number; insurance_seconds:number; action_seconds:number; rake_percent:number }
 interface Player { name:string; seat:number; result:string; paid:number; payout:number; net:number; rake:number }
-interface Hand { number:number; void:boolean; settled_at:string; players:Player[]; guarantee_before:number; guarantee_after:number; dealer_net:number; rake:number }
-interface Game { id:string; group_chat_id:string; version:number; state:string; phase:string; number:number; stake:number; remaining:number; guarantee:number; contributed:number; table:string; hands:Hand[]; rake:number; created_at:string; has_more_hands:boolean }
+interface Hand { number:number; void:boolean; settled_at:string; players:Player[]; guarantee_before:number; guarantee_after:number; dealer_net:number; rake:number; void_actor?:string; void_reason?:string }
+interface Game { id:string; group_chat_id:string; version:number; state:string; phase:string; number:number; stake:number; remaining:number; guarantee:number; contributed:number; table:string; hands:Hand[]; rake:number; created_at:string; has_more_hands:boolean; currency:string; reserved:number; added:number; dealer_rake:number; private_delivery:string; stats:Record<string,{name:string;hands:number;paid:number;returned:number;rake:number}> }
 const { busy,error,run } = useAction(), mobile = useMobile(), dialog=useDialog();
 const handPage=ref(1);
 const rules=ref<Rules|null>(null), version=ref(0), tab=ref('current'), games=ref<Game[]>([]), page=ref(1), hasMore=ref(false), selected=ref<Game|null>(null), drawer=ref(false), group=ref<string|null>(null);
@@ -51,6 +51,8 @@ const columns:DataTableColumns<Game>=[
   {title:'操作',key:'actions',width:90,fixed:'right',render:r=>h(NButton,{size:'small',onClick:()=>inspect(r)},()=> '查看详情')},
 ];
 const filtered=computed(()=>games.value.filter(g=>!group.value||g.group_chat_id===group.value).filter(g=>tab.value==='history'||!['finished','cancelled'].includes(g.state)));
+const deliveryNames:Record<string,string>={pending:'待发送',leased:'发送中',failed:'发送失败，等待重试',sent:'已送达',cancelled:'已取消',no_direct_chat:'尚未建立私聊',not_started:'尚未发牌'};
+const summaryColumns:DataTableColumns<{name:string;hands:number;paid:number;returned:number;rake:number}>=[{title:'玩家',key:'name',minWidth:100},{title:'有效手数',key:'hands',width:90},{title:'累计投入',key:'paid',width:90},{title:'累计返还',key:'returned',width:90},{title:'累计抽水',key:'rake',width:90}];
 const handColumns:DataTableColumns<Player>=[{title:'闲家',key:'name',minWidth:100},{title:'结果',key:'result',width:90},{title:'投入',key:'paid',width:70},{title:'返还',key:'payout',width:70},{title:'抽水',key:'rake',width:70},{title:'净收益',key:'net',width:80}];
 watch(tab,()=>{page.value=1;load();});
 onMounted(load);
@@ -77,7 +79,15 @@ onMounted(load);
   <NDrawer v-model:show="drawer" :width="mobile?'100%':760"><NDrawerContent v-if="selected" title="21点牌局详情" closable>
     <NAlert v-if="error" type="error" class="drawer-section">{{ error }}<NButton text @click="inspect(selected!)">重新读取牌局</NButton></NAlert><p class="blackjack-id">局号 {{ selected.id }} · 规则版本 {{ selected.version }}</p><pre class="blackjack-table">{{ selected.table }}</pre>
     <div v-if="selected.version===2 && !['finished','cancelled'].includes(selected.state) && !['手间等待','报名中'].includes(selected.phase)" class="blackjack-toolbar"><NButton type="warning" :disabled="busy" @click="voidHand(false)">作废当前手</NButton><NButton type="error" :disabled="busy" @click="voidHand(true)">作废并结束整局</NButton></div>
+    <SectionCard v-if="selected.version===2" title="整局资金流水" :description="`资金单位：${selected.currency}；累计返还包含报名退出退款。`">
+      <p>初始保证金 {{ selected.guarantee }} · 追加 {{ selected.added }} · 累计转入 {{ selected.contributed }}</p>
+      <p>{{ ['finished','cancelled'].includes(selected.state)?'庄家已返还':'留局保证金（尚未返还）' }} {{ selected.remaining }} · 本手赔付预留 {{ selected.reserved }}</p>
+      <p>庄家累计净收益 {{ selected.remaining-selected.contributed }} · 庄家抽水 {{ selected.dealer_rake }} · 系统总抽水 {{ selected.rake }}</p>
+      <p>庄家私牌：{{ deliveryNames[selected.private_delivery]||selected.private_delivery }}</p>
+      <NDataTable :columns="summaryColumns" :data="Object.values(selected.stats)" :scroll-x="480" />
+    </SectionCard>
     <SectionCard v-for="hand in selected.hands" :key="hand.number" :title="`第 ${hand.number} 手 · ${hand.void?'已作废':'已结算'}`" :description="`庄家本手净收益 ${hand.dealer_net} · 系统抽水 ${hand.rake}`">
+      <p v-if="hand.void_actor">操作人：{{ hand.void_actor }} · 原因：{{ hand.void_reason }} · {{ hand.settled_at }}</p>
       <NDataTable :columns="handColumns" :data="hand.players" :scroll-x="480" />
       <p>流水校验：闲家投入 {{ hand.players.reduce((s,p)=>s+p.paid,0) }} + 手前保证金 {{ hand.guarantee_before }} = 闲家返还 {{ hand.players.reduce((s,p)=>s+p.payout,0) }} + 留局保证金 {{ hand.guarantee_after }} + 抽水 {{ hand.rake }}</p>
     </SectionCard><NButton v-if="selected.has_more_hands" :loading="busy" @click="moreHands">加载更早各手</NButton><NEmpty v-if="!selected.hands.length" description="还没有已结算手" />

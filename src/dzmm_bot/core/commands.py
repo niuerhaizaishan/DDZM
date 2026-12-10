@@ -91,7 +91,7 @@ _COMMANDS.update(RELATIONSHIP_COMMANDS)
 _COMMANDS.update({"/股市", "/我的持仓", "/我的持股", "/股票冠名", "/定义股东收藏品"})
 _COMMANDS.add("/q")
 _COMMANDS.update({"/黑历史", "/删除黑历史", "/下一页"})
-_COMMANDS.update({"/ban", "/是", "/21点", "/边注", "/要牌", "/停牌", "/21点账单", "/保险", "/加倍", "/补充保证金"})
+_COMMANDS.update({"/ban", "/是", "/21点", "/边注", "/要牌", "/停牌", "/21点账单", "/分牌", "/保险", "/加倍", "/补充保证金"})
 
 _RETIRED_SEASON_TITLE_COMMANDS = frozenset(
     {"/赛季称号", "/修改赛季称号"}
@@ -3986,7 +3986,11 @@ class GroupCommandHandler:
             if match is None:
                 return "请发送 /补充保证金 金额。"
             return self._repository.blackjack_command(command, platform_id, now, group_chat_id, amount=int(match[1]))
+        if command == "/分牌":
+            return "分牌暂未开放。当前可用操作请查看牌局提示。"
         if command == "/边注":
+            if self._repository.blackjack_rules_version(group_chat_id) == 2:
+                return self._repository.blackjack_command(command, platform_id, now, group_chat_id)
             match = re.fullmatch(r"/边注\s+闲家([1-5])\s+([0-9]{1,5})", content)
             if match is None:
                 return "请发送 /边注 闲家1 20，可选本局已经入座的闲家1～5。"

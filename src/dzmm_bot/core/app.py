@@ -2756,7 +2756,10 @@ def create_app(
         if type(request.get("number")) is not int or type(request.get("end", False)) is not bool:
             raise HTTPException(status_code=422, detail="请提交当前手号和结束选项")
         try:
-            return repository.void_blackjack_hand(str(game_id), request["number"], clock(), end=request.get("end", False))
+            actor, reason = request.get("actor", "管理员"), request.get("reason", "管理员手动作废")
+            if not isinstance(actor,str) or not actor.strip() or len(actor)>200 or not isinstance(reason,str) or not reason.strip() or len(reason)>300:
+                raise HTTPException(status_code=422, detail="操作人或原因格式无效")
+            return repository.void_blackjack_hand(str(game_id), request["number"], clock(), end=request.get("end", False),actor=actor,reason=reason)
         except ValueError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
 

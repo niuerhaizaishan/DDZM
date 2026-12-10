@@ -1756,7 +1756,7 @@ def create_app(
         if_match: Annotated[str | None, Header(alias="If-Match")] = None,
     ) -> JSONResponse:
         return versioned_configuration_response(identity, idempotency_key, if_match,
-            lambda: _relay_core(lambda: core.void_blackjack_hand(game_id, request)), scope=f"blackjack:{game_id}:void-hand")
+            lambda: _relay_core(lambda: core.void_blackjack_hand(game_id, {**request, "actor": identity.username, "reason": request.get("reason", "管理员手动作废")})), scope=f"blackjack:{game_id}:void-hand")
 
     @app.get("/api/game/texas-holdem/settings")
     def texas_holdem_settings(

@@ -17,7 +17,7 @@ from .blackjack_repository import (
 )
 from .club_card_games import blackjack_total
 from .schema import (
-    BlackjackGameRecord, BlackjackHandRecord, BlackjackSettingsRecord,
+    AuditEventRecord, BlackjackGameRecord, BlackjackHandRecord, BlackjackSettingsRecord,
     DirectChatRecord, GroupChatRecord, OutboundRecord, UserRecord,
 )
 from .texas_holdem import build_deck
@@ -84,6 +84,19 @@ class BlackjackRepositoryMixin(LegacyBlackjackRepositoryMixin):
             self.set_club_game_economy_settings("blackjack", coin_stakes=economy.coin_stakes,
                                                rake_percent=values["rake_percent"])
         return self.get_blackjack_settings()
+
+    @staticmethod
+    def _bj_account(d, uid, name, cost, returned, rake=0, hands=0):
+        total = d["stats"].setdefault(uid, dict(name=name, hands=0, paid=0, returned=0, rake=0))
+        total["hands"] += hands
+        total["paid"] += cost
+        total["returned"] += returned
+        total["rake"] += rake
+
+    def blackjack_rules_version(self, group_chat_id):
+        with self._session() as session:
+            game = self._blackjack_active(session, group_chat_id)
+            return game.rules_version if game else None
 
     @staticmethod
     def _bj_data(game):
@@ -158,8 +171,9 @@ class BlackjackRepositoryMixin(LegacyBlackjackRepositoryMixin):
             return super()._blackjack_status(session, game, platform_id=platform_id)
         d = game.runtime
         dealer = session.get(UserRecord, game.dealer_user_id)
+        currency = self.get_game_settings().currency_name
         lines = [f"🃏【21点｜{str(game.id)[:8]}｜" + (f"第{d['number']}手｜" if d["number"] else "") + f"{PHASES[d['phase']]}】",
-                 f"庄家：{dealer.display_name}", f"底注：{game.stake}｜留局保证金：{d['remaining']}",
+                 f"庄家：{dealer.display_name}", f"底注：{game.stake}{currency}｜留局保证金：{d['remaining']}{currency}",
                  f"闲家：{len(d['seats'])}/{self._bj_capacity(game)}人"]
         hand = session.get(BlackjackHandRecord, (game.id, d["number"])) if d["number"] else None
         if hand and d["phase"] not in {"signup", "between"}:
@@ -167,7 +181,8 @@ class BlackjackRepositoryMixin(LegacyBlackjackRepositoryMixin):
             lines.append("庄家手牌：" + (hand_text(game.dealer_cards) if shown else _hand(game.dealer_cards[:1]) + "｜暗牌：🂠"))
             for p in hand.payload["players"]:
                 label = dict(active="待行动", stood="已停牌", bust="已爆牌", surrender="已投降", natural="黑杰克")[p["state"]]
-                lines.append(f"{p['seat']}号 {p['name']}：{hand_text(p['cards'])}｜主注{p['amount']}｜{label}")
+                leaving = any(m["user_id"] == p["user_id"] and m["leave"] for m in d["seats"])
+                lines.append(f"{p['seat']}号 {p['name']}：{hand_text(p['cards'])}｜主注{p['amount']}｜{label}" + ("｜本手结束后离席" if leaving else ""))
         else:
             for p in d["seats"]:
                 user = session.get(UserRecord, UUID(p["user_id"]))
@@ -249,6 +264,7 @@ class BlackjackRepositoryMixin(LegacyBlackjackRepositoryMixin):
                     return "已登记本手结束后离席，当前下注继续有效，请完成本手行动。"
                 if member["prepaid"]:
                     self._apply_balance_change(user, game.stake, REFUND_SOURCE, now, memo=f"{game.id} 报名退出")
+                    self._bj_account(d, uid, user.display_name, game.stake, game.stake)
                 d["seats"].remove(member)
                 if d["phase"] == "signup":
                     for number, p in enumerate(d["seats"], 1):
@@ -454,7 +470,7 @@ class BlackjackRepositoryMixin(LegacyBlackjackRepositoryMixin):
         before = d["remaining"]
         paid = returned = rake_total = 0
         dealer_delta = 0
-        lines = [f"🧾【21点｜{str(game.id)[:8]}｜第{hand.number}手{'已作废' if void else '结算'}】"]
+        lines = [f"🧾【21点｜{str(game.id)[:8]}｜第{hand.number}手{'已作废' if void else '结算'}】", f"资金单位：{self.get_game_settings().currency_name}"]
         if not void:
             lines.append("庄家：" + hand_text(game.dealer_cards))
         for p in hand.payload["players"]:
@@ -482,11 +498,7 @@ class BlackjackRepositoryMixin(LegacyBlackjackRepositoryMixin):
             self._apply_balance_change(users[p["user_id"]], payout, REFUND_SOURCE if void else PAYOUT_SOURCE,
                                        now, memo=f"{game.id} 第{hand.number}手 {result}")
             p.update(result=result, paid=cost, gross=gross, payout=payout, rake=rake, net=payout - cost)
-            total = d["stats"].setdefault(p["user_id"], dict(name=p["name"], hands=0, paid=0, returned=0, rake=0))
-            total["hands"] += 0 if void else 1
-            total["paid"] += cost
-            total["returned"] += payout
-            total["rake"] += rake
+            self._bj_account(d, p["user_id"], p["name"], cost, payout, rake, 0 if void else 1)
             paid += cost
             returned += payout
             rake_total += rake
@@ -527,6 +539,7 @@ class BlackjackRepositoryMixin(LegacyBlackjackRepositoryMixin):
         for p in d["seats"]:
             if p["prepaid"]:
                 self._apply_balance_change(users[p["user_id"]], game.stake, REFUND_SOURCE, now, memo=f"{game.id} 首手取消")
+                self._bj_account(d, p["user_id"], users[p["user_id"]].display_name, game.stake, game.stake)
         dealer = session.get(UserRecord, game.dealer_user_id, with_for_update=True)
         self._apply_balance_change(dealer, d["remaining"], PAYOUT_SOURCE if d["number"] else REFUND_SOURCE,
                                    now, memo=f"{game.id} 庄家保证金返还")
@@ -535,6 +548,7 @@ class BlackjackRepositoryMixin(LegacyBlackjackRepositoryMixin):
         game.finished_at = now
         game.deadline = game.current_seat = None
         lines.append(f"🏁【21点｜{str(game.id)[:8]}｜整局结束】共{d['number']}手（含作废手）")
+        lines.append(f"资金单位：{self.get_game_settings().currency_name}")
         for p in d["stats"].values():
             lines.append(f"{p['name']}｜参与{p['hands']}手｜累计投入{p['paid']}｜返还{p['returned']}｜净收益{p['returned']-p['paid']:+}｜抽水{p['rake']}")
         lines.append(f"庄家保证金转入及补充{d['contributed']}｜已返还{d['remaining']}｜净收益{d['remaining']-d['contributed']:+}｜抽水{d['dealer_rake']}")
@@ -626,8 +640,13 @@ class BlackjackRepositoryMixin(LegacyBlackjackRepositoryMixin):
                 if game.rules_version == 2:
                     d = game.runtime
                     item.update(phase=PHASES[d["phase"]], number=d["number"], remaining=d["remaining"],
-                                contributed=d["contributed"], stats=d["stats"],
+                                contributed=d["contributed"], stats=d["stats"], currency=self.get_game_settings().currency_name,
+                            reserved=2*game.stake*len(d["seats"]) if d["phase"] != "between" else 0,
+                            added=d["contributed"]-game.guarantee, dealer_rake=d["dealer_rake"],
                                 table=self._blackjack_status(session, game) if game.state in BLACKJACK_ACTIVE else "本局已结束")
+                    current_hand = session.get(BlackjackHandRecord, (game.id,d["number"])) if d["number"] else None
+                    delivery = session.get(OutboundRecord, current_hand.private_outbound_id) if current_hand and current_hand.private_outbound_id else None
+                    item["private_delivery"] = delivery.status if delivery else ("no_direct_chat" if d["phase"] == "delivering" else "not_started")
                     settled = select(BlackjackHandRecord).where(
                         BlackjackHandRecord.game_id == game.id, BlackjackHandRecord.settled_at.is_not(None)
                     ).order_by(BlackjackHandRecord.number.desc()).offset((hand_page-1)*20).limit(21)
@@ -643,7 +662,7 @@ class BlackjackRepositoryMixin(LegacyBlackjackRepositoryMixin):
                 items.append(item)
             return dict(items=items, page=page, has_more=len(games)>20)
 
-    def void_blackjack_hand(self, game_id, number, now, *, end=False):
+    def void_blackjack_hand(self, game_id, number, now, *, end=False, actor="管理员", reason="管理员手动作废"):
         with self.transaction(), self._session() as session, self._bj_write_scope(session):
             self._lock_gameplay_gate(session)
             game = session.get(BlackjackGameRecord, UUID(game_id), with_for_update=True)
@@ -651,6 +670,11 @@ class BlackjackRepositoryMixin(LegacyBlackjackRepositoryMixin):
                 raise ValueError("该局已结束或不是新版21点")
             if game.runtime["number"] != number or game.runtime["phase"] in {"signup", "between"}:
                 raise ValueError("当前手已变化或已结算，请刷新")
-            text = self._bj_end(session, game, now) if end else self._bj_settle(session, game, self._bj_hand(session, game), now, void=True)
+            hand = self._bj_hand(session, game)
+            hand.payload.update(void_actor=actor, void_reason=reason)
+            text = self._bj_end(session, game, now) if end else self._bj_settle(session, game, hand, now, void=True)
+            session.add(AuditEventRecord(event_type="blackjack_hand_void", actor=actor,
+                payload=dict(game_id=str(game.id), number=number, reason=reason, end=end,
+                             refunds=sum(p["payout"] for p in hand.payload["players"])), created_at=now))
             self._blackjack_announce(game.group_chat_id, text)
             return {"ok": True}

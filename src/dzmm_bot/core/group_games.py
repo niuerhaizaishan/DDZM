@@ -69,6 +69,7 @@ GROUP_GAME_COMMANDS: dict[str, GroupGameType] = {
     "/德州扑克": "texas_holdem",
     "/21点": "blackjack",
     "/保险": "blackjack",
+    "/分牌": "blackjack",
     "/加倍": "blackjack",
     "/补充保证金": "blackjack",
     "/边注": "blackjack",
