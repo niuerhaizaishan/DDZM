@@ -1631,12 +1631,15 @@ def test_texas_holdem_group_commands_create_join_start_and_deal_privately():
     )
     assert action_replies[0].splitlines() == [
         f"{actor.seat_number}号 {actor.display_name} 跟注 1，剩余筹码 18。",
+        "【标准模式｜翻牌前】",
+        "公共牌：尚未翻牌",
         f"下一位：{next_player.seat_number}号 {next_player.display_name}",
         "底池：4摸鱼币",
         "已投入：2 | 需补齐：0",
         "/过牌 —— 不投入筹码",
         "/加注 4 —— 最低加到本轮总额4",
         "/全下 —— 投入剩余18",
+        "/弃牌 —— 放弃本手，已投入筹码不退",
         "/退出 —— 放弃本手，已投入筹码不退",
         "请在120秒内行动；超时将自动过牌。",
     ]
@@ -1648,11 +1651,15 @@ def test_texas_holdem_group_commands_create_join_start_and_deal_privately():
     assert len(all_in_replies) == 1
     assert all_in_replies[0].splitlines() == [
         f"{next_player.seat_number}号 {next_player.display_name} 全下并投入 18，剩余筹码 0。",
+        "【标准模式｜翻牌前】",
+        "公共牌：尚未翻牌",
+        f"{next_player.seat_number}号 {next_player.display_name} 已全下，本手累计投入20，跳过后续行动，保留对应底池争夺资格。",
         f"下一位：{actor.seat_number}号 {actor.display_name}",
         "底池：22摸鱼币",
         "已投入：2 | 需补齐：18",
         "/跟注 —— 投入18并全下",
         "/全下 —— 投入剩余18",
+        "/弃牌 —— 放弃本手，已投入筹码不退",
         "/退出 —— 放弃本手，已投入筹码不退",
         "请在120秒内行动；超时将自动弃牌。",
     ]
