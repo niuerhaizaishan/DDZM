@@ -1362,6 +1362,26 @@ class BlackjackGameRecord(Base):
     finished_at: Mapped[datetime | None] = mapped_column(BeijingDateTime)
 
 
+    rules_version: Mapped[int] = mapped_column(Integer, default=1, server_default="1", nullable=False)
+    runtime: Mapped[dict] = mapped_column(JSON, default=dict, server_default="{}", nullable=False)
+
+
+class BlackjackSettingsRecord(Base):
+    __tablename__ = "blackjack_settings"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    rules: Mapped[dict] = mapped_column(JSON, nullable=False)
+
+
+class BlackjackHandRecord(Base):
+    __tablename__ = "blackjack_hands"
+    game_id: Mapped[UUID] = mapped_column(ForeignKey("blackjack_games.id"), primary_key=True)
+    number: Mapped[int] = mapped_column(Integer, primary_key=True)
+    payload: Mapped[dict] = mapped_column(JSON, nullable=False)
+    private_outbound_id: Mapped[UUID | None] = mapped_column(ForeignKey("outbound_messages.id"), index=True)
+    created_at: Mapped[datetime] = mapped_column(BeijingDateTime, nullable=False)
+    settled_at: Mapped[datetime | None] = mapped_column(BeijingDateTime)
+
+
 class BlackjackWagerRecord(Base):
     __tablename__ = "blackjack_wagers"
     __table_args__ = (

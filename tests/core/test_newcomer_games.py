@@ -335,6 +335,7 @@ def test_blackjack_manual_participants_and_host_get_newcomer_credit(context, mon
     class FixedShuffle:
         def shuffle(self, deck):
             deck[:] = [*[card for card in build_deck() if card not in drawn], *reversed(drawn)]
+    repo.open_blackjack = blackjack_repository.BlackjackRepositoryMixin.open_blackjack.__get__(repo)
     monkeypatch.setattr(blackjack_repository, "SystemRandom", FixedShuffle)
     service = CoreService(repo, GroupCommandHandler(repo))
     def send(user, content, seconds):
@@ -379,6 +380,7 @@ def test_blackjack_timed_out_player_and_side_bettor_do_not_get_credit(context, m
     class FixedShuffle:
         def shuffle(self, deck):
             deck[:] = [*[card for card in build_deck() if card not in drawn], *reversed(drawn)]
+    repo.open_blackjack = blackjack_repository.BlackjackRepositoryMixin.open_blackjack.__get__(repo)
     monkeypatch.setattr(blackjack_repository, "SystemRandom", FixedShuffle)
     service = CoreService(repo, GroupCommandHandler(repo))
     def send(user, content, seconds):

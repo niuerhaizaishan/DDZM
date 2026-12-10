@@ -50,6 +50,7 @@ def test_upgrade_downgrade_and_active_game_guard(database):
     settings = sa.Table("club_game_economy_settings", metadata,
         sa.Column("game", sa.String, primary_key=True),
         sa.Column("rake_percent", sa.Integer, nullable=False))
+    sa.Table("outbound_messages", metadata, sa.Column("id", sa.Uuid, primary_key=True))
     metadata.create_all(database)
     group_a, group_b, group_c, user_id = (uuid4() for _ in range(4))
     with database.begin() as conn:
@@ -85,6 +86,27 @@ def test_upgrade_downgrade_and_active_game_guard(database):
             "dealer_user_id": dealer_id, "state": "signup", "stake": 20,
             "guarantee": 100, "deck": [], "dealer_cards": [],
             "created_at": datetime.now(timezone.utc)})
+    # Apply the multi-hand upgrade while an actual legacy signup remains live.
+    multi_spec = importlib.util.spec_from_file_location(
+        "blackjack_multi_hand_migration", ROOT / "migrations/versions/20261210_125_blackjack_multi_hand.py")
+    multi = importlib.util.module_from_spec(multi_spec)
+    multi_spec.loader.exec_module(multi)
+    with database.begin() as conn:
+        with Operations.context(MigrationContext.configure(conn)):
+            multi.upgrade()
+        row = conn.execute(sa.text("SELECT rules_version, stake, guarantee FROM blackjack_games")).one()
+        assert tuple(row) == (1, 20, 100)
+        assert sa.inspect(conn).has_table("blackjack_hands")
+        conn.execute(sa.text("UPDATE blackjack_games SET rules_version=2"))
+    with pytest.raises(RuntimeError, match="Retain blackjack v2 history"):
+        with database.begin() as conn:
+            with Operations.context(MigrationContext.configure(conn)):
+                multi.downgrade()
+    with database.begin() as conn:
+        conn.execute(sa.text("UPDATE blackjack_games SET rules_version=1"))
+        with Operations.context(MigrationContext.configure(conn)):
+            multi.downgrade()
+        assert not sa.inspect(conn).has_table("blackjack_hands")
     with pytest.raises(Exception, match="Settle or cancel active blackjack games before downgrade"):
         with database.begin() as conn:
             with Operations.context(MigrationContext.configure(conn)):

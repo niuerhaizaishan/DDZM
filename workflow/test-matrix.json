@@ -158,6 +158,17 @@
           "build"
         ]
       ]
+    },
+    "blackjack": {
+      "description": "21点新旧局、资金、私牌、迁移与新手任务回归",
+      "type": "pytest",
+      "paths": [
+        "tests/core/test_blackjack.py",
+        "tests/core/test_blackjack_v2.py",
+        "tests/core/test_newcomer_games.py",
+        "tests/deploy/test_blackjack_migration.py"
+      ],
+      "requires_postgres": true
     }
   }
 }

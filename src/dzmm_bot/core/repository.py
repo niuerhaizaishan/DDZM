@@ -124,7 +124,8 @@ from .dark_market import (
 from .group_games import GROUP_GAME_LABELS, GROUP_GAME_TYPES, normalized_group_game_types
 from .star_disk_models import StarDiskGame, StarDiskPlayer, StarDiskRound
 from .star_disk_game import force_star_disk_end, run_star_disk_jobs, star_disk_summary
-from .blackjack_repository import BLACKJACK_ACTIVE, BlackjackRepositoryMixin
+from .blackjack_repository import BLACKJACK_ACTIVE
+from .blackjack_v2_repository import BlackjackRepositoryMixin
 from .chess_repository import ChessRepositoryMixin
 from .doudizhu_repository import DoudizhuRepositoryMixin
 from .drawguess_repository import DrawguessRepositoryMixin
@@ -2927,10 +2928,13 @@ _COMMAND_DEFINITIONS = (
     ("/跳过", "/跳过 编号 [编号...]", "排除蹦蹦数字炸弹中尚未报数的参与者"),
     ("/德州扑克", "/德州扑克 带入金额；/德州扑克 乱斗 [金额] [手数]；/德州扑克 赌命 [金额]", "创建德州扑克现金桌、乱斗或赌命报名"),
     ("/21点", "/21点 底注 保证金", "创建真人坐庄 21 点"),
-    ("/边注", "/边注 闲家1 20", "押本局一位已入座的闲家"),
+    ("/边注", "/边注 闲家1 20", "仅供升级前的旧版21点使用"),
+    ("/保险", "/保险", "21点保险窗口购买半底注保险"),
+    ("/加倍", "/加倍", "21点首次行动追加底注且只补一张"),
+    ("/补充保证金", "/补充保证金 金额", "21点庄家在手间追加保证金"),
     ("/要牌", "/要牌", "轮到自己时补一张牌"),
     ("/停牌", "/停牌", "轮到自己时锁定手牌"),
-    ("/21点账单", "/21点账单", "查看最近一局 21 点账单"),
+    ("/21点账单", "/21点账单", "仅供旧版21点查询；新版自动公布流水"),
     ("/看牌", "/看牌 [群序号]（仅私聊）", "私聊查看自己的德州扑克底牌"),
     ("/过牌", "/过牌", "德州扑克当前行动过牌"),
     ("/跟注", "/跟注", "德州扑克当前行动跟注"),
@@ -13552,11 +13556,14 @@ class CoreRepository(BlackjackRepositoryMixin, RelationshipsMixin, ClubRepositor
             if blackjack_game is not None:
                 dealer = session.get(UserRecord, blackjack_game.dealer_user_id)
                 seats = self._blackjack_seats(session, blackjack_game)
+                blackjack_names = tuple(f"闲家{wager.seat} {user.display_name}" for wager, user in seats)
+                if blackjack_game.rules_version == 2:
+                    blackjack_names = tuple(
+                        f"闲家{p['seat']} {session.get(UserRecord, UUID(p['user_id'])).display_name}"
+                        for p in blackjack_game.runtime["seats"])
                 active.append(ActiveGameplaySummary(
                     "blackjack", blackjack_game.id, blackjack_game.state,
-                    participant_names=(f"庄家 {dealer.display_name}", *(
-                        f"闲家{wager.seat} {user.display_name}" for wager, user in seats
-                    )),
+                    participant_names=(f"庄家 {dealer.display_name}", *blackjack_names),
                     signup_deadline=blackjack_game.deadline if blackjack_game.state == "signup" else None,
                     phase_deadline=blackjack_game.deadline,
                 ))
@@ -36937,7 +36944,7 @@ class CoreRepository(BlackjackRepositoryMixin, RelationshipsMixin, ClubRepositor
         if kind is None:
             return None
         # Texas exits can update an outbound reference while holding the gate.
-        if kind == "texas_holdem_card":
+        if kind in {"texas_holdem_card", "blackjack_card"}:
             self._lock_gameplay_gate(session)
         return session.scalar(statement.with_for_update())
 
@@ -36983,6 +36990,12 @@ class CoreRepository(BlackjackRepositoryMixin, RelationshipsMixin, ClubRepositor
                                 )
                             finally:
                                 self._active_session.reset(active_token)
+            elif record.delivery_kind == "blackjack_card":
+                active_token = self._active_session.set(session)
+                try:
+                    self._bj_card_delivered(session, record.id, now)
+                finally:
+                    self._active_session.reset(active_token)
             elif record.delivery_kind == "texas_holdem_card":
                 game_id = session.scalar(select(TexasHoldemPlayerRecord.game_id).where(
                     TexasHoldemPlayerRecord.private_outbound_id == record.id))

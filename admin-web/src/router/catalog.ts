@@ -42,6 +42,7 @@ export const games = [
   { id: 'undercover', title: '谁是卧底', category: '益智推理', icon: CircleHelp, legacy: 'undercover', description: '描述、推理与投票，找出卧底。' },
   { id: 'blame_bomb', title: '甩锅游戏', category: '休闲互动', icon: Bomb, legacy: 'blame-bomb', description: '传递工作中的那一口锅。' },
   { id: 'number_bomb', title: '蹦蹦数字炸弹', category: '益智推理', icon: Hash, legacy: 'settings', description: '缩小数字范围，避开危险答案。' },
+  { id: 'blackjack', title: '21 点', category: '棋牌博弈', icon: Spade, legacy: 'settings', description: '真人坐庄，多手续玩，逐手核对资金。' },
   { id: 'texas_holdem', title: '德州扑克', category: '棋牌博弈', icon: Spade, legacy: 'texas-holdem', description: '管理牌局，查看进行中的对局。' },
   { id: 'never_have_i_ever', title: '我有你没有', category: '社交聚会', icon: MessageCircle, legacy: 'settings', description: '分享经历，发现彼此的不同。' },
   { id: 'king_game', title: '国王游戏', category: '社交聚会', icon: Crown, legacy: 'settings', description: '国王发布任务，成员共同参与。' },

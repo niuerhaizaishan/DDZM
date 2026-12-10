@@ -91,7 +91,7 @@ _COMMANDS.update(RELATIONSHIP_COMMANDS)
 _COMMANDS.update({"/股市", "/我的持仓", "/我的持股", "/股票冠名", "/定义股东收藏品"})
 _COMMANDS.add("/q")
 _COMMANDS.update({"/黑历史", "/删除黑历史", "/下一页"})
-_COMMANDS.update({"/ban", "/是", "/21点", "/边注", "/要牌", "/停牌", "/21点账单"})
+_COMMANDS.update({"/ban", "/是", "/21点", "/边注", "/要牌", "/停牌", "/21点账单", "/保险", "/加倍", "/补充保证金"})
 
 _RETIRED_SEASON_TITLE_COMMANDS = frozenset(
     {"/赛季称号", "/修改赛季称号"}
@@ -622,6 +622,11 @@ class GroupCommandHandler:
                 message, content, received_at, group_chat_id
             )
         game_type = GROUP_GAME_COMMANDS.get(command)
+        if command == "/投降" and group_chat_id is not None:
+            active = self._repository.active_gameplay_summary(message.sender_platform_id, received_at, group_chat_id)
+            if active.game_type == "blackjack":
+                game_type = "blackjack"
+
         if (
             group_chat_id is not None
             and command
@@ -752,8 +757,19 @@ class GroupCommandHandler:
             if message.source_type != "direct":
                 return self._reply("/看牌", "group_only", received_at)
             parts = content.split()
+            explicit = parts[1] if len(parts) > 1 and parts[1] in {"德州", "21点"} else None
+            if explicit:
+                parts = [parts[0], *parts[2:]]
             if len(parts) > 2:
-                return self._reply("/看牌", "usage", received_at)
+                return "请私聊 /看牌，或 /看牌 21点 局号、/看牌 德州 [群序号]。"
+            if explicit != "德州":
+                blackjack_cards = self._repository.blackjack_private_cards(
+                    message.sender_platform_id, parts[1] if len(parts) == 2 else None
+                )
+                if blackjack_cards is not None:
+                    return blackjack_cards + "\n如需德州底牌，请发送 /看牌 德州。"
+                if explicit == "21点":
+                    return "当前没有可查看的21点庄家手牌。"
             result = self._repository.get_texas_holdem_private_cards(
                 message.sender_platform_id, received_at
             )
@@ -920,7 +936,9 @@ class GroupCommandHandler:
                     message.sender_platform_id, received_at, group_chat_id
                 )
             if summary.game_type == "blackjack":
-                return "21 点只能由核心董事会成员或管理后台强制作废。报名阶段可用 /退出。"
+                return self._repository.blackjack_command(
+                    command, message.sender_platform_id, received_at, group_chat_id,
+                )
             if summary.game_type == "texas_holdem":
                 return self._reply("/结束游戏", "texas_cannot_end", received_at)
             if summary.game_type == "blame_bomb":
@@ -1151,6 +1169,8 @@ class GroupCommandHandler:
                 return self._memory_assessment_surrender(
                     message.sender_platform_id, received_at, group_chat_id
                 )
+            if summary.game_type == "blackjack":
+                return self._blackjack_command(message, command, content, received_at, group_chat_id)
             if summary.game_type == "memory_guild":
                 return "记忆考核公会赛不支持退出或投降；仅主持人可发送 /结束游戏。"
             if summary.game_type == "never_have_i_ever":
@@ -1184,6 +1204,8 @@ class GroupCommandHandler:
                 received_at,
                 group_chat_id,
             )
+            if summary.game_type == "blackjack":
+                return self._blackjack_command(message, command, content, received_at, group_chat_id)
             if summary.game_type == "number_bomb":
                 return self._number_bomb_continue(
                     message.sender_platform_id, received_at, group_chat_id
@@ -1215,6 +1237,8 @@ class GroupCommandHandler:
             summary = self._repository.active_gameplay_summary(
                 message.sender_platform_id, received_at, group_chat_id
             )
+            if summary.game_type == "blackjack":
+                return self._blackjack_command(message, command, content, received_at, group_chat_id)
             if summary.game_type == "memory_guild":
                 return "记忆考核公会赛不支持退出或投降；仅主持人可发送 /结束游戏。"
             return self._memory_assessment_surrender(
@@ -1594,7 +1618,7 @@ class GroupCommandHandler:
         if summary.game_type == "blackjack":
             if group_chat_id is None:
                 return "请在 21 点牌局所在的群聊查看当前游戏。"
-            return self._repository.blackjack_status(platform_id, group_chat_id)
+            return self._repository.blackjack_status(platform_id, group_chat_id, received_at)
         game_name = {
             "king_game": "国王游戏",
             "liar_dice": "大话骰子",
@@ -3957,6 +3981,11 @@ class GroupCommandHandler:
             return self._repository.open_blackjack(platform_id, stake, guarantee, now, group_chat_id)
         if command == "/21点账单":
             return self._repository.blackjack_bill(platform_id, group_chat_id)
+        if command == "/补充保证金":
+            match = re.fullmatch(r"/补充保证金\s+([0-9]{1,5})", content)
+            if match is None:
+                return "请发送 /补充保证金 金额。"
+            return self._repository.blackjack_command(command, platform_id, now, group_chat_id, amount=int(match[1]))
         if command == "/边注":
             match = re.fullmatch(r"/边注\s+闲家([1-5])\s+([0-9]{1,5})", content)
             if match is None:
@@ -5983,10 +6012,14 @@ class GroupCommandHandler:
                 "【真人坐庄 21 点】",
                 (
                     ("/21点", "/21点 底注 保证金：开桌坐庄"),
-                    ("/加入", "/加入：报名闲家；庄家 /开始 开放边注"),
-                    ("/边注", "/边注 闲家1 金额：观众下注，每局一笔"),
+                    ("/加入", "/加入：报名或候场，入座后留座；庄家 /开始 首手，之后 /继续"),
+                    ("/保险", "/保险：庄家明牌A时购买保险，不买无需操作"),
+                    ("/加倍", "/加倍：初始两张追加一份底注，只补一张"),
+                    ("/投降", "/投降：首次行动放弃，退回一半主注"),
+                    ("/继续", "/继续：庄家在手间开启下一手"),
+                    ("/补充保证金", "/补充保证金 金额：庄家在手间补充"),
+                    ("/看牌", "庄家私聊 /看牌：查看本手完整手牌"),
                     ("/要牌", "/要牌 或 /停牌：轮到时操作；庄家低于17点须要牌"),
-                    ("/21点账单", "/21点账单：查看最近一局结算"),
                 ),
             ),
             "德州扑克": (

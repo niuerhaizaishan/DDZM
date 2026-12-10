@@ -19,7 +19,7 @@ export interface SettingsMap {
   'memory-assessment': { enabled: boolean; single_daily_limit: number; single_recall_seconds: number; single_answer_timeout_seconds: number; single_decision_timeout_seconds: number; duel_recall_seconds: number; duel_difficulty_level: number; duel_base_pool: number; duel_wrong_freeze: number; duel_wrong_limit: number; duel_signup_timeout_minutes: number; duel_answer_timeout_minutes: number; character_set: string; levels: MemoryLevel[] };
 }
 export type RuleGameKey = keyof SettingsMap;
-export type GameKey = RuleGameKey | 'star-disk';
+export type GameKey = RuleGameKey | 'star-disk' | 'blackjack';
 export type GameSettings<K extends RuleGameKey = RuleGameKey> = SettingsMap[K] & Versioned;
 export async function getSettings<K extends RuleGameKey>(key: K): Promise<GameSettings<K>> {
   const result = await api<GameSettings<K>>(`/api/game/${key}/settings`);

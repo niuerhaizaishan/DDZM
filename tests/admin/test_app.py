@@ -5251,3 +5251,25 @@ def test_admin_v3_texas_legacy_payload_preserves_current_config(client,headers,c
         "Idempotency-Key":"v3-legacy"},json=legacy)
     assert response.status_code == 200
     assert all(response.json()[k] == v for k,v in updates.items())
+
+
+def test_blackjack_admin_relay_requires_version_and_idempotency(client, core, headers):
+    saved=[]
+    core.get_blackjack_settings=lambda:{"enabled":True,"action_seconds":90}
+    core.set_blackjack_settings=lambda body:(saved.append(body) or body)
+    core.blackjack_history=lambda page,game_id=None,hand_page=1,active_only=False:{"items":[],"page":page,"has_more":False}
+    core.void_blackjack_hand=lambda game_id,body:(saved.append((game_id,body)) or {"ok":True})
+    endpoint="/api/game/blackjack/settings"
+    assert client.get(endpoint).status_code==401
+    version=client.get(endpoint,headers=headers).json()["version"]
+    assert client.patch(endpoint,headers={"X-Admin-Token":"admin-secret"},json={"enabled":False}).status_code==422
+    write={**headers,"If-Match":str(version),"Idempotency-Key":"blackjack-settings-1"}
+    response=client.patch(endpoint,headers=write,json={"enabled":False})
+    assert response.status_code==200
+    assert client.patch(endpoint,headers=write,json={"enabled":False}).json()==response.json()
+    assert len(saved)==1
+    assert client.get("/api/game/blackjack/history",headers=headers).status_code==200
+    void="/api/game/blackjack/test-game/void-hand"
+    assert client.post(void,json={"number":1}).status_code==401
+    response=client.post(void,headers={**headers,"If-Match":str(response.json()["version"]),"Idempotency-Key":"blackjack-void-1"},json={"number":1,"end":False})
+    assert response.status_code==200 and saved[-1]==("test-game",{"number":1,"end":False})

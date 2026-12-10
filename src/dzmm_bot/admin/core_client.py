@@ -5,6 +5,11 @@ import websockets
 
 
 class AdminCorePort(Protocol):
+    def get_blackjack_settings(self) -> dict: ...
+    def set_blackjack_settings(self, settings: dict) -> dict: ...
+    def blackjack_history(self, page: int, game_id: str | None = None, hand_page: int = 1, active_only: bool = False) -> dict: ...
+    def void_blackjack_hand(self, game_id: str, payload: dict) -> dict: ...
+
     def star_disk_config(self) -> dict: ...
     def star_disk_write(self, operation: str, payload: dict) -> dict: ...
     def star_disk_workbook(self, template: bool) -> bytes: ...
@@ -925,6 +930,20 @@ class CoreClient:
             "/internal/game/never-have-i-ever/history",
             params={"page": page, "page_size": page_size},
         )
+
+    def get_blackjack_settings(self) -> dict:
+        return self._get("/internal/game/blackjack/settings")
+
+    def set_blackjack_settings(self, settings: dict) -> dict:
+        response = self._client.patch("/internal/game/blackjack/settings", json=settings)
+        response.raise_for_status()
+        return response.json()
+
+    def blackjack_history(self, page: int, game_id: str | None = None, hand_page: int = 1, active_only: bool = False) -> dict:
+        return self._get("/internal/game/blackjack/history", params={"page": page, "hand_page": hand_page, "active_only": active_only, **({"game_id": game_id} if game_id else {})})
+
+    def void_blackjack_hand(self, game_id: str, payload: dict) -> dict:
+        return self._post(f"/internal/game/blackjack/{game_id}/void-hand", payload)
 
     def get_texas_holdem_settings(self) -> dict:
         return self._get("/internal/game/texas-holdem/settings")

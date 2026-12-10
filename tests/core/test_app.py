@@ -2291,7 +2291,7 @@ def test_game_management_lists_commands_employees_and_shop_items(client, headers
 
     assert commands.status_code == 200
     actual_commands = {record["command"] for record in commands.json()}
-    assert actual_commands == {
+    assert actual_commands == {"/保险", "/加倍", "/补充保证金",
             "/色色星盘", "/转", "/选", "/发起惩罚", "/确认惩罚",
             "/新手",
             "/股市", "/股票冠名", "/定义股东收藏品", "/亲密度", "/我的亲密度", "/绑定关系", "/同意绑定", "/拒绝绑定", "/撤回绑定",
@@ -4737,3 +4737,23 @@ def test_group_chats_response_ignores_unknown_enabled_game_types(app_context, he
     assert "blackjack" in items[0]["enabled_game_types"]
     assert "texas_holdem" in items[0]["enabled_game_types"]
 
+
+
+def test_blackjack_settings_history_auth_and_validation(app_context, headers):
+    client=app_context.client
+    endpoint="/internal/game/blackjack/settings"
+    assert client.get(endpoint).status_code==401
+    rules=client.get(endpoint,headers=headers).json()
+    assert rules["maximum_players"]==8 and rules["action_seconds"]==90
+    assert client.patch(endpoint,headers=headers,json={**rules,"maximum_players":9}).status_code==422
+    assert client.patch(endpoint,headers=headers,json={**rules,"enabled":"false"}).status_code==422
+    assert client.patch(endpoint,headers=headers,json={**rules,"action_seconds":30}).status_code==200
+    history="/internal/game/blackjack/history"
+    assert client.get(history).status_code==401
+    assert client.get(history,headers=headers).json()["items"]==[]
+    assert client.get(history+"?page=0",headers=headers).status_code==422
+    assert client.get(history+"?game_id=invalid",headers=headers).status_code==422
+    path="/internal/game/blackjack/00000000-0000-0000-0000-000000000000/void-hand"
+    assert client.post(path,json={"number":1}).status_code==401
+    assert client.post(path,headers=headers,json={"number":True}).status_code==422
+    assert client.post(path,headers=headers,json={"number":1}).status_code==409

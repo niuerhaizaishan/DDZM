@@ -46,6 +46,8 @@ def table(request):
         Base.metadata.create_all(engine)
         factory = sessionmaker(engine, expire_on_commit=False)
         repository = CoreRepository(factory)
+        # These cases preserve the pre-upgrade one-hand rules, including live side bets.
+        repository.open_blackjack = blackjack_repository.BlackjackRepositoryMixin.open_blackjack.__get__(repository)
         repository.ensure_command_definitions()
         group = repository.bootstrap_primary_group("https://www.aikda.com/chat?c=blackjack-test", NOW)
         for player in PLAYERS:
@@ -252,7 +254,7 @@ def test_blackjack_and_texas_help_are_available(table):
     repository, factory, group = table
     help21 = _send(repository, factory, group, "one", "/帮助 21点", 0)[1]
     assert "【真人坐庄 21 点】" in help21
-    assert "/21点 底注 保证金" in help21 and "/边注 闲家1 金额" in help21
+    assert "/21点 底注 保证金" in help21 and "/保险" in help21
     assert "/要牌" in help21 and "/停牌" in help21
     games = _send(repository, factory, group, "one", "/帮助 游戏", 1)[1]
     assert "/帮助 21点" in games
@@ -282,3 +284,12 @@ def test_blackjack_dealer_profit_rake_is_snapshotted_at_open(table, monkeypatch)
         assert game.rake_percent_snapshot == 13 and game.rake_amount == 2
         assert session.scalar(select(func.sum(BalanceTransactionRecord.amount)).where(
             BalanceTransactionRecord.source.like("blackjack_%"))) == -2
+
+
+def test_legacy_table_rejects_new_operations_without_exception(table):
+    repository,factory,group=table
+    repository.open_blackjack("dealer",20,120,NOW,group.id)
+    for command in ("/保险","/加倍","/投降","/继续","/补充保证金 20"):
+        text=_send(repository,factory,group,"dealer",command,1)[1]
+        assert "本局沿用升级前的旧规则" in text
+    assert _balances(factory)["dealer"]==180

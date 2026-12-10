@@ -2734,6 +2734,32 @@ def create_app(
             rake_percent=setting.rake_percent,
         )
 
+    @app.get("/internal/game/blackjack/settings")
+    def blackjack_settings(_: Annotated[None, Depends(authorize)]) -> dict:
+        return repository.get_blackjack_settings()
+
+    @app.patch("/internal/game/blackjack/settings")
+    def update_blackjack_settings(request: dict, _: Annotated[None, Depends(authorize)]) -> dict:
+        try:
+            return repository.set_blackjack_settings(request)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.get("/internal/game/blackjack/history")
+    def blackjack_history(_: Annotated[None, Depends(authorize)], page: int = 1, game_id: UUID | None = None, hand_page: int = 1, active_only: bool = False) -> dict:
+        if not 1 <= page <= 100000 or not 1 <= hand_page <= 100000:
+            raise HTTPException(status_code=422, detail="页码无效")
+        return repository.blackjack_admin(page=page, game_id=str(game_id) if game_id else None, hand_page=hand_page, active_only=active_only)
+
+    @app.post("/internal/game/blackjack/{game_id}/void-hand")
+    def void_blackjack_hand(game_id: UUID, request: dict, _: Annotated[None, Depends(authorize)]) -> dict:
+        if type(request.get("number")) is not int or type(request.get("end", False)) is not bool:
+            raise HTTPException(status_code=422, detail="请提交当前手号和结束选项")
+        try:
+            return repository.void_blackjack_hand(str(game_id), request["number"], clock(), end=request.get("end", False))
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
     @app.get(
         "/internal/game/texas-holdem/settings",
         response_model=TexasHoldemSettingsResponse,

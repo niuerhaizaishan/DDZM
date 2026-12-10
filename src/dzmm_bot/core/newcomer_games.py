@@ -1,13 +1,14 @@
 """Credit newcomer tasks from persisted game actions and normal settlements."""
 
 from sqlalchemy import event, inspect, select
+from uuid import UUID
 
 from . import newcomer
 from .newcomer_config import conflict_insert
 from .newcomer_models import NewcomerGameActor, NewcomerPlayer
 from .newcomer_player import credit_single
 from .schema import (
-    BlackjackGameRecord, BlackjackWagerRecord, BlameGameRecord, BlameGameTransferRecord, HideAndSeekGameRecord,
+    BlackjackGameRecord, BlackjackHandRecord, BlackjackWagerRecord, BlameGameRecord, BlameGameTransferRecord, HideAndSeekGameRecord,
     KingGameRecord, KingGameRoundRecord, LiarDiceGameRecord, LiarDiceRoundRecord,
     MemoryAssessmentGameRecord, MemoryAssessmentParticipantRecord, MemoryAssessmentRoundRecord,
     NeverHaveIEverGameRecord, NeverHaveIEverResponseRecord, NeverHaveIEverRoundRecord,
@@ -47,7 +48,7 @@ def observe(repo, session):
         for row in current.new | current.dirty:
             model = type(row)
             attrs = {attr.key for attr in inspect(row).attrs if attr.history.has_changes()}
-            if isinstance(row, BlackjackGameRecord) and message and message.content.strip() in {"/要牌", "/停牌"}:
+            if isinstance(row, BlackjackGameRecord) and row.rules_version != 2 and message and message.content.strip() in {"/要牌", "/停牌"}:
                 state_history = inspect(row).attrs.state.history
                 seat_history = inspect(row).attrs.current_seat.history
                 deadline_history = inspect(row).attrs.deadline.history
@@ -121,6 +122,10 @@ def _qualified_users(session, kind, game):
             TexasHoldemActionRecord.inbound_message_id.is_not(None),
             TexasHoldemActionRecord.action.in_(("check", "call", "raise", "all_in", "fold")),
         )))
+    if kind == "blackjack" and game.rules_version == 2:
+        return {UUID(uid) for payload in session.scalars(select(BlackjackHandRecord.payload).where(
+            BlackjackHandRecord.game_id == gid, BlackjackHandRecord.settled_at.is_not(None),
+        )) if not payload.get("void") for uid in payload.get("manual_users", [])}
     if kind in {"king_game", "liar_dice", "truth_trade", "blackjack"}:
         return _manual_users(session, kind, gid)
     if kind == "number_bomb":

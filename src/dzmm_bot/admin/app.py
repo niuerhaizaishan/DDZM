@@ -1732,6 +1732,32 @@ def create_app(
             "version": repository.config_version(),
         }
 
+    @app.get("/api/game/blackjack/settings")
+    def blackjack_settings(_: Annotated[None, Depends(authorize)]) -> dict:
+        return {**_relay_core(core.get_blackjack_settings), "version": repository.config_version()}
+
+    @app.patch("/api/game/blackjack/settings")
+    def update_blackjack_settings(
+        request: dict, identity: Annotated[AdminIdentity, Depends(authorize)],
+        idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
+        if_match: Annotated[str | None, Header(alias="If-Match")] = None,
+    ) -> JSONResponse:
+        return versioned_configuration_response(identity, idempotency_key, if_match,
+            lambda: _relay_core(lambda: core.set_blackjack_settings(request)), scope="blackjack-settings")
+
+    @app.get("/api/game/blackjack/history")
+    def blackjack_history(_: Annotated[None, Depends(authorize)], page: int = 1, game_id: str | None = None, hand_page: int = 1, active_only: bool = False) -> dict:
+        return {**_relay_core(lambda: core.blackjack_history(page, game_id, hand_page, active_only)), "version": repository.config_version()}
+
+    @app.post("/api/game/blackjack/{game_id}/void-hand")
+    def void_blackjack_hand(
+        game_id: str, request: dict, identity: Annotated[AdminIdentity, Depends(authorize)],
+        idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
+        if_match: Annotated[str | None, Header(alias="If-Match")] = None,
+    ) -> JSONResponse:
+        return versioned_configuration_response(identity, idempotency_key, if_match,
+            lambda: _relay_core(lambda: core.void_blackjack_hand(game_id, request)), scope=f"blackjack:{game_id}:void-hand")
+
     @app.get("/api/game/texas-holdem/settings")
     def texas_holdem_settings(
         _: Annotated[None, Depends(authorize)],
