@@ -26,7 +26,7 @@ from .aikda_socket import (
 
 
 _TRPC_REQUEST_TIMEOUT_MS = 5_000
-_PLATFORM_METADATA_PROCEDURES = {"user.getChatroomUser", "chatroom.getMembers"}
+_PLATFORM_METADATA_PROCEDURES = {"user.getChatroomUser", "chatroom.getMembers", "chat.listAll"}
 
 
 class ImageUploadRejectedError(RuntimeError):

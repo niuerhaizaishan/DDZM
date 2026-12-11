@@ -4,6 +4,7 @@ from datetime import UTC, datetime
 import logging
 import re
 from threading import Event, Lock, RLock, get_ident
+from time import monotonic
 from typing import Any
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -111,6 +112,10 @@ class AikdaSocketGateway:
             chatroom_id: GroupChatTarget(UUID(int=0), chatroom_id, chat_url)
         }
         self._group_chatroom_ids: set[str] = {chatroom_id}
+        self._known_group_chatroom_ids: set[str] = {chatroom_id}
+        self._verified_direct_rooms: set[str] = set()
+        self._room_metadata_lock = Lock()
+        self._refresh_room_metadata_at = 0.0
         self._joined_group_chatroom_ids: set[str] = {chatroom_id}
         self._group_join_errors: dict[str, str] = {}
         self._next_group_room_join_index = 0
@@ -132,6 +137,7 @@ class AikdaSocketGateway:
                 raise ValueError("duplicate group chatroom ID")
             configured[target.chatroom_id] = target
         next_ids = set(configured)
+        self._known_group_chatroom_ids.update(next_ids)
         if next_ids == self._group_chatroom_ids:
             self._group_targets = configured
             return
@@ -665,10 +671,12 @@ class AikdaSocketGateway:
             return
         if chatroom_id is None:
             return
-        if chatroom_id in self._group_chatroom_ids:
+        if chatroom_id in self._known_group_chatroom_ids:
             source_type = "group"
-        else:
+        elif self._is_verified_direct_room(chatroom_id):
             source_type = "direct"
+        else:
+            return
         inbound = InboundMessage(
             message_id,
             sent_by,
@@ -694,6 +702,30 @@ class AikdaSocketGateway:
                 self._pending.append(inbound)
         if handler is not None:
             handler(inbound)
+
+    def _is_verified_direct_room(self, chatroom_id: str) -> bool:
+        with self._room_metadata_lock:
+            if monotonic() >= self._refresh_room_metadata_at:
+                try:
+                    rooms = self._request("chat.listAll")
+                except (AikdaAuthenticationError, AikdaTransportError):
+                    _LOGGER.warning("Private room metadata lookup failed", exc_info=True)
+                    self._verified_direct_rooms = set()
+                else:
+                    entries = rooms if isinstance(rooms, list) else rooms.get("items", [])
+                    self._verified_direct_rooms = {
+                        data["chatroomId"]
+                        for entry in entries or []
+                        if isinstance(entry, dict)
+                        and isinstance(data := entry.get("data"), dict)
+                        and data.get("chatType") == "one_on_one"
+                        and isinstance(data.get("chatroomId"), str)
+                    }
+                self._refresh_room_metadata_at = monotonic() + 5
+            return (
+                chatroom_id in self._verified_direct_rooms
+                and chatroom_id not in self._known_group_chatroom_ids
+            )
 
 
 def _message_reference(value: Any) -> MessageReference | None:

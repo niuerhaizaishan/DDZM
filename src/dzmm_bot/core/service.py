@@ -113,6 +113,13 @@ class CoreService:
 
     def receive_inbound(self, message: InboundMessage) -> ReceiveResult:
         with self._repository.transaction():
+            if (
+                message.source_type == "direct"
+                and message.chatroom_id is not None
+                and self._repository.is_registered_group_room(message.chatroom_id)
+            ):
+                _LOGGER.warning("Rejected private inbound from registered group room %s", message.chatroom_id)
+                return ReceiveResult(uuid4(), False)
             group_context: GroupMessageContext | None = None
             if (
                 message.source_type == "group"

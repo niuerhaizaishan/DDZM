@@ -7607,6 +7607,14 @@ class CoreRepository(BlackjackRepositoryMixin, RelationshipsMixin, ClubRepositor
             session.flush()
             return _undercover_settings(record)
 
+    @staticmethod
+    def _registered_group_room(chatroom_id):
+        return exists(select(1).where(GroupChatRecord.chatroom_id == chatroom_id))
+
+    def is_registered_group_room(self, chatroom_id: str) -> bool:
+        with self._session() as session:
+            return bool(session.scalar(select(self._registered_group_room(chatroom_id))))
+
     def upsert_direct_chats(
         self, mappings: list[tuple[str, str]], now: datetime
     ) -> None:
@@ -7614,6 +7622,9 @@ class CoreRepository(BlackjackRepositoryMixin, RelationshipsMixin, ClubRepositor
         with self.transaction():
             with self._session() as session:
                 for platform_user_id, chatroom_id in mappings:
+                    if session.scalar(select(self._registered_group_room(chatroom_id))):
+                        logger.warning("Rejected private binding to registered group room %s", chatroom_id)
+                        continue
                     record = session.scalar(
                         select(DirectChatRecord)
                         .where(DirectChatRecord.platform_user_id == platform_user_id)
@@ -7668,6 +7679,7 @@ class CoreRepository(BlackjackRepositoryMixin, RelationshipsMixin, ClubRepositor
                     )
                     .where(
                         NumberBombGameRecord.active_key == "global",
+                        ~self._registered_group_room(DirectChatRecord.chatroom_id),
                         NumberBombGameRecord.state == "collecting",
                         NumberBombRoundRecord.state == "collecting",
                     )
@@ -7833,7 +7845,8 @@ class CoreRepository(BlackjackRepositoryMixin, RelationshipsMixin, ClubRepositor
                 session.scalars(
                     select(DirectChatRecord.chatroom_id)
                     .where(
-                        DirectChatRecord.platform_user_id.in_(active_platform_ids)
+                        DirectChatRecord.platform_user_id.in_(active_platform_ids),
+                        ~self._registered_group_room(DirectChatRecord.chatroom_id),
                     )
                     .order_by(
                         DirectChatRecord.discovered_at,
@@ -10324,7 +10337,8 @@ class CoreRepository(BlackjackRepositoryMixin, RelationshipsMixin, ClubRepositor
     ) -> str | None:
         return session.scalar(
             select(DirectChatRecord.chatroom_id).where(
-                DirectChatRecord.platform_user_id == platform_id
+                DirectChatRecord.platform_user_id == platform_id,
+                ~CoreRepository._registered_group_room(DirectChatRecord.chatroom_id),
             )
         )
 
@@ -36861,6 +36875,12 @@ class CoreRepository(BlackjackRepositoryMixin, RelationshipsMixin, ClubRepositor
         excluded_delivery_keys: tuple[str, ...] = (),
         required_delivery_key: str | None = None,
     ) -> OutboundRecord | None:
+        def allowed_destination(outbound):
+            return or_(
+                outbound.delivery_kind == "group",
+                ~self._registered_group_room(outbound.destination_chatroom_id),
+            )
+
         with self._session() as session:
             earlier_reply = aliased(OutboundRecord)
             has_unfinished_earlier_reply = exists(
@@ -36869,6 +36889,7 @@ class CoreRepository(BlackjackRepositoryMixin, RelationshipsMixin, ClubRepositor
                     == OutboundRecord.inbound_message_id,
                     earlier_reply.reply_index < OutboundRecord.reply_index,
                     earlier_reply.status.in_(("pending", "leased")),
+                    allowed_destination(earlier_reply),
                 )
             )
             earlier_delivery = aliased(OutboundRecord)
@@ -36888,11 +36909,13 @@ class CoreRepository(BlackjackRepositoryMixin, RelationshipsMixin, ClubRepositor
                 select(1).where(
                     earlier_delivery.delivery_key == OutboundRecord.delivery_key,
                     earlier_delivery.status.in_(("pending", "leased")),
+                    allowed_destination(earlier_delivery),
                     is_earlier_delivery_message,
                 )
             )
             filters = [
                 OutboundRecord.status.in_(("pending", "leased")),
+                allowed_destination(OutboundRecord),
                 or_(
                     OutboundRecord.lease_expires_at.is_(None),
                     OutboundRecord.lease_expires_at <= now,
