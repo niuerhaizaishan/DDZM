@@ -259,7 +259,7 @@ def quote_line(stock_code, name, quote, volatility_multiplier=1):
     return f"{marker}{name}（{stock_code}） · ¥{quote['price']} · {change:+.2f}% {arrow}"
 
 
-def stock_quote_pages(symbols, state, quotes, volatility_multiplier, heading, query_time):
+def stock_quote_pages(symbols, state, quotes, volatility_multiplier, heading, query_time, holding_line=None):
     total = len(symbols)
     pages = [symbols[start:start + STOCK_QUOTE_PAGE_SIZE] for start in range(0, total, STOCK_QUOTE_PAGE_SIZE)]
     messages = []
@@ -267,7 +267,12 @@ def stock_quote_pages(symbols, state, quotes, volatility_multiplier, heading, qu
         navigation = f"下一页：/股市 {page + 1}" if page < len(pages) else "首页：/股市 1"
         footer = f"第{page}/{len(pages)}页 · 本页{len(selected)}支 · 共{total}支 · {navigation}"
         title = f"📈 第{page}/{len(pages)}页 · 查询{query_time} · 摸鱼交易所"
-        lines = [quote_line(state["stock_codes"][s], public_stock_name(state, s), quotes.get(s), volatility_multiplier) for s in selected]
+        lines = []
+        for symbol in selected:
+            lines.append(quote_line(state["stock_codes"][symbol], public_stock_name(state, symbol),
+                                    quotes.get(symbol), volatility_multiplier))
+            if holding_line is not None:
+                lines.append(holding_line(symbol))
         messages.append("\n".join([title, *heading, *lines, footer]))
     return messages
 
@@ -664,7 +669,17 @@ class StockExchangeMixin:
                     else:
                         detail.append("原股票池持仓仅可卖出。")
                     return "\n".join(part for part in detail if part)
-                messages = stock_quote_pages(selected, state, quotes, settings.volatility_multiplier, heading, now.strftime("%m-%d %H:%M:%S"))
+                def holding_line(symbol):
+                    stats = stock_holding_stats(state, quotes, settings.volatility_multiplier, symbol)
+                    holder_id = current_holder(state, symbol)
+                    employee = session.get(UserRecord, UUID(holder_id)) if holder_id else None
+                    holder = employee.display_name if employee else "已删除员工" if holder_id else "暂无"
+                    value = stats["holding_value"]
+                    total = f"{Decimal(value):.2f}{currency}" if value is not None else "待补齐"
+                    return f"最大股东 {holder} | 持仓人数 {stats['holder_count']}人 | 持仓总额 {total}"
+
+                messages = stock_quote_pages(selected, state, quotes, settings.volatility_multiplier,
+                                            heading, now.strftime("%m-%d %H:%M:%S"), holding_line)
                 cursors = state.setdefault("quote_pages", {})
                 cursor_key = f"{group_id if not direct else 'direct'}:{platform_id}"
                 previous = min(max(cursors.get(cursor_key, 1), 1), len(messages))

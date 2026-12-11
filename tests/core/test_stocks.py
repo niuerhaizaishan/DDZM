@@ -432,7 +432,7 @@ def test_rules_removed_and_holdings_wording(pilot):
     assert "估值" not in result
 
 
-def test_ten_stock_pages_are_complete_two_messages_and_personal(pilot):
+def test_ten_stock_pages_are_complete_in_group_messages_and_personal(pilot):
     import re
     from dzmm_bot.core.stocks import DEFAULT_SYMBOLS
     from dzmm_bot.core.schema import OutboundRecord
@@ -469,7 +469,8 @@ def test_ten_stock_pages_are_complete_two_messages_and_personal(pilot):
         assert "本页10支" in message
         production_repo.enqueue_system_outbound(message, group_chat_id=gid, destination_chatroom_id="group-1")
         chunks = group_message_chunks(message)
-        assert len(chunks) == 2
+        assert len(chunks) == 3
+        assert message.count("持仓总额 ") == 10
         assert '\n'.join(chunks) == message
         assert all(group_message_chunks(chunk) == [chunk] for chunk in chunks)
         messages.extend(chunks)
@@ -502,6 +503,19 @@ def test_stock_pagination_keeps_ten_stocks_with_long_or_missing_quotes(missing, 
     assert found == list(codes.values())
     if missing:
         assert sum(message.count('行情待补齐') for message in messages) == total
+
+
+def test_stock_list_shows_holding_summary_under_each_quote(pilot):
+    repo, _, now, _, gid = pilot
+    buy(repo, now)
+    message = repo.stock_request("player", ["看盘"], now, quote(now, "20.1"), group_id=gid)
+    lines = message.splitlines()
+    first = next(i for i, line in enumerate(lines) if "（001）" in line)
+    assert lines[first + 1] == "最大股东 小明 | 持仓人数 1人 | 持仓总额 40.20摸鱼币"
+    assert "（002）" in lines[first + 2]
+    assert lines[first + 3] == "最大股东 暂无 | 持仓人数 0人 | 持仓总额 0.00摸鱼币"
+    missing = repo.stock_request("player", ["看盘"], now, {}, group_id=gid)
+    assert "最大股东 小明 | 持仓人数 1人 | 持仓总额 待补齐" in missing
 
 
 def test_admin_snapshot_and_paused_stock(pilot, monkeypatch):
