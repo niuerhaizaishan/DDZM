@@ -1108,3 +1108,43 @@ def test_push_times_normalize_pasted_schedule_and_default():
     assert StockSettings(quote_push_times=["9:30，10:30", "11:20 13:00；14：00、14:50"]).quote_push_times == expected
     with pytest.raises(ValueError):
         StockSettings(quote_push_times=["9:30", "09:30"])
+
+def test_stock_ranking_queries_use_adjusted_changes_and_keep_single_quote(pilot):
+    import re
+    repo, _, now, _, _ = pilot
+    config = repo.get_stock_settings()
+    config.pop("pool_balance")
+    config["volatility_multiplier"] = 2
+    repo.set_stock_settings(config)
+    changes = [3, -2, 1, -5, 0, 4, -4, 2, -1, 5, -3, 6]
+    quotes = {symbol: {**quote(now)[ACTIVE_SYMBOL], "change": str(change)}
+              for symbol, change in zip(DEFAULT_SYMBOLS, changes)}
+    codes = lambda text: re.findall(r"（(\d{3})）", text)
+    high = repo.stock_request("player", ["涨"], now, quotes, direct=True)
+    low = repo.stock_request("player", ["跌"], now, quotes, direct=True)
+    assert codes(high) == ["012", "010", "006", "001", "008"]
+    assert codes(low) == ["004", "007", "011", "002", "009"]
+    assert "+12.00%" in high and "-10.00%" in low
+    assert len(codes(repo.stock_request("player", ["涨", "10"], now, quotes, direct=True))) == 10
+    combined = repo.stock_request("player", ["行情"], now, quotes, direct=True)
+    assert codes(combined) == codes(high) + codes(low)
+    assert "行情待补齐" in combined
+    detail = repo.stock_request("player", ["行情", "001"], now, quotes, direct=True)
+    assert "当前总持仓" in detail and codes(detail) == ["001"]
+    assert "用法" in repo.stock_request("player", ["涨", "8"], now, quotes, direct=True)
+    assert "暂无法查询" in repo.stock_request("player", ["跌"], now, {}, direct=True)
+    sparse = repo.stock_request("player", ["涨"], now, quote(now), direct=True)
+    assert codes(sparse) == ["001"]
+
+@pytest.mark.parametrize("action", ["涨", "跌", "行情"])
+def test_ranking_command_entry_fetches_quotes(pilot, monkeypatch, action):
+    from dzmm_bot.core.commands import GroupCommandHandler
+    from dzmm_bot.runtime.contracts import InboundMessage
+    repo, _, now, _, _ = pilot
+    monkeypatch.setattr("dzmm_bot.core.stocks.TencentStockFeed.quotes", lambda *args: quote(now))
+    result = GroupCommandHandler(repo).handle(InboundMessage(
+        "rank-entry-" + action, "player", "/股市 " + action, now,
+        source_type="group", chatroom_id="group-1",
+    ))
+    assert "彻夜长硬（001）" in result
+    assert "+0.00%" in result

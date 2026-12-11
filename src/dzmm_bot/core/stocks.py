@@ -584,7 +584,7 @@ class StockExchangeMixin:
             order_id = _order_id or order_id
             if action in {"买入", "卖出"} and state["orders"].get(order_id, {}).get("done"):
                 return state["orders"][order_id]["result"]
-            query = action in {"看盘", "行情", "下一页", "上一页", "持仓", "战报", "流水", "规则"} or (action.isascii() and action.isdigit())
+            query = action in {"看盘", "涨", "跌", "行情", "下一页", "上一页", "持仓", "战报", "流水", "规则"} or (action.isascii() and action.isdigit())
             if not direct and not query and str(group_id) not in row.settings["group_ids"]:
                 return "本群尚未开放摸鱼交易所交易，请前往交易开放群。"
             if action in {"买入", "卖出", "持仓", "清仓", "一键清仓", "取消", "撤单", "委托"} and user is None:
@@ -666,6 +666,33 @@ class StockExchangeMixin:
                 if direct:
                     return report["personal"].get(str(user.id), "该交易日没有个人股市记录。") if user else "请先入职。"
                 return report.get("text") or next(iter(report["groups"].values()), "该交易日战报尚未生成。")
+            if action in {"涨", "跌"} or action == "行情" and len(args) == 1:
+                if action in {"涨", "跌"} and (len(args) > 2 or len(args) == 2 and args[1] not in {"5", "10"}):
+                    return f"用法 /股市 {action}，或 /股市 {action} 10"
+                count = int(args[1]) if action in {"涨", "跌"} and len(args) == 2 else 5
+                ranked = sorted(
+                    (symbol for symbol in settings.symbols if quotes.get(symbol)),
+                    key=lambda symbol: quote_change(quotes[symbol], settings.volatility_multiplier),
+                    reverse=True,
+                )
+                if not ranked:
+                    return "行情待补齐，暂无法查询涨跌排行。"
+                lines = [f"📈 摸鱼交易所 · 查询{now:%m-%d %H:%M:%S}", benchmark_line(quotes.get("sh000300"))]
+                sections = []
+                if action in {"涨", "行情"}:
+                    sections.append(("涨幅", ranked[:count]))
+                if action in {"跌", "行情"}:
+                    lowest = sorted(ranked, key=lambda symbol: quote_change(quotes[symbol], settings.volatility_multiplier))
+                    sections.append(("跌幅", lowest[:count]))
+                for label, symbols in sections:
+                    lines.append(f"{label}前{len(symbols)}")
+                    for index, symbol in enumerate(symbols, 1):
+                        change = quote_change(quotes[symbol], settings.volatility_multiplier)
+                        lines.append(f"{index}. {public_stock_name(state, symbol)}（{state['stock_codes'][symbol]}） · {change:+.2f}%")
+                missing = len(settings.symbols) - len(ranked)
+                if missing:
+                    lines.append(f"{missing}支股票行情待补齐，暂未参与排行。")
+                return "\n".join(lines)
             if action in {"看盘", "行情", "下一页", "上一页"} or action.isascii() and action.isdigit():
                 selected = settings.symbols
                 if action == "行情":
