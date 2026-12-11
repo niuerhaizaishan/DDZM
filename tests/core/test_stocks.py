@@ -1101,3 +1101,10 @@ def test_independent_push_groups_schedules_deduplicate_and_recover(pilot,monkeyp
     repo.run_stock_jobs(now.replace(hour=14,minute=1))
     with factory() as session:
         assert len(list(session.scalars(select(OutboundRecord))))==2
+
+def test_push_times_normalize_pasted_schedule_and_default():
+    expected = ["09:30", "10:30", "11:20", "13:00", "14:00", "14:50"]
+    assert StockSettings().quote_push_times == expected
+    assert StockSettings(quote_push_times=["9:30，10:30", "11:20 13:00；14：00、14:50"]).quote_push_times == expected
+    with pytest.raises(ValueError):
+        StockSettings(quote_push_times=["9:30", "09:30"])

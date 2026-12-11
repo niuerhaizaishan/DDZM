@@ -100,11 +100,15 @@ class StockSettings(BaseModel):
     report_enabled: StrictBool = False
     report_time: str = "15:15"
     quote_push_enabled: StrictBool = False
-    quote_push_times: list[str] = Field(default_factory=lambda: ["10:00", "14:00"], max_length=12)
+    quote_push_times: list[str] = Field(default_factory=lambda: ["09:30", "10:30", "11:20", "13:00", "14:00", "14:50"], max_length=12)
 
     @field_validator("quote_push_times")
     @classmethod
     def validate_push_times(cls, values):
+        values = [re.sub(r"^(\d):", r"0\1:", value.replace("：", ":"))
+                  for entry in values for value in re.split(r"[,，、;；\s]+", entry.strip()) if value]
+        if len(values) > 12:
+            raise ValueError("行情推送最多配置12个时点")
         if len(set(values)) != len(values) or any(not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", value) for value in values):
             raise ValueError("推送时间须为不重复的 HH:MM 北京时间，最多12个")
         return sorted(values)
