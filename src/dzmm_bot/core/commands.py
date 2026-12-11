@@ -282,9 +282,11 @@ class GroupCommandHandler:
             if message.source_type == "group" and group_chat_id is None:
                 return None
             parts = ["持仓"] if command == "/我的持仓" else content.split()[1:]
+            from .stock_orders import normalize_stock_args
+            parts = normalize_stock_args(parts)
             symbols = self._repository.stock_quote_symbols()
             quotes = {}
-            if (not parts or parts[0] in {"看盘", "行情", "买入", "卖出", "确认", "持仓", "下一页", "上一页"}
+            if (not parts or parts[0] in {"看盘", "行情", "买入", "卖出", "清仓", "一键清仓", "确认", "持仓", "下一页", "上一页"}
                     or parts[0].isascii() and parts[0].isdigit()):
                 try:
                     quotes = self._stock_feed.quotes(symbols, received_at)

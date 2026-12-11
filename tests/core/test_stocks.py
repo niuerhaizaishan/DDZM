@@ -69,6 +69,117 @@ def buy(repo, now):
     return "buy:player:buy-1", reply
 
 
+def test_pending_buy_freeze_cancel_execute_and_replay(pilot, monkeypatch):
+    repo, factory, now, uid, gid = pilot
+    closed = now.replace(hour=8)
+    submit = lambda key: repo.stock_request("player", ["购买", "001", "40"], closed, {},
+                                           group_id=gid, message_id=key)
+    first = submit("pending-cancel")
+    assert "预买入" in first
+    assert submit("pending-cancel") == first
+    with factory() as session:
+        assert session.get(UserRecord, uid).balance == 460
+    assert "1 笔" in repo.stock_request("player", ["取消", "全部"], closed, {}, group_id=gid)
+    assert "0 笔" in repo.stock_request("player", ["取消"], closed, {}, group_id=gid)
+    assert "已取消" in submit("pending-cancel")
+    with factory() as session:
+        assert session.get(UserRecord, uid).balance == 500
+    submit("pending-execute")
+    monkeypatch.setattr("dzmm_bot.core.stocks.TencentStockFeed.quotes", lambda *args: {})
+    repo.run_stock_jobs(now)
+    with factory() as session:
+        assert session.get(UserRecord, uid).balance == 460
+    assert len(repo_state(factory)["pending_orders"]) == 1
+    monkeypatch.setattr("dzmm_bot.core.stocks.TencentStockFeed.quotes", lambda *args: quote(now, "25"))
+    repo.run_stock_jobs(now)
+    repo.run_stock_jobs(now)
+    state = repo_state(factory)
+    assert not state["pending_orders"]
+    assert len(state["positions"]) == 1
+    assert next(iter(state["positions"].values()))["price"] == "25"
+    with factory() as session:
+        assert session.get(UserRecord, uid).balance == 460
+    assert "买入成功" in submit("pending-execute")
+    assert len(repo_state(factory)["positions"]) == 1
+
+
+def test_pending_sale_locks_stock_and_clears_after_t_plus_one(pilot, monkeypatch):
+    repo, factory, now, uid, gid = pilot
+    buy(repo, now)
+    closed = now.replace(hour=18)
+    assert "预卖出" in repo.stock_request("player", ["清仓", "001"], closed, {}, group_id=gid, message_id="clear")
+    assert "先取消" in repo.stock_request("player", ["出售", "001", "全部"], closed, {}, group_id=gid)
+    tomorrow = now + timedelta(days=1)
+    monkeypatch.setattr("dzmm_bot.core.stocks.TencentStockFeed.quotes", lambda *args: quote(tomorrow))
+    repo.run_stock_jobs(tomorrow)
+    state = repo_state(factory)
+    assert not state["pending_orders"]
+    assert all(p.get("sold") for p in state["positions"].values())
+    with factory() as session:
+        assert session.get(UserRecord, uid).balance == 498
+
+
+def test_pending_orders_postgres_concurrent_submit_and_execute(mistrealm_database_url, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    engine = create_engine(mistrealm_database_url)
+    Base.metadata.create_all(engine)
+    factory = sessionmaker(engine, expire_on_commit=False)
+    repo = CoreRepository(factory)
+    now = datetime(2026, 12, 11, 10, tzinfo=BEIJING)
+    closed = now.replace(hour=8)
+    group = repo.bootstrap_primary_group("https://example.com/chat?c=stock-test", now)
+    user, _ = repo.create_user("pg-player", "测试员工", now, 500)
+    repo.set_stock_settings(StockSettings(enabled=True, group_ids=[group.id]).model_dump(mode="json"))
+    barrier = Barrier(2)
+    def submit(_):
+        barrier.wait()
+        return repo.stock_request("pg-player", ["购入", "001", "40"], closed, {},
+                                  group_id=group.id, message_id="concurrent-buy")
+    with ThreadPoolExecutor(2) as pool:
+        results = list(pool.map(submit, range(2)))
+    assert results[0] == results[1]
+    with factory() as session:
+        assert session.get(UserRecord, user.id).balance == 460
+    monkeypatch.setattr("dzmm_bot.core.stocks.TencentStockFeed.quotes", lambda *args: quote(now))
+    with ThreadPoolExecutor(2) as pool:
+        list(pool.map(lambda _: repo.run_stock_jobs(now), range(2)))
+    state = repo_state(factory)
+    assert not state["pending_orders"]
+    assert len(state["positions"]) == 1
+    with factory() as session:
+        assert session.get(UserRecord, user.id).balance == 460
+    repo.stock_request("pg-player", ["买入", "001", "40"], closed, {},
+                       group_id=group.id, message_id="cancel-race")
+    barrier = Barrier(2)
+    def compete(operation):
+        barrier.wait()
+        if operation == "cancel":
+            repo.stock_request("pg-player", ["取消", "全部"], now, {}, group_id=group.id)
+        else:
+            repo.run_stock_jobs(now)
+    with ThreadPoolExecutor(2) as pool:
+        list(pool.map(compete, ["cancel", "execute"]))
+    state = repo_state(factory)
+    assert not state["pending_orders"]
+    with factory() as session:
+        assert session.get(UserRecord, user.id).balance + sum(
+            position["amount"] for position in state["positions"].values()) == 500
+    engine.dispose()
+
+
+def test_clear_all_and_stock_synonyms_use_normal_settlement(pilot):
+    repo, factory, now, uid, gid = pilot
+    for index, action in enumerate(["购买", "购入", "买进", "加仓"]):
+        assert "买入成功" in repo.stock_request("player", [action, "001", "10"], now, quote(now),
+                                               group_id=gid, message_id=str(index))
+    assert "当天买" in repo.stock_request("player", ["清仓"], now, quote(now), group_id=gid)
+    tomorrow = now + timedelta(days=1)
+    assert "卖出成功" in repo.stock_request("player", ["一键清仓"], tomorrow, quote(tomorrow),
+                                           group_id=gid, message_id="clear-all")
+    assert all(p.get("sold") for p in repo_state(factory)["positions"].values())
+
+
 def test_wallet_t1_sale_and_replay(pilot):
     repo, factory, now, uid, gid = pilot
     _, reply = buy(repo, now)

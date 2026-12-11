@@ -23,6 +23,8 @@ from .stock_shareholders import (
     shareholder_detail, shareholder_report, shareholder_status,
 )
 
+from .stock_orders import execute_pending, normalize_stock_args, pending_request
+
 STOCK_QUOTE_PAGE_SIZE = 10
 STOCK_REPORT_RETRY_SECONDS = 60
 
@@ -366,6 +368,7 @@ class StockExchangeMixin:
 
     def run_stock_jobs(self, now, refresh=False):
         now = now.astimezone(BEIJING)
+        execute_pending(self, now)
         self.run_stock_quote_push_jobs(now)
         if now.weekday() > 4 or now.time() < time(15):
             return
@@ -561,7 +564,7 @@ class StockExchangeMixin:
             row.state = state
             return {"pool_balance": state["pool"], "replayed": False}
 
-    def stock_request(self, platform_id, args, now, quotes, group_id=None, direct=False, message_id=None):
+    def stock_request(self, platform_id, args, now, quotes, group_id=None, direct=False, message_id=None, _order_id=None):
         now = now.astimezone(BEIJING)
         with self.transaction(), self._session() as session:
             self._lock_gameplay_gate(session)
@@ -571,17 +574,41 @@ class StockExchangeMixin:
             if settings.enabled and capture_stock_close(state, settings.symbols, now):
                 row.state = deepcopy(state)
             user = session.scalar(select(UserRecord).where(UserRecord.platform_id == platform_id).with_for_update())
+            args = normalize_stock_args(args)
             action = args[0] if args else "看盘"
             order_id = ("buy:" if action == "买入" else "sell:") + platform_id + ":" + str(message_id) if action in {"买入", "卖出"} and message_id else uuid4().hex
+            order_id = _order_id or order_id
             if action in {"买入", "卖出"} and state["orders"].get(order_id, {}).get("done"):
                 return state["orders"][order_id]["result"]
             query = action in {"看盘", "行情", "下一页", "上一页", "持仓", "战报", "流水", "规则"} or (action.isascii() and action.isdigit())
             if not direct and not query and str(group_id) not in row.settings["group_ids"]:
                 return "本群尚未开放摸鱼交易所交易，请前往交易开放群。"
-            if action in {"买入", "卖出", "持仓"} and user is None:
+            if action in {"买入", "卖出", "持仓", "清仓", "一键清仓", "取消", "撤单", "委托"} and user is None:
                 return "请先在群内发送 /入职 名字。"
             own = {} if user is None else {k: p for k, p in state["positions"].items() if p["user"] == str(user.id)}
             currency = self.get_game_settings().currency_name
+            if action in {"清仓", "一键清仓"}:
+                if len(args) > 2:
+                    return "用法 /股市 清仓，或 /股市 清仓 001"
+                symbols = list(dict.fromkeys(p["symbol"] for p in own.values() if not p.get("sold")))
+                if len(args) == 2 and args[1] != "全部":
+                    symbols = [symbol for symbol in symbols if args[1] in {
+                        symbol, symbol[2:], state["stock_codes"].get(symbol)}]
+                if not symbols:
+                    return "暂无可清仓的股票。"
+                results = []
+                for symbol in symbols:
+                    results.append(self.stock_request(
+                        platform_id, ["卖出", state["stock_codes"][symbol], "全部"], now, quotes,
+                        group_id=group_id, direct=direct,
+                        message_id=f"{message_id}:clear:{symbol}" if message_id else None,
+                    ))
+                return "\n".join(results)
+            if user is not None:
+                result = pending_request(self, user, args or ["看盘"], state, settings, now, order_id)
+                if result is not None:
+                    row.state = state
+                    return result
             if action == "规则":
                 return f"所有已监听群可查询股市，买卖和冠名须在交易开放群操作。T+1；每日买入上限{settings.daily_limit}币，持仓本金上限{settings.holding_limit}币，卖出手续费{fee_percent_text(settings.sell_fee_percent)}%。"
             if action == "流水":
@@ -803,7 +830,9 @@ class StockExchangeMixin:
                                    and o.get("done", "")[:10] == now.date().isoformat())
                 if daily_bought + order["amount"] > settings.daily_limit:
                     return f"今天还能买入 {max(0, settings.daily_limit - daily_bought)} 币，请减少金额。"
-                if holding + order["amount"] > settings.holding_limit:
+                reserved = sum(item["frozen"] for item in state.get("pending_orders", {}).values()
+                               if item["user"] == str(user.id))
+                if holding + reserved + order["amount"] > settings.holding_limit:
                     return f"持有股票的买入金额不能超过 {settings.holding_limit} 币，先卖出一些再买吧。"
                 if user.balance < order["amount"]:
                     return f"余额不足，本次需要 {order['amount']} {currency}。"
