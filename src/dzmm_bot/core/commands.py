@@ -4047,7 +4047,7 @@ class GroupCommandHandler:
             threshold = settings.brawl_timeout_kick_threshold
             values.update({
                 "{行动限时}": settings.brawl_action_timeout_seconds,
-                "{踢出提示}": f"，连续超时{threshold}次踢出（视同中途退出）" if threshold else "，已关闭超时踢出",
+                "{踢出提示}": f"，累计超时{threshold}次踢出（视同中途退出）" if threshold else "，已关闭超时踢出",
                 "{退赛比例}": settings.brawl_exit_penalty_percent,
             })
             if mode == "brawl":

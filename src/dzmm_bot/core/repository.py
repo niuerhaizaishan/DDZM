@@ -12025,7 +12025,7 @@ class CoreRepository(BlackjackRepositoryMixin, RelationshipsMixin, ClubRepositor
             action="timeout_kick" if kicked else "withdraw", committed_amount=0, created_at=now))
         rows = self._texas_hand_players(session, game, lock=True)
         remaining = [row for row in rows if row[0].state in {"active", "all_in"}]
-        reason = f"连续超时{game.brawl_timeout_kick_threshold_snapshot}次，已被踢出" if kicked else "已退出"
+        reason = f"累计超时{game.brawl_timeout_kick_threshold_snapshot}次，已被踢出" if kicked else "已退出"
         message = (f"{player.seat_number}号 {user.display_name} {reason}{self._texas_mode_label(game)}。\n"
                    f"返还：{refund}摸鱼币\n退赛罚金：{penalty}摸鱼币，进入罚金池。")
         if len(remaining) == 1:
@@ -12762,7 +12762,7 @@ class CoreRepository(BlackjackRepositoryMixin, RelationshipsMixin, ClubRepositor
             )
         except TexasHoldemRuleError as exc:
             return TexasHoldemResult(exc.code, game.id)
-        if not allow_expired:
+        if not allow_expired and game.mode == "cash":
             player.consecutive_timeouts = 0
         by_seat = {updated.seat: updated for updated in result.state.players}
         for record, _ in rows:
@@ -12997,7 +12997,7 @@ class CoreRepository(BlackjackRepositoryMixin, RelationshipsMixin, ClubRepositor
                     if threshold > 0 and player.consecutive_timeouts >= threshold:
                         result = self._withdraw_texas_brawl(
                             session, game, player, user, None, now, kicked=True)
-                        return [result.public_message or f"{user.display_name}连续超时踢出。"]
+                        return [result.public_message or f"{user.display_name}累计超时踢出。"]
                 action = (
                     "check"
                     if player.street_contribution >= game.current_bet
@@ -13015,7 +13015,7 @@ class CoreRepository(BlackjackRepositoryMixin, RelationshipsMixin, ClubRepositor
                     allow_expired=True,
                 )
                 label = "超时自动过牌" if action == "check" else "超时弃牌"
-                suffix = f"（连续超时 {player.consecutive_timeouts}/{threshold} 次）" if threshold else ""
+                suffix = f"（累计超时 {player.consecutive_timeouts}/{threshold} 次）" if threshold else ""
                 message = f"{user.display_name}{label}{suffix}。"
                 if result.public_message:
                     message += "\n\n" + result.public_message
