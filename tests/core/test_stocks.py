@@ -1085,11 +1085,15 @@ def test_independent_push_groups_schedules_deduplicate_and_recover(pilot,monkeyp
     CoreRepository(factory).run_stock_jobs(now+timedelta(minutes=2))
     with factory() as session:
         messages=list(session.scalars(select(OutboundRecord).where(OutboundRecord.group_chat_id==theater)))
-        assert len(messages)==1 and "股市定时播报" in messages[0].text
+        push_count = len(messages)
+        assert push_count > 1 and "股市定时播报" in messages[0].text
+        full_message = "\n".join(message.text for message in messages)
+        assert full_message.count("（") >= len(DEFAULT_SYMBOLS)
+        assert "涨幅前三" not in full_message and "跌幅前三" not in full_message
         assert all(m.group_chat_id!=gid for m in messages)
     repo.run_stock_jobs(now.replace(hour=14,minute=6))
     with factory() as session:
-        assert len(list(session.scalars(select(OutboundRecord))))==1
+        assert len(list(session.scalars(select(OutboundRecord))))==push_count
     repo.run_stock_jobs(now.replace(hour=15,minute=15))
     assert "股市战报" in repo.stock_request("player",["战报"],now.replace(hour=15,minute=16),{},group_id=gid)
     with factory() as session:
@@ -1100,7 +1104,7 @@ def test_independent_push_groups_schedules_deduplicate_and_recover(pilot,monkeyp
     repo.set_stock_settings(settings)
     repo.run_stock_jobs(now.replace(hour=14,minute=1))
     with factory() as session:
-        assert len(list(session.scalars(select(OutboundRecord))))==2
+        assert len(list(session.scalars(select(OutboundRecord))))==push_count+1
 
 def test_push_times_normalize_pasted_schedule_and_default():
     expected = ["09:30", "10:30", "11:20", "13:00", "14:00", "14:50"]
@@ -1148,3 +1152,26 @@ def test_ranking_command_entry_fetches_quotes(pilot, monkeypatch, action):
     ))
     assert "彻夜长硬（001）" in result
     assert "+0.00%" in result
+
+def test_scheduled_quotes_cover_full_pool_and_round_holding_value(pilot, monkeypatch):
+    import re
+    from dzmm_bot.core.schema import OutboundRecord
+    repo, factory, now, _, gid = pilot
+    buy(repo, now)
+    settings = repo.get_stock_settings()
+    settings.pop("pool_balance")
+    settings.update(quote_push_enabled=True, quote_push_times=["10:00"])
+    repo.set_stock_settings(settings)
+    quotes = {symbol: {**quote(now, "20.123456789")[ACTIVE_SYMBOL]} for symbol in DEFAULT_SYMBOLS}
+    monkeypatch.setattr("dzmm_bot.core.stocks.TencentStockFeed.quotes", lambda *args: quotes)
+    repo.run_stock_quote_push_jobs(now)
+    with factory() as session:
+        messages = list(session.scalars(select(OutboundRecord).order_by(OutboundRecord.created_at)))
+        assert all(message.group_chat_id == gid for message in messages)
+    text = "\n".join(message.text for message in messages)
+    assert "持仓现值：40.25币" in text
+    assert re.findall(r"（(\d{3})）", text) == [f"{number:03d}" for number in range(1, 41)]
+    assert "涨幅前三" not in text
+    repo.run_stock_quote_push_jobs(now + timedelta(minutes=1))
+    with factory() as session:
+        assert len(list(session.scalars(select(OutboundRecord)))) == len(messages)

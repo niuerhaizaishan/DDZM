@@ -350,17 +350,15 @@ class StockExchangeMixin:
                 return
             state = deepcopy(row.state)
             stats = stock_holding_stats(state, quotes, settings["volatility_multiplier"])
-            ranked = sorted((s for s in settings["symbols"] if s in quotes),
-                            key=lambda s: quote_change(quotes[s], settings["volatility_multiplier"]), reverse=True)
+            value = stats["holding_value"]
+            value_text = f"{Decimal(value):.2f}" if value is not None else "待补齐"
             for slot in pending(settings, state):
                 lines = [f"📈 股市定时播报 · {now:%m-%d} {slot}", benchmark_line(quotes.get("sh000300")),
                          f"持仓人数：{stats['holder_count']}人 · 持仓本金：{stats['holding_principal']}币",
-                         f"持仓现值：{stats['holding_value'] or '待补齐'}币", "涨幅前三："]
-                for symbol in ranked[:3]:
-                    lines.append(quote_line(state["stock_codes"][symbol], public_stock_name(state, symbol), quotes[symbol], settings["volatility_multiplier"]))
-                lines.append("跌幅前三：")
-                for symbol in ranked[-3:][::-1]:
-                    lines.append(quote_line(state["stock_codes"][symbol], public_stock_name(state, symbol), quotes[symbol], settings["volatility_multiplier"]))
+                         f"持仓现值：{value_text}币", "股票行情："]
+                for symbol in settings["symbols"]:
+                    lines.append(quote_line(state["stock_codes"][symbol], public_stock_name(state, symbol),
+                                            quotes.get(symbol), settings["volatility_multiplier"]))
                 lines.append("发送 /股市 查看行情，/股市 行情 001 查看最大股东及持仓统计。")
                 records = []
                 for group in stock_push_groups(session, settings):

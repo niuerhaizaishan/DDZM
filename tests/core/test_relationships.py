@@ -598,3 +598,70 @@ def test_me_shows_only_latest_active_relationship_with_correct_title():
     assert reply.count('关系：') == 1
     repo.relationship_admin_action({'action':'end','id':2,'reason':'测试解除'},'test')
     assert '关系：乙的主人' in handler._me('0', NOW+timedelta(minutes=3))
+
+def test_binding_day_is_exempt_and_decay_starts_at_beijing_midnight():
+    from datetime import UTC
+    from dzmm_bot.core.schema import RelationshipIntimacyEventRecord
+    _, repo, factory = setup_people()
+    command(repo, 0, '/绑定关系 乙 爱人 爱人')
+    assert '成功' in command(repo, 1, '/同意绑定 1')
+    midnight = (NOW + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+    for moment in [NOW, midnight - timedelta(microseconds=1)]:
+        repo.run_relationship_daily_jobs(moment.astimezone(UTC))
+    assert '100/100' in command(repo, 0, '/亲密度 乙', NOW)
+    with factory() as session:
+        assert not list(session.scalars(select(RelationshipIntimacyEventRecord).where(
+            RelationshipIntimacyEventRecord.source == 'daily_decay')))
+    repo.run_relationship_daily_jobs(midnight.astimezone(UTC))
+    repo.run_relationship_daily_jobs(midnight + timedelta(minutes=1))
+    assert '90/100' in command(repo, 0, '/亲密度 乙', midnight)
+    repo.run_relationship_daily_jobs(midnight + timedelta(days=1))
+    assert '75/100' in command(repo, 0, '/亲密度 乙', midnight + timedelta(days=1))
+
+
+def test_new_binding_after_prior_relationship_is_exempt_on_rebind_day():
+    _, repo, _ = setup_people()
+    repo.set_relationship_settings({'rebind_cooldown_hours': 0})
+    command(repo, 0, '/绑定关系 乙 爱人 爱人')
+    command(repo, 1, '/同意绑定 1')
+    command(repo, 0, '/解除关系 1')
+    command(repo, 0, '/确认解除关系 1')
+    tomorrow = NOW + timedelta(days=1)
+    command(repo, 0, '/绑定关系 乙 爱人 爱人', tomorrow)
+    assert '成功' in command(repo, 1, '/同意绑定 2', tomorrow)
+    repo.run_relationship_daily_jobs(tomorrow)
+    assert '100/100' in command(repo, 0, '/亲密度 乙', tomorrow)
+    repo.run_relationship_daily_jobs(tomorrow + timedelta(days=1))
+    assert '90/100' in command(repo, 0, '/亲密度 乙', tomorrow + timedelta(days=1))
+
+def test_binding_day_exemption_and_daily_deduplication_postgres(mistrealm_database_url):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from dzmm_bot.core.repository import CoreRepository
+    from dzmm_bot.core.schema import Base, RelationshipIntimacyEventRecord
+    engine = create_engine(mistrealm_database_url)
+    Base.metadata.create_all(engine)
+    factory = sessionmaker(engine, expire_on_commit=False)
+    repo = CoreRepository(factory)
+    first, _ = repo.create_user("first", "甲", NOW, 2000)
+    second, _ = repo.create_user("second", "乙", NOW, 2000)
+    with repo.transaction(), repo._session() as session:
+        repo._relationship_intimacy(session, first.id, second.id).value = 100
+    repo.relationship_command("first", "/绑定关系 乙 爱人 爱人", NOW)
+    assert "成功" in repo.relationship_command("second", "/同意绑定 1", NOW)
+    repo.run_relationship_daily_jobs(NOW)
+    assert "100/100" in repo.relationship_command("first", "/亲密度 乙", NOW)
+    next_day = NOW + timedelta(days=1)
+    barrier = Barrier(2)
+    def run(_):
+        barrier.wait()
+        repo.run_relationship_daily_jobs(next_day)
+    with ThreadPoolExecutor(2) as pool:
+        list(pool.map(run, range(2)))
+    assert "90/100" in repo.relationship_command("first", "/亲密度 乙", next_day)
+    with factory() as session:
+        assert list(session.scalars(select(RelationshipIntimacyEventRecord.gain).where(
+            RelationshipIntimacyEventRecord.source == "daily_decay"))) == [-10]
+    engine.dispose()

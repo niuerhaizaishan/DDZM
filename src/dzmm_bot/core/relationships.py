@@ -568,6 +568,7 @@ class RelationshipsMixin:
             settings = control.settings
             from .schema import EstrusChopRecord
             decay_date = now.date()
+            decay_day_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
             active_rows = {
                 pair_key(row.user_a, row.user_b): row
                 for row in session.scalars(select(RelationshipRecord).where(
@@ -576,6 +577,7 @@ class RelationshipsMixin:
             }
             previously_bound = select(RelationshipRecord.id).where(
                 pair_filter(RelationshipRecord, IntimacyRecord.user_a, IntimacyRecord.user_b),
+                RelationshipRecord.created_at < decay_day_start,
             ).exists()
             intimacies = {
                 row.pair: row
@@ -588,6 +590,9 @@ class RelationshipsMixin:
                     intimacies[pair] = self._relationship_intimacy(session, row.user_a, row.user_b)
 
             for pair, intimacy in intimacies.items():
+                active = active_rows.get(pair)
+                if active is not None and active.created_at.astimezone(BEIJING).date() >= decay_date:
+                    continue
                 marker = f'{decay_date.isoformat()}:{pair}'
                 if session.scalar(select(RelationshipIntimacyEventRecord.id).where(
                     RelationshipIntimacyEventRecord.source == 'daily_decay',
