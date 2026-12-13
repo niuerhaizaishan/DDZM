@@ -43,6 +43,7 @@ from .reply_templates import render_template, template_definition
 from .shop_cards import CATEGORY_DISPLAY_ORDER, CATEGORY_OTHER
 from .equipment import EQUIPMENT_COMMANDS
 from .equipment_commands import handle_equipment_command
+from .query_push import route_query_reply
 from .newcomer_integration import command_fact
 from .newcomer_player import COMMANDS as NEWCOMER_COMMANDS, handle as handle_newcomer
 from .workstation_labels import RETIRED_COMMANDS
@@ -63,7 +64,7 @@ from .repository import (
     undercover_settlement_template_values,
 )
 from .service import CommandReply
-from .stocks import TencentStockFeed, fee_percent_text
+from .stocks import PublicStockReply, TencentStockFeed, fee_percent_text
 from .stock_naming import CARD_KEY
 
 
@@ -297,7 +298,10 @@ class GroupCommandHandler:
                 group_id=group_chat_id, direct=message.source_type == "direct",
                 message_id=message.platform_message_id,
             )
-            return self._reply("/股市", "result", received_at, {"{股市内容}": result})
+            reply = self._reply("/股市", "result", received_at, {"{股市内容}": result})
+            if command == "/股市" and isinstance(result, PublicStockReply):
+                return route_query_reply(self._repository, message, command, reply)
+            return reply
         if command in {"/club", "/麻将", "/你画我猜", "/斗地主", "/象棋"}:
             if not self._club_game_id or not all(
                 url and urlsplit(url).scheme == "https"
@@ -355,6 +359,8 @@ class GroupCommandHandler:
                         content_type="character", reference_inbound=False,
                     )
                 return CommandReply(result[0], reference_inbound=False)
+            if command == "/工位收益表" and content == command and group_chat_id is not None:
+                return route_query_reply(self._repository, message, command, result)
             return result
         if command == "/q":
             if message.source_type != "group" or group_chat_id is None:
@@ -1048,11 +1054,14 @@ class GroupCommandHandler:
         if command == "/部门":
             reply = self._departments(received_at)
             command_fact(self._repository, message.sender_platform_id, received_at, command, message.platform_message_id)
-            return reply
+            return route_query_reply(self._repository, message, command, reply)
         if command == "/部门人数":
-            return self._department_headcounts(
+            reply = self._department_headcounts(
                 message.sender_platform_id, command, received_at
             )
+            if self._repository.get_user_profile(message.sender_platform_id) is not None:
+                return route_query_reply(self._repository, message, command, reply)
+            return reply
         if command == "/我的部门人数":
             return self._department_headcounts(
                 message.sender_platform_id, command, received_at

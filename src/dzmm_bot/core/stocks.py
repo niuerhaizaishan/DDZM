@@ -29,6 +29,10 @@ STOCK_QUOTE_PAGE_SIZE = 10
 STOCK_REPORT_RETRY_SECONDS = 60
 
 
+class PublicStockReply(str):
+    """A successful public query, eligible for configured group delivery."""
+
+
 def weekly_stock_performance(state, start, end):
     """Compute mark-to-market net income from period boundaries and cash flows."""
     first, limit = start.isoformat(), end.isoformat()
@@ -612,7 +616,7 @@ class StockExchangeMixin:
                     row.state = state
                     return result
             if action == "规则":
-                return f"所有已监听群可查询股市，买卖和冠名须在交易开放群操作。T+1；每日买入上限{settings.daily_limit}币，持仓本金上限{settings.holding_limit}币，卖出手续费{fee_percent_text(settings.sell_fee_percent)}%。"
+                return PublicStockReply(f"所有已监听群可查询股市，买卖和冠名须在交易开放群操作。T+1；每日买入上限{settings.daily_limit}币，持仓本金上限{settings.holding_limit}币，卖出手续费{fee_percent_text(settings.sell_fee_percent)}%。")
             if action == "流水":
                 if user is None:
                     return "请先在群内发送 /入职 名字。"
@@ -663,7 +667,8 @@ class StockExchangeMixin:
                     return "该交易日战报尚未生成。"
                 if direct:
                     return report["personal"].get(str(user.id), "该交易日没有个人股市记录。") if user else "请先入职。"
-                return report.get("text") or next(iter(report["groups"].values()), "该交易日战报尚未生成。")
+                text = report.get("text") or next(iter(report["groups"].values()), None)
+                return PublicStockReply(text) if text else "该交易日战报尚未生成。"
             if action in {"涨", "跌"} or action == "行情" and len(args) == 1:
                 if action in {"涨", "跌"} and (len(args) > 2 or len(args) == 2 and args[1] not in {"5", "10"}):
                     return f"用法 /股市 {action}，或 /股市 {action} 10"
@@ -690,7 +695,7 @@ class StockExchangeMixin:
                 missing = len(settings.symbols) - len(ranked)
                 if missing:
                     lines.append(f"{missing}支股票行情待补齐，暂未参与排行。")
-                return "\n".join(lines)
+                return PublicStockReply("\n".join(lines))
             if action in {"看盘", "行情", "下一页", "上一页"} or action.isascii() and action.isdigit():
                 selected = settings.symbols
                 if action == "行情":
@@ -724,7 +729,7 @@ class StockExchangeMixin:
                         detail.append(shareholder_detail(session, state, symbol, now, str(user.id) if user else None))
                     else:
                         detail.append("原股票池持仓仅可卖出。")
-                    return "\n".join(part for part in detail if part)
+                    return PublicStockReply("\n".join(part for part in detail if part))
                 def holding_line(symbol):
                     stats = stock_holding_stats(state, quotes, settings.volatility_multiplier, symbol)
                     holder_id = current_holder(state, symbol)
@@ -750,7 +755,7 @@ class StockExchangeMixin:
                     from .newcomer import record_task
                     record_task(session, user.id, "v2:2-2", now,
                                 f"stock-view:{message_id or now.isoformat()}")
-                return messages[page - 1]
+                return PublicStockReply(messages[page - 1])
             if action not in {"买入", "卖出"}:
                 return "发送 /帮助 股市 查看买卖方法。"
             if action == "卖出" and len(args) == 3:

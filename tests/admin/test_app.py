@@ -15,6 +15,36 @@ from sqlalchemy.pool import StaticPool
 from starlette.websockets import WebSocketDisconnect
 
 
+def test_command_push_configuration_authorization_version_and_idempotency(client, core, headers, monkeypatch):
+    from uuid import uuid4
+    calls = []
+    def save(command, group_ids):
+        calls.append((command, group_ids))
+        return {"command": command, "push_group_ids": group_ids}
+    monkeypatch.setattr(core, "set_game_command_push_groups", save, raising=False)
+    path = "/api/game/command-push-groups"
+    body = {"command": "/部门", "push_group_ids": [str(uuid4())]}
+    assert client.patch(path, json=body).status_code == 401
+    assert client.patch(path, headers={"X-Admin-Token": "admin-secret"}, json=body).status_code == 422
+    assert client.patch(path, headers=headers, json={**body, "command": "/余额"}).status_code == 422
+    first = client.patch(path, headers=headers, json=body)
+    assert first.status_code == 200 and first.json()["version"] == 1
+    assert client.patch(path, headers=headers, json=body).json() == first.json()
+    assert calls == [(body["command"], body["push_group_ids"])]
+    stale = {**headers, "Idempotency-Key": "another-request"}
+    assert client.patch(path, headers=stale, json=body).status_code == 409
+    assert len(calls) == 1
+
+
+def test_command_push_configuration_forwards_core_validation_error(client, core, headers, monkeypatch):
+    def reject(*args):
+        response = httpx.Response(422, json={"detail": "接收群已停用"}, request=httpx.Request("PATCH", "http://core/internal/game/command-push-groups"))
+        response.raise_for_status()
+    monkeypatch.setattr(core, "set_game_command_push_groups", reject, raising=False)
+    result = client.patch("/api/game/command-push-groups", headers=headers, json={"command": "/部门", "push_group_ids": []})
+    assert result.status_code == 422 and "接收群已停用" in result.text
+
+
 def test_texas_brawl_settings_node_render_open_and_save_validation():
     node = shutil.which("node")
     if node is None:
@@ -4854,7 +4884,7 @@ def test_admin_brawl_actual_public_card_rendering(mode, max_hands, expected_mode
         + script[start:end] + "renderTexasHoldemSession(" + json.dumps(payload, ensure_ascii=False)
         + ");process.stdout.write(card.innerHTML);")
     result = subprocess.run([node, "-"], input=program, text=True, encoding="utf-8", capture_output=True, check=True)
-    for expected in (expected_mode, "罚金池 51", "存活", "淘汰", "退赛", "超时踢出", "连续超时 3 次", "比例盲注 5/10"):
+    for expected in (expected_mode, "罚金池 51", "存活", "淘汰", "退赛", "超时踢出", "累计超时 3 次", "比例盲注 5/10"):
         assert expected in result.stdout
     assert "SECRET_CARD" not in result.stdout
 

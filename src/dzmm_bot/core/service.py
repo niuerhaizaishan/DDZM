@@ -517,7 +517,7 @@ class CoreService:
                 destination_chatroom_id = reply.destination_chatroom_id
                 group_chat_id = reply.group_chat_id
                 if reply.delivery_kind == "group" and group_context is not None:
-                    group_chat_id = group_context.group_chat_id
+                    group_chat_id = group_chat_id or group_context.group_chat_id
                     destination_chatroom_id = (
                         destination_chatroom_id or group_context.chatroom_id
                     )
@@ -806,7 +806,7 @@ class CoreService:
                 delivery_kind = "direct"
             elif delivery_kind == "group" and group_context is not None:
                 destination = destination or group_context.chatroom_id
-                group_chat_id = group_context.group_chat_id
+                group_chat_id = group_chat_id or group_context.group_chat_id
             if reply.content_type == "image":
                 if reply.image_url is None:
                     raise RuntimeError("图片回复缺少图片地址")

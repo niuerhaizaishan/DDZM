@@ -743,6 +743,26 @@ def create_app(
             scope=f"game-command:{command}",
         )
 
+    @app.patch("/api/game/command-push-groups")
+    def set_game_command_push_groups(
+        request: dict,
+        identity: Annotated[AdminIdentity, Depends(authorize)],
+        idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
+        if_match: Annotated[str | None, Header(alias="If-Match")] = None,
+    ) -> JSONResponse:
+        from dzmm_bot.core.api_models import SetCommandPushGroupsRequest
+        from pydantic import ValidationError
+        try:
+            parsed = SetCommandPushGroupsRequest.model_validate(request)
+        except ValidationError as exc:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "invalid push groups") from exc
+        return versioned_configuration_response(
+            identity, idempotency_key, if_match,
+            lambda: _relay_core(lambda: core.set_game_command_push_groups(
+                parsed.command, [str(group_id) for group_id in parsed.push_group_ids])),
+            scope=f"command-push-groups:{parsed.command}",
+        )
+
     @app.patch("/api/game/command-templates")
     def set_game_command_template(
         request: dict,

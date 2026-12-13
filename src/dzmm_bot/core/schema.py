@@ -191,6 +191,9 @@ class CommandDefinitionRecord(Base):
     is_custom: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     reply_type: Mapped[str | None] = mapped_column(String(32))
     reply_value: Mapped[str | None] = mapped_column(Text)
+    push_group_ids: Mapped[list[str]] = mapped_column(
+        JSON, nullable=False, default=list, server_default="[]"
+    )
     created_at: Mapped[datetime] = mapped_column(
         BeijingDateTime, default=beijing_now, nullable=False
     )

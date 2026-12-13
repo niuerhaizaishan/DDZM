@@ -250,6 +250,8 @@ from .honors import (
     HonorSettleRequest,
 )
 from .commands import GroupCommandHandler, is_reserved_command_name
+from .api_models import SetCommandPushGroupsRequest
+from .query_push import QUERY_PUSH_LABELS, set_query_push_groups
 from .company_lottery import PrizeTier
 from .operations_reports import build_operations_report
 from .repository import (
@@ -1467,6 +1469,8 @@ def create_app(
                 is_custom=record.is_custom,
                 reply_type=record.reply_type,
                 reply_value=record.reply_value,
+                push_group_ids=record.push_group_ids,
+                push_routing_supported=record.command in QUERY_PUSH_LABELS,
                 templates=[
                     _template_response(
                         definition,
@@ -1479,6 +1483,16 @@ def create_app(
             )
             for record in repository.list_command_definitions()
         ]
+
+    @app.patch("/internal/game/command-push-groups")
+    def set_game_command_push_groups(
+        request: SetCommandPushGroupsRequest,
+        _: Annotated[None, Depends(authorize)],
+    ) -> dict:
+        try:
+            return set_query_push_groups(repository, request.command, request.push_group_ids)
+        except ValueError as exc:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from exc
 
     @app.post(
         "/internal/game/custom-commands",
@@ -1555,6 +1569,8 @@ def create_app(
             is_custom=record.is_custom,
             reply_type=record.reply_type,
             reply_value=record.reply_value,
+            push_group_ids=record.push_group_ids,
+            push_routing_supported=record.command in QUERY_PUSH_LABELS,
             templates=[
                 _template_response(
                     definition,
