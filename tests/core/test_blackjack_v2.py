@@ -37,6 +37,9 @@ def table(request):
         Base.metadata.create_all(engine)
         factory = sessionmaker(engine, expire_on_commit=False)
         repo = CoreRepository(factory)
+        # Exercise persisted V2 sessions independently of the new-game default.
+        for method in ("open_blackjack", "get_blackjack_settings", "set_blackjack_settings"):
+            setattr(repo, method, getattr(bj.BlackjackRepositoryMixin, method).__get__(repo))
         repo.ensure_command_definitions()
         group = repo.bootstrap_primary_group("https://www.aikda.com/chat?c=blackjack-v2-test", NOW)
         for name in ["dealer", *[f"p{i}" for i in range(1, 11)]]:

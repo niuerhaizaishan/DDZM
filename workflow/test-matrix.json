@@ -160,13 +160,18 @@
       ]
     },
     "blackjack": {
-      "description": "21点新旧局、资金、私牌、迁移与新手任务回归",
+      "description": "21点V1/V2兼容、全明牌分牌外围、真实流水与迁移回归",
       "type": "pytest",
       "paths": [
         "tests/core/test_blackjack.py",
         "tests/core/test_blackjack_v2.py",
+        "tests/core/test_blackjack_v3.py",
         "tests/core/test_newcomer_games.py",
-        "tests/deploy/test_blackjack_migration.py"
+        "tests/core/test_group_games.py",
+        "tests/core/test_app.py::test_blackjack_settings_history_auth_and_validation",
+        "tests/admin/test_app.py::test_blackjack_admin_relay_requires_version_and_idempotency",
+        "tests/deploy/test_blackjack_migration.py",
+        "tests/deploy/test_blackjack_public_migration.py"
       ],
       "requires_postgres": true
     }

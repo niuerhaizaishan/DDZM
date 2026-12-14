@@ -125,7 +125,7 @@ def test_blackjack_group_commands_win_loss_push_and_persisted_turns(table, monke
         assert f"边注 闲家{index}" in send(player, f"/边注 闲家{index} 20", 10 + index)[1]
     assert "限下一笔" in send("win", "/边注 闲家2 20", 14)[1]
     assert "剩余可承保 0" in send("extra", "/边注 闲家2 20", 15)[1]
-    assert "待结算" in send("win", "/21点账单", 16)[1]
+    assert "待结算" in repository.blackjack_bill("win", group.id)
 
     # The normal scheduler deals only after betting has closed.
     repository.run_daily_jobs(NOW + timedelta(seconds=52))
@@ -150,9 +150,9 @@ def test_blackjack_group_commands_win_loss_push_and_persisted_turns(table, monke
     assert send("dealer", "/停牌", 63, message_id="settle")[0] is False
 
     assert _balances(factory) == dict(zip(PLAYERS, (300, 318, 280, 300, 318, 280, 300, 300)))
-    assert "到账 38" in send("win", "/21点账单", 64)[1]
-    assert "到账 0" in send("loss", "/21点账单", 64)[1]
-    assert "到账 20" in send("push", "/21点账单", 64)[1]
+    assert "到账 38" in repository.blackjack_bill("win", group.id)
+    assert "到账 0" in repository.blackjack_bill("loss", group.id)
+    assert "到账 20" in repository.blackjack_bill("push", group.id)
     with factory() as session:
         game = session.scalar(select(BlackjackGameRecord))
         assert game.state == "finished"
@@ -254,7 +254,8 @@ def test_blackjack_and_texas_help_are_available(table):
     repository, factory, group = table
     help21 = _send(repository, factory, group, "one", "/帮助 21点", 0)[1]
     assert "【真人坐庄 21 点】" in help21
-    assert "/21点 底注 保证金" in help21 and "/保险" in help21
+    assert "/21点 底注 保证金" in help21 and "/分牌" in help21
+    assert "/保险" not in help21 and "/21点账单" not in help21
     assert "/要牌" in help21 and "/停牌" in help21
     games = _send(repository, factory, group, "one", "/帮助 游戏", 1)[1]
     assert "/帮助 21点" in games

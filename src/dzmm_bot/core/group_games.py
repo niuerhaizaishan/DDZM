@@ -75,7 +75,6 @@ GROUP_GAME_COMMANDS: dict[str, GroupGameType] = {
     "/边注": "blackjack",
     "/要牌": "blackjack",
     "/停牌": "blackjack",
-    "/21点账单": "blackjack",
     "/看牌": "texas_holdem",
     "/过牌": "texas_holdem",
     "/跟注": "texas_holdem",

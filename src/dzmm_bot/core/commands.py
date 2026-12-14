@@ -91,7 +91,7 @@ _COMMANDS.update(RELATIONSHIP_COMMANDS)
 _COMMANDS.update({"/股市", "/我的持仓", "/我的持股", "/股票冠名", "/定义股东收藏品"})
 _COMMANDS.add("/q")
 _COMMANDS.update({"/黑历史", "/删除黑历史", "/下一页"})
-_COMMANDS.update({"/ban", "/是", "/21点", "/边注", "/要牌", "/停牌", "/21点账单", "/分牌", "/保险", "/加倍", "/补充保证金"})
+_COMMANDS.update({"/ban", "/是", "/21点", "/边注", "/要牌", "/停牌", "/分牌", "/保险", "/加倍", "/补充保证金"})
 
 _RETIRED_SEASON_TITLE_COMMANDS = frozenset(
     {"/赛季称号", "/修改赛季称号"}
@@ -3979,15 +3979,11 @@ class GroupCommandHandler:
                 return "请发送 /21点 底注 保证金，例如 /21点 20 200。"
             stake, guarantee = map(int, match.groups())
             return self._repository.open_blackjack(platform_id, stake, guarantee, now, group_chat_id)
-        if command == "/21点账单":
-            return self._repository.blackjack_bill(platform_id, group_chat_id)
         if command == "/补充保证金":
             match = re.fullmatch(r"/补充保证金\s+([0-9]{1,5})", content)
             if match is None:
                 return "请发送 /补充保证金 金额。"
             return self._repository.blackjack_command(command, platform_id, now, group_chat_id, amount=int(match[1]))
-        if command == "/分牌":
-            return "分牌暂未开放。当前可用操作请查看牌局提示。"
         if command == "/边注":
             if self._repository.blackjack_rules_version(group_chat_id) == 2:
                 return self._repository.blackjack_command(command, platform_id, now, group_chat_id)
@@ -6016,14 +6012,12 @@ class GroupCommandHandler:
                 "【真人坐庄 21 点】",
                 (
                     ("/21点", "/21点 底注 保证金：开桌坐庄"),
-                    ("/加入", "/加入：报名或候场，入座后留座；庄家 /开始 首手，之后 /继续"),
-                    ("/保险", "/保险：庄家明牌A时购买保险，不买无需操作"),
-                    ("/加倍", "/加倍：初始两张追加一份底注，只补一张"),
-                    ("/投降", "/投降：首次行动放弃，退回一半主注"),
-                    ("/继续", "/继续：庄家在手间开启下一手"),
-                    ("/补充保证金", "/补充保证金 金额：庄家在手间补充"),
-                    ("/看牌", "庄家私聊 /看牌：查看本手完整手牌"),
-                    ("/要牌", "/要牌 或 /停牌：轮到时操作；庄家低于17点须要牌"),
+                    ("/加入", "/加入：报名锁底注，庄家 /开始；仅报名时可 /退出"),
+                    ("/边注", "/边注 闲家1 20：外围期可多次押不同闲家，分牌后跟随A手"),
+                    ("/加倍", "/加倍：追加底注，只补一张后停牌，每手一次"),
+                    ("/分牌", "/分牌：两张同牌面可追加底注拆分，每人整局最多三次"),
+                    ("/要牌", "/要牌 /停牌：首张后的外围封盘后行动，庄家无17点门槛"),
+                    ("/当前游戏", "全明牌、每次一张；双方爆牌算和，结算自动公布流水校验"),
                 ),
             ),
             "德州扑克": (

@@ -359,7 +359,7 @@ class BlackjackRepositoryMixin:
         )
         lines.append(f"系统抽水：{total_rake} {currency}（{game.rake_percent_snapshot}%）")
         if any(wager.is_side for wager in wagers):
-            lines.append("边注已随所押闲家结算，发 /21点账单 查看。")
+            lines.append("边注已随所押闲家结算。")
         return "\n".join(lines)
 
     def _blackjack_expire(self, session, game, now) -> str:

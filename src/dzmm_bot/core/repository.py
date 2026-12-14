@@ -125,7 +125,7 @@ from .group_games import GROUP_GAME_LABELS, GROUP_GAME_TYPES, normalized_group_g
 from .star_disk_models import StarDiskGame, StarDiskPlayer, StarDiskRound
 from .star_disk_game import force_star_disk_end, run_star_disk_jobs, star_disk_summary
 from .blackjack_repository import BLACKJACK_ACTIVE
-from .blackjack_v2_repository import BlackjackRepositoryMixin
+from .blackjack_v3_repository import BlackjackRepositoryMixin
 from .chess_repository import ChessRepositoryMixin
 from .doudizhu_repository import DoudizhuRepositoryMixin
 from .drawguess_repository import DrawguessRepositoryMixin
@@ -2928,14 +2928,13 @@ _COMMAND_DEFINITIONS = (
     ("/跳过", "/跳过 编号 [编号...]", "排除蹦蹦数字炸弹中尚未报数的参与者"),
     ("/德州扑克", "/德州扑克 带入金额；/德州扑克 乱斗 [金额] [手数]；/德州扑克 赌命 [金额]", "创建德州扑克现金桌、乱斗或赌命报名"),
     ("/21点", "/21点 底注 保证金", "创建真人坐庄 21 点"),
-    ("/边注", "/边注 闲家1 20", "仅供升级前的旧版21点使用"),
-    ("/分牌", "/分牌", "21点暂不支持分牌，展示提示"),
+    ("/边注", "/边注 闲家1 20", "21点外围开放时可多次投注不同闲家"),
+    ("/分牌", "/分牌", "两张同牌面可追加底注分牌，每人整局最多三次"),
     ("/保险", "/保险", "21点保险窗口购买半底注保险"),
-    ("/加倍", "/加倍", "21点首次行动追加底注且只补一张"),
+    ("/加倍", "/加倍", "21点当前手追加底注，只补一张后停牌"),
     ("/补充保证金", "/补充保证金 金额", "21点庄家在手间追加保证金"),
     ("/要牌", "/要牌", "轮到自己时补一张牌"),
     ("/停牌", "/停牌", "轮到自己时锁定手牌"),
-    ("/21点账单", "/21点账单", "仅供旧版21点查询；新版自动公布流水"),
     ("/看牌", "/看牌 [群序号]（仅私聊）", "私聊查看自己的德州扑克底牌"),
     ("/过牌", "/过牌", "德州扑克当前行动过牌"),
     ("/跟注", "/跟注", "德州扑克当前行动跟注"),
@@ -4109,7 +4108,7 @@ class CoreRepository(BlackjackRepositoryMixin, RelationshipsMixin, ClubRepositor
             session.execute(
                 delete(CommandDefinitionRecord).where(
                     CommandDefinitionRecord.command.in_(
-                        _RETIRED_SEASON_TITLE_COMMANDS
+                        (*_RETIRED_SEASON_TITLE_COMMANDS, "/21点账单")
                     ),
                     CommandDefinitionRecord.is_custom.is_(False),
                 )
@@ -13558,7 +13557,7 @@ class CoreRepository(BlackjackRepositoryMixin, RelationshipsMixin, ClubRepositor
                 dealer = session.get(UserRecord, blackjack_game.dealer_user_id)
                 seats = self._blackjack_seats(session, blackjack_game)
                 blackjack_names = tuple(f"闲家{wager.seat} {user.display_name}" for wager, user in seats)
-                if blackjack_game.rules_version == 2:
+                if blackjack_game.rules_version in {2, 3}:
                     blackjack_names = tuple(
                         f"闲家{p['seat']} {session.get(UserRecord, UUID(p['user_id'])).display_name}"
                         for p in blackjack_game.runtime["seats"])
@@ -14316,10 +14315,10 @@ class CoreRepository(BlackjackRepositoryMixin, RelationshipsMixin, ClubRepositor
                 elif game_type == "blackjack":
                     game = self._blackjack_active(session, group_chat_id, lock=True)
                     if game is not None and game.id == game_id:
-                        self._blackjack_announce(
-                            group_chat_id, self._blackjack_finish(session, game, now, void=True),
-                        )
-                        return True
+                        result = self._blackjack_finish(session, game, now, void=True)
+                        if result:
+                            self._blackjack_announce(group_chat_id, result)
+                        return game.state not in BLACKJACK_ACTIVE
                 elif game_type == "texas_holdem":
                     ended = self.abort_texas_holdem(
                         game_id, now, group_chat_id
