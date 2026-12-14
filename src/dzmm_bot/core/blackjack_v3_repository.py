@@ -189,6 +189,8 @@ class BlackjackRepositoryMixin(PreviousBlackjackRepositoryMixin):
             if game is None or game_id is not None and game.id != game_id:
                 return "本群当前没有这桌21点。"
             if game.rules_version != 3:
+                if game.rules_version == 2 and command == "/分牌":
+                    return "分牌暂未开放。"
                 return super().blackjack_command(command, platform_id, now, group_chat_id,
                                                  seat=seat, amount=amount, game_id=game_id)
             if now >= game.deadline:
