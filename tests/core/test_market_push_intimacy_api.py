@@ -325,17 +325,17 @@ def test_relationship_module_cache_headers_track_current_script(context):
     import hashlib
     repo, factory, _, _ = context
     public, _ = gateway(repo, factory)
-    page = public.get('/relationships')
+    page = public.get('/legacy/relationships')
     script = public.get('/static/relationships.js')
     assert page.headers['cache-control'] == script.headers['cache-control'] == 'no-store'
     assert page.headers['x-relationships-version'] == hashlib.sha256(script.content).hexdigest()[:16]
     assert '/static/relationships.js?v=' in page.text
-    stocks = public.get('/stocks')
+    stocks = public.get('/legacy/stocks')
     stocks_script = public.get('/static/stocks.js')
     assert stocks.headers['x-stocks-version'] == hashlib.sha256(stocks_script.content).hexdigest()[:16]
     assert stocks_script.headers['cache-control'] == 'no-store'
     assert 'naming-restock-form' in stocks.text
-    assert 'id="nav-stocks"' in public.get('/').text
+    assert 'id="nav-stocks"' in public.get('/legacy').text
 
 
 def test_product_caps_can_be_saved_through_admin_and_reloaded(context):

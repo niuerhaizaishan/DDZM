@@ -3,6 +3,7 @@ from datetime import timedelta
 from sqlalchemy import select
 
 from tests.core.test_estrus_chop import _service, _join, _receive, _balance, NOW
+from dzmm_bot.core.relationships import pair_key
 from dzmm_bot.core.schema import UserRecord, IntimacyRecord, RelationshipRecord, RelationshipApplicationRecord, OutboundRecord
 
 
@@ -278,7 +279,7 @@ def test_daily_decay_continues_after_automatic_end_and_stops_at_zero():
         repo.run_relationship_daily_jobs(now)
         repo.run_relationship_daily_jobs(now + timedelta(minutes=1))
         assert f'{expected}/100' in command(repo, 0, '/亲密度 乙', now)
-        assert '100/100' in command(repo, 0, '/亲密度 丙', now)
+        assert f'{expected}/100' in command(repo, 0, '/亲密度 丙', now)
     repo.run_relationship_daily_jobs(NOW + timedelta(days=6))
 
     with factory() as session:
@@ -286,6 +287,7 @@ def test_daily_decay_continues_after_automatic_end_and_stops_at_zero():
         assert relationship.ended_at == NOW + timedelta(days=3)
         assert list(session.scalars(select(RelationshipIntimacyEventRecord.gain).where(
             RelationshipIntimacyEventRecord.source == 'daily_decay',
+            RelationshipIntimacyEventRecord.pair == pair_key(relationship.user_a, relationship.user_b),
         ).order_by(RelationshipIntimacyEventRecord.created_at))) == [-10, -15, -20, -25, -30]
 
 
@@ -599,6 +601,106 @@ def test_me_shows_only_latest_active_relationship_with_correct_title():
     repo.relationship_admin_action({'action':'end','id':2,'reason':'测试解除'},'test')
     assert '关系：乙的主人' in handler._me('0', NOW+timedelta(minutes=3))
 
+def test_never_bound_intimacy_decays_daily_and_stops_at_zero():
+    from datetime import UTC
+    from dzmm_bot.core.schema import RelationshipIntimacyEventRecord
+    _, repo, factory = setup_people()
+    starting_balance = _balance(factory, '0')
+    for day, expected in enumerate((90, 75, 55, 30, 0, 0)):
+        at = NOW + timedelta(days=day)
+        repo.run_relationship_daily_jobs(at.astimezone(UTC))
+        repo.run_relationship_daily_jobs(at + timedelta(minutes=1))
+        assert f'{expected}/100' in command(repo, 0, '/亲密度 乙', at)
+        assert f'{expected}/100' in command(repo, 0, '/亲密度 丙', at)
+    with factory() as session:
+        assert session.scalar(select(RelationshipRecord)) is None
+        events = list(session.scalars(select(RelationshipIntimacyEventRecord).where(
+            RelationshipIntimacyEventRecord.source == 'daily_decay')))
+        assert len(events) == 10 and all(row.gain < 0 for row in events)
+    assert _balance(factory, '0') == starting_balance
+
+
+def test_unbound_decay_respects_settings_and_zero_values():
+    from dzmm_bot.core.schema import RelationshipIntimacyEventRecord
+    _, repo, factory = setup_people()
+    repo.set_relationship_settings({'growth_enabled': False, 'daily_decay': 7, 'break_decay_step': 3})
+    with factory.begin() as session:
+        first = session.scalar(select(UserRecord).where(UserRecord.platform_id == '0'))
+        second = session.scalar(select(UserRecord).where(UserRecord.platform_id == '1'))
+        for row in session.scalars(select(IntimacyRecord)):
+            row.value = 12 if row.pair == pair_key(first.id, second.id) else 0
+    repo.run_relationship_daily_jobs(NOW)
+    assert '5/100' in command(repo, 0, '/亲密度 乙')
+    repo.run_relationship_daily_jobs(NOW + timedelta(days=1))
+    assert '0/100' in command(repo, 0, '/亲密度 乙')
+    repo.run_relationship_daily_jobs(NOW + timedelta(days=2))
+    with factory() as session:
+        assert sorted(session.scalars(select(RelationshipIntimacyEventRecord.gain).where(
+            RelationshipIntimacyEventRecord.source == 'daily_decay'))) == [-7, -5]
+
+
+def test_effective_chop_resets_only_that_unbound_pairs_decay_step():
+    from dzmm_bot.core.schema import EstrusChopRecord
+    service, repo, factory = setup_people()
+    repo.set_relationship_settings({'growth_enabled': False})
+    repo.run_relationship_daily_jobs(NOW)
+    repo.run_relationship_daily_jobs(NOW + timedelta(days=1))
+    _receive(service, 'unbound-valid-chop', '0', '/凿 乙', NOW + timedelta(days=1, minutes=1))
+    with factory() as session:
+        assert session.scalar(select(EstrusChopRecord)) is not None
+    at = NOW + timedelta(days=2)
+    repo.run_relationship_daily_jobs(at)
+    assert '65/100' in command(repo, 0, '/亲密度 乙', at)
+    assert '55/100' in command(repo, 0, '/亲密度 丙', at)
+
+
+def test_binding_and_ending_on_same_day_still_preserves_binding_day_exemption():
+    _, repo, _ = setup_people()
+    command(repo, 0, '/绑定关系 乙 爱人 爱人')
+    command(repo, 1, '/同意绑定 1')
+    command(repo, 0, '/解除关系 1')
+    command(repo, 0, '/确认解除关系 1')
+    repo.run_relationship_daily_jobs(NOW)
+    assert '100/100' in command(repo, 0, '/亲密度 乙')
+    repo.run_relationship_daily_jobs(NOW + timedelta(days=1))
+    assert '90/100' in command(repo, 0, '/亲密度 乙', NOW + timedelta(days=1))
+
+
+def test_never_bound_decay_is_concurrent_safe_on_postgres(mistrealm_database_url):
+    from concurrent.futures import ThreadPoolExecutor
+    from datetime import UTC
+    from threading import Barrier
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from dzmm_bot.core.repository import CoreRepository
+    from dzmm_bot.core.schema import Base, RelationshipIntimacyEventRecord
+    engine = create_engine(mistrealm_database_url)
+    Base.metadata.create_all(engine)
+    factory = sessionmaker(engine, expire_on_commit=False)
+    repo = CoreRepository(factory)
+    first, _ = repo.create_user('unbound-first', '甲', NOW, 100)
+    second, _ = repo.create_user('unbound-second', '乙', NOW, 100)
+    repo.set_relationship_settings({'growth_enabled': False})
+    with repo.transaction(), repo._session() as session:
+        repo._relationship_intimacy(session, first.id, second.id).value = 100
+    start = NOW.replace(hour=23, minute=59)
+    for day, expected in enumerate((90, 75, 55, 30, 0, 0)):
+        at = (start + timedelta(days=day)).astimezone(UTC)
+        barrier = Barrier(2)
+        def run(_):
+            barrier.wait()
+            repo.run_relationship_daily_jobs(at)
+        with ThreadPoolExecutor(2) as pool:
+            list(pool.map(run, range(2)))
+        assert f'{expected}/100' in repo.relationship_command('unbound-first', '/亲密度 乙', at)
+    with factory() as session:
+        assert session.scalar(select(RelationshipRecord)) is None
+        assert list(session.scalars(select(RelationshipIntimacyEventRecord.gain).where(
+            RelationshipIntimacyEventRecord.source == 'daily_decay').order_by(
+                RelationshipIntimacyEventRecord.created_at))) == [-10, -15, -20, -25, -30]
+    engine.dispose()
+
+
 def test_binding_day_is_exempt_and_decay_starts_at_beijing_midnight():
     from datetime import UTC
     from dzmm_bot.core.schema import RelationshipIntimacyEventRecord
@@ -610,8 +712,10 @@ def test_binding_day_is_exempt_and_decay_starts_at_beijing_midnight():
         repo.run_relationship_daily_jobs(moment.astimezone(UTC))
     assert '100/100' in command(repo, 0, '/亲密度 乙', NOW)
     with factory() as session:
+        relationship = session.get(RelationshipRecord, 1)
         assert not list(session.scalars(select(RelationshipIntimacyEventRecord).where(
-            RelationshipIntimacyEventRecord.source == 'daily_decay')))
+            RelationshipIntimacyEventRecord.source == 'daily_decay',
+            RelationshipIntimacyEventRecord.pair == pair_key(relationship.user_a, relationship.user_b))))
     repo.run_relationship_daily_jobs(midnight.astimezone(UTC))
     repo.run_relationship_daily_jobs(midnight + timedelta(minutes=1))
     assert '90/100' in command(repo, 0, '/亲密度 乙', midnight)

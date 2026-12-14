@@ -575,14 +575,14 @@ class RelationshipsMixin:
                     RelationshipRecord.ended_at.is_(None),
                 ).with_for_update())
             }
-            previously_bound = select(RelationshipRecord.id).where(
+            bound_today = select(RelationshipRecord.id).where(
                 pair_filter(RelationshipRecord, IntimacyRecord.user_a, IntimacyRecord.user_b),
-                RelationshipRecord.created_at < decay_day_start,
+                RelationshipRecord.created_at >= decay_day_start,
             ).exists()
             intimacies = {
                 row.pair: row
                 for row in session.scalars(select(IntimacyRecord).where(
-                    IntimacyRecord.value > 0, previously_bound,
+                    IntimacyRecord.value > 0, ~bound_today,
                 ))
             }
             for pair, row in active_rows.items():
