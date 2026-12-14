@@ -497,6 +497,44 @@ def test_direct_chat_sync_persists_discovered_room(app_context, headers):
     assert (record.platform_user_id, record.chatroom_id) == ("employee-1", "direct-1")
 
 
+def test_disabled_group_cannot_overwrite_or_receive_private_messages(app_context, headers):
+    repository = app_context.repository
+    repository.bootstrap_primary_group("https://www.aikda.com/chat?c=main-group", NOW)
+    group = repository.create_group_chat(
+        "暂停监听的群", "https://www.aikda.com/chat?c=disabled-group",
+        False, False, False, False, NOW,
+    )
+    repository.upsert_direct_chats([("employee-1", "direct-1")], NOW)
+    response = app_context.client.post(
+        "/internal/direct-chats/sync", headers=headers,
+        json={"rooms": [{"platform_user_id": "employee-1", "chatroom_id": "disabled-group"}],
+              "now": NOW.isoformat()},
+    )
+    assert response.status_code == 200
+    assert repository.direct_chat_destination("employee-1") == "direct-1"
+
+    response = app_context.client.post(
+        "/internal/inbound", headers=headers,
+        json={"platform_message_id": "misclassified", "sender_platform_id": "employee-1",
+              "content": "/余额", "source_type": "direct",
+              "chatroom_id": "disabled-group", "received_at": NOW.isoformat()},
+    )
+    assert response.status_code == 200
+    assert response.json()["accepted"] is False
+
+    with app_context.session_factory.begin() as session:
+        session.scalar(select(DirectChatRecord)).chatroom_id = "disabled-group"
+    assert repository.direct_chat_destination("employee-1") is None
+    repository.enqueue_system_outbound(
+        "private", destination_chatroom_id="disabled-group", delivery_kind="direct",
+    )
+    public = repository.enqueue_system_outbound(
+        "public", group_chat_id=group.id, destination_chatroom_id="disabled-group",
+    )
+    assert repository.claim_outbound("worker", NOW, 30).id == public.id
+    assert repository.claim_outbound("worker", NOW, 30) is None
+
+
 def test_direct_inbound_rooms_exclude_inactive_discovered_direct_chats(
     app_context, headers
 ):

@@ -399,6 +399,13 @@ class CommandDefinitionResponse(ApiModel):
     is_custom: bool = False
     reply_type: str | None = None
     reply_value: str | None = None
+    push_group_ids: list[UUID] = Field(default_factory=list)
+    push_routing_supported: bool = False
+
+
+class SetCommandPushGroupsRequest(ApiModel):
+    command: Literal["/工位收益表", "/部门", "/部门人数", "/股市"]
+    push_group_ids: list[UUID] = Field(max_length=20)
 
 
 class CustomCommandRequest(ApiModel):

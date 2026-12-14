@@ -43,6 +43,7 @@ from .reply_templates import render_template, template_definition
 from .shop_cards import CATEGORY_DISPLAY_ORDER, CATEGORY_OTHER
 from .equipment import EQUIPMENT_COMMANDS
 from .equipment_commands import handle_equipment_command
+from .query_push import route_query_reply
 from .newcomer_integration import command_fact
 from .newcomer_player import COMMANDS as NEWCOMER_COMMANDS, handle as handle_newcomer
 from .workstation_labels import RETIRED_COMMANDS
@@ -63,7 +64,7 @@ from .repository import (
     undercover_settlement_template_values,
 )
 from .service import CommandReply
-from .stocks import TencentStockFeed, fee_percent_text
+from .stocks import PublicStockReply, TencentStockFeed, fee_percent_text
 from .stock_naming import CARD_KEY
 
 
@@ -282,9 +283,11 @@ class GroupCommandHandler:
             if message.source_type == "group" and group_chat_id is None:
                 return None
             parts = ["持仓"] if command == "/我的持仓" else content.split()[1:]
+            from .stock_orders import normalize_stock_args
+            parts = normalize_stock_args(parts)
             symbols = self._repository.stock_quote_symbols()
             quotes = {}
-            if (not parts or parts[0] in {"看盘", "行情", "买入", "卖出", "确认", "持仓", "下一页", "上一页"}
+            if (not parts or parts[0] in {"看盘", "涨", "跌", "行情", "买入", "卖出", "清仓", "一键清仓", "确认", "持仓", "下一页", "上一页"}
                     or parts[0].isascii() and parts[0].isdigit()):
                 try:
                     quotes = self._stock_feed.quotes(symbols, received_at)
@@ -295,7 +298,10 @@ class GroupCommandHandler:
                 group_id=group_chat_id, direct=message.source_type == "direct",
                 message_id=message.platform_message_id,
             )
-            return self._reply("/股市", "result", received_at, {"{股市内容}": result})
+            reply = self._reply("/股市", "result", received_at, {"{股市内容}": result})
+            if command == "/股市" and isinstance(result, PublicStockReply):
+                return route_query_reply(self._repository, message, command, reply)
+            return reply
         if command in {"/club", "/麻将", "/你画我猜", "/斗地主", "/象棋"}:
             if not self._club_game_id or not all(
                 url and urlsplit(url).scheme == "https"
@@ -353,6 +359,8 @@ class GroupCommandHandler:
                         content_type="character", reference_inbound=False,
                     )
                 return CommandReply(result[0], reference_inbound=False)
+            if command == "/工位收益表" and content == command and group_chat_id is not None:
+                return route_query_reply(self._repository, message, command, result)
             return result
         if command == "/q":
             if message.source_type != "group" or group_chat_id is None:
@@ -1046,11 +1054,14 @@ class GroupCommandHandler:
         if command == "/部门":
             reply = self._departments(received_at)
             command_fact(self._repository, message.sender_platform_id, received_at, command, message.platform_message_id)
-            return reply
+            return route_query_reply(self._repository, message, command, reply)
         if command == "/部门人数":
-            return self._department_headcounts(
+            reply = self._department_headcounts(
                 message.sender_platform_id, command, received_at
             )
+            if self._repository.get_user_profile(message.sender_platform_id) is not None:
+                return route_query_reply(self._repository, message, command, reply)
+            return reply
         if command == "/我的部门人数":
             return self._department_headcounts(
                 message.sender_platform_id, command, received_at
@@ -4041,7 +4052,7 @@ class GroupCommandHandler:
             threshold = settings.brawl_timeout_kick_threshold
             values.update({
                 "{行动限时}": settings.brawl_action_timeout_seconds,
-                "{踢出提示}": f"，连续超时{threshold}次踢出（视同中途退出）" if threshold else "，已关闭超时踢出",
+                "{踢出提示}": f"，累计超时{threshold}次踢出（视同中途退出）" if threshold else "，已关闭超时踢出",
                 "{退赛比例}": settings.brawl_exit_penalty_percent,
             })
             if mode == "brawl":

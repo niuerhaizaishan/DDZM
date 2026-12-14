@@ -68,6 +68,8 @@ class AdminCorePort(Protocol):
 
     def set_game_command_enabled(self, command: str, enabled: bool) -> dict: ...
 
+    def set_game_command_push_groups(self, command: str, push_group_ids: list[str]) -> dict: ...
+
     def create_custom_command(self, payload: dict) -> dict: ...
 
     def update_custom_command(self, payload: dict) -> dict: ...
@@ -632,6 +634,14 @@ class CoreClient:
     def set_game_command_enabled(self, command: str, enabled: bool) -> dict:
         response = self._client.patch(
             "/internal/game/commands", json={"command": command, "enabled": enabled}
+        )
+        response.raise_for_status()
+        return response.json()
+
+    def set_game_command_push_groups(self, command: str, push_group_ids: list[str]) -> dict:
+        response = self._client.patch(
+            "/internal/game/command-push-groups",
+            json={"command": command, "push_group_ids": push_group_ids},
         )
         response.raise_for_status()
         return response.json()

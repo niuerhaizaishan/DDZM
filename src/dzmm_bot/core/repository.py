@@ -7606,6 +7606,14 @@ class CoreRepository(BlackjackRepositoryMixin, RelationshipsMixin, ClubRepositor
             session.flush()
             return _undercover_settings(record)
 
+    @staticmethod
+    def _registered_group_room(chatroom_id):
+        return exists(select(1).where(GroupChatRecord.chatroom_id == chatroom_id))
+
+    def is_registered_group_room(self, chatroom_id: str) -> bool:
+        with self._session() as session:
+            return bool(session.scalar(select(self._registered_group_room(chatroom_id))))
+
     def upsert_direct_chats(
         self, mappings: list[tuple[str, str]], now: datetime
     ) -> None:
@@ -7613,6 +7621,9 @@ class CoreRepository(BlackjackRepositoryMixin, RelationshipsMixin, ClubRepositor
         with self.transaction():
             with self._session() as session:
                 for platform_user_id, chatroom_id in mappings:
+                    if session.scalar(select(self._registered_group_room(chatroom_id))):
+                        logger.warning("Rejected private binding to registered group room %s", chatroom_id)
+                        continue
                     record = session.scalar(
                         select(DirectChatRecord)
                         .where(DirectChatRecord.platform_user_id == platform_user_id)
@@ -7667,6 +7678,7 @@ class CoreRepository(BlackjackRepositoryMixin, RelationshipsMixin, ClubRepositor
                     )
                     .where(
                         NumberBombGameRecord.active_key == "global",
+                        ~self._registered_group_room(DirectChatRecord.chatroom_id),
                         NumberBombGameRecord.state == "collecting",
                         NumberBombRoundRecord.state == "collecting",
                     )
@@ -7832,7 +7844,8 @@ class CoreRepository(BlackjackRepositoryMixin, RelationshipsMixin, ClubRepositor
                 session.scalars(
                     select(DirectChatRecord.chatroom_id)
                     .where(
-                        DirectChatRecord.platform_user_id.in_(active_platform_ids)
+                        DirectChatRecord.platform_user_id.in_(active_platform_ids),
+                        ~self._registered_group_room(DirectChatRecord.chatroom_id),
                     )
                     .order_by(
                         DirectChatRecord.discovered_at,
@@ -10323,7 +10336,8 @@ class CoreRepository(BlackjackRepositoryMixin, RelationshipsMixin, ClubRepositor
     ) -> str | None:
         return session.scalar(
             select(DirectChatRecord.chatroom_id).where(
-                DirectChatRecord.platform_user_id == platform_id
+                DirectChatRecord.platform_user_id == platform_id,
+                ~CoreRepository._registered_group_room(DirectChatRecord.chatroom_id),
             )
         )
 
@@ -12010,7 +12024,7 @@ class CoreRepository(BlackjackRepositoryMixin, RelationshipsMixin, ClubRepositor
             action="timeout_kick" if kicked else "withdraw", committed_amount=0, created_at=now))
         rows = self._texas_hand_players(session, game, lock=True)
         remaining = [row for row in rows if row[0].state in {"active", "all_in"}]
-        reason = f"连续超时{game.brawl_timeout_kick_threshold_snapshot}次，已被踢出" if kicked else "已退出"
+        reason = f"累计超时{game.brawl_timeout_kick_threshold_snapshot}次，已被踢出" if kicked else "已退出"
         message = (f"{player.seat_number}号 {user.display_name} {reason}{self._texas_mode_label(game)}。\n"
                    f"返还：{refund}摸鱼币\n退赛罚金：{penalty}摸鱼币，进入罚金池。")
         if len(remaining) == 1:
@@ -12747,7 +12761,7 @@ class CoreRepository(BlackjackRepositoryMixin, RelationshipsMixin, ClubRepositor
             )
         except TexasHoldemRuleError as exc:
             return TexasHoldemResult(exc.code, game.id)
-        if not allow_expired:
+        if not allow_expired and game.mode == "cash":
             player.consecutive_timeouts = 0
         by_seat = {updated.seat: updated for updated in result.state.players}
         for record, _ in rows:
@@ -12982,7 +12996,7 @@ class CoreRepository(BlackjackRepositoryMixin, RelationshipsMixin, ClubRepositor
                     if threshold > 0 and player.consecutive_timeouts >= threshold:
                         result = self._withdraw_texas_brawl(
                             session, game, player, user, None, now, kicked=True)
-                        return [result.public_message or f"{user.display_name}连续超时踢出。"]
+                        return [result.public_message or f"{user.display_name}累计超时踢出。"]
                 action = (
                     "check"
                     if player.street_contribution >= game.current_bet
@@ -13000,7 +13014,7 @@ class CoreRepository(BlackjackRepositoryMixin, RelationshipsMixin, ClubRepositor
                     allow_expired=True,
                 )
                 label = "超时自动过牌" if action == "check" else "超时弃牌"
-                suffix = f"（连续超时 {player.consecutive_timeouts}/{threshold} 次）" if threshold else ""
+                suffix = f"（累计超时 {player.consecutive_timeouts}/{threshold} 次）" if threshold else ""
                 message = f"{user.display_name}{label}{suffix}。"
                 if result.public_message:
                     message += "\n\n" + result.public_message
@@ -36860,6 +36874,12 @@ class CoreRepository(BlackjackRepositoryMixin, RelationshipsMixin, ClubRepositor
         excluded_delivery_keys: tuple[str, ...] = (),
         required_delivery_key: str | None = None,
     ) -> OutboundRecord | None:
+        def allowed_destination(outbound):
+            return or_(
+                outbound.delivery_kind == "group",
+                ~self._registered_group_room(outbound.destination_chatroom_id),
+            )
+
         with self._session() as session:
             earlier_reply = aliased(OutboundRecord)
             has_unfinished_earlier_reply = exists(
@@ -36868,6 +36888,7 @@ class CoreRepository(BlackjackRepositoryMixin, RelationshipsMixin, ClubRepositor
                     == OutboundRecord.inbound_message_id,
                     earlier_reply.reply_index < OutboundRecord.reply_index,
                     earlier_reply.status.in_(("pending", "leased")),
+                    allowed_destination(earlier_reply),
                 )
             )
             earlier_delivery = aliased(OutboundRecord)
@@ -36887,11 +36908,13 @@ class CoreRepository(BlackjackRepositoryMixin, RelationshipsMixin, ClubRepositor
                 select(1).where(
                     earlier_delivery.delivery_key == OutboundRecord.delivery_key,
                     earlier_delivery.status.in_(("pending", "leased")),
+                    allowed_destination(earlier_delivery),
                     is_earlier_delivery_message,
                 )
             )
             filters = [
                 OutboundRecord.status.in_(("pending", "leased")),
+                allowed_destination(OutboundRecord),
                 or_(
                     OutboundRecord.lease_expires_at.is_(None),
                     OutboundRecord.lease_expires_at <= now,

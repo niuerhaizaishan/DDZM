@@ -113,6 +113,13 @@ class CoreService:
 
     def receive_inbound(self, message: InboundMessage) -> ReceiveResult:
         with self._repository.transaction():
+            if (
+                message.source_type == "direct"
+                and message.chatroom_id is not None
+                and self._repository.is_registered_group_room(message.chatroom_id)
+            ):
+                _LOGGER.warning("Rejected private inbound from registered group room %s", message.chatroom_id)
+                return ReceiveResult(uuid4(), False)
             group_context: GroupMessageContext | None = None
             if (
                 message.source_type == "group"
@@ -510,7 +517,7 @@ class CoreService:
                 destination_chatroom_id = reply.destination_chatroom_id
                 group_chat_id = reply.group_chat_id
                 if reply.delivery_kind == "group" and group_context is not None:
-                    group_chat_id = group_context.group_chat_id
+                    group_chat_id = group_chat_id or group_context.group_chat_id
                     destination_chatroom_id = (
                         destination_chatroom_id or group_context.chatroom_id
                     )
@@ -799,7 +806,7 @@ class CoreService:
                 delivery_kind = "direct"
             elif delivery_kind == "group" and group_context is not None:
                 destination = destination or group_context.chatroom_id
-                group_chat_id = group_context.group_chat_id
+                group_chat_id = group_chat_id or group_context.group_chat_id
             if reply.content_type == "image":
                 if reply.image_url is None:
                     raise RuntimeError("图片回复缺少图片地址")

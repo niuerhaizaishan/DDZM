@@ -1110,7 +1110,7 @@ def test_three_mode_aliases_and_buy_in_validation(brawl_table, alias, mode, amou
     ("赌命", "【赌命】不限手数，决出最后胜者，赢家通吃。"),
 ])
 @pytest.mark.parametrize("timeout,threshold,penalty,timeout_text", [
-    (60, 3, 50, "行动限时60秒，连续超时3次踢出（视同中途退出）。"),
+    (60, 3, 50, "行动限时60秒，累计超时3次踢出（视同中途退出）。"),
     (90, 0, 25, "行动限时90秒，已关闭超时踢出。"),
 ])
 def test_multihand_signup_copy_with_configured_rules(brawl_table, mode, description, timeout, threshold, penalty, timeout_text):
@@ -1161,7 +1161,7 @@ def test_timeout_counts_across_hands_then_kicks_even_with_nothing_to_call(brawl_
         deadline = t.repo.texas_holdem_summary(t.now).action_deadline
         t.now = deadline
         messages = t.repo.run_texas_holdem_jobs(t.now)
-        assert len(messages) == 1 and f"连续超时 {count}/3 次" in messages[0]
+        assert len(messages) == 1 and f"累计超时 {count}/3 次" in messages[0]
         assert "超时弃牌" in messages[0]
         _brawl_deliver(t)
         # Fold the opponent's turn to return the next hand's button to the target.
@@ -1178,7 +1178,7 @@ def test_timeout_counts_across_hands_then_kicks_even_with_nothing_to_call(brawl_
         game.current_bet = player.street_contribution
     t.now = t.repo.texas_holdem_summary(t.now).action_deadline
     messages = t.repo.run_texas_holdem_jobs(t.now)
-    assert len(messages) == 1 and "连续超时3次，已被踢出" in messages[0]
+    assert len(messages) == 1 and "累计超时3次，已被踢出" in messages[0]
     game, rows = _brawl_rows(t, game_id)
     kicked = next(p for p in rows if p.seat_number == target.seat_number)
     assert kicked.state == "kicked" and kicked.consecutive_timeouts == 3
@@ -1195,9 +1195,10 @@ def test_timeout_counts_across_hands_then_kicks_even_with_nothing_to_call(brawl_
 
 
 @pytest.mark.parametrize("action", ["fold", "check", "call", "raise", "all_in"])
-def test_successful_manual_action_clears_timeouts_only_on_success(brawl_table, action):
+@pytest.mark.parametrize("mode", ["brawl", "deathmatch"])
+def test_successful_manual_action_preserves_cumulative_timeouts(brawl_table, action, mode):
     t = brawl_table
-    game_id = _brawl_start(t, count=3)
+    game_id = _brawl_start(t, count=3, mode=mode)
     current = _brawl_current(t)
     with t.factory.begin() as session:
         game = session.get(TexasHoldemGameRecord, game_id)
@@ -1209,7 +1210,7 @@ def test_successful_manual_action_clears_timeouts_only_on_success(brawl_table, a
     assert _brawl_act(t, "raise", 0).status == "raise_too_small"
     assert next(p for p in _brawl_rows(t,game_id)[1] if p.seat_number == current.seat_number).consecutive_timeouts == 2
     assert _brawl_act(t, action, 20 if action == "raise" else None).status in {"acted","street_advanced"}
-    assert next(p for p in _brawl_rows(t,game_id)[1] if p.seat_number == current.seat_number).consecutive_timeouts == 0
+    assert next(p for p in _brawl_rows(t,game_id)[1] if p.seat_number == current.seat_number).consecutive_timeouts == 2
 
 
 @pytest.mark.parametrize("mode", ["cash","brawl","deathmatch"])

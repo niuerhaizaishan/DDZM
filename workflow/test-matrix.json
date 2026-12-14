@@ -2,6 +2,31 @@
   "schema_version": 1,
   "default_python": "python",
   "modules": {
+    "intimacy-decay": {
+      "description": "亲密度未绑定衰减、凿增长、集成奖励及关联接口回归",
+      "type": "pytest",
+      "paths": [
+        "tests/core/test_relationships.py",
+        "tests/core/test_estrus_chop.py",
+        "tests/core/test_market_push_intimacy_api.py"
+      ],
+      "requires_postgres": true
+    },
+    "query-push": {
+      "description": "查询指令推送、跨群回执及关联服务、后台和迁移回归",
+      "type": "pytest",
+      "paths": [
+        "tests/core/test_query_push.py",
+        "tests/core/test_service.py",
+        "tests/core/test_group_commands.py",
+        "tests/core/test_equipment.py",
+        "tests/core/test_stocks.py",
+        "tests/core/test_app.py",
+        "tests/admin/test_app.py",
+        "tests/deploy/test_command_push_groups_migration.py"
+      ],
+      "requires_postgres": true
+    },
     "group-games-stock": {
       "description": "德州、股市、星盘与关联群指令、服务和接口回归",
       "type": "pytest",

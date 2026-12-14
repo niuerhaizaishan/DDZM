@@ -69,6 +69,117 @@ def buy(repo, now):
     return "buy:player:buy-1", reply
 
 
+def test_pending_buy_freeze_cancel_execute_and_replay(pilot, monkeypatch):
+    repo, factory, now, uid, gid = pilot
+    closed = now.replace(hour=8)
+    submit = lambda key: repo.stock_request("player", ["购买", "001", "40"], closed, {},
+                                           group_id=gid, message_id=key)
+    first = submit("pending-cancel")
+    assert "预买入" in first
+    assert submit("pending-cancel") == first
+    with factory() as session:
+        assert session.get(UserRecord, uid).balance == 460
+    assert "1 笔" in repo.stock_request("player", ["取消", "全部"], closed, {}, group_id=gid)
+    assert "0 笔" in repo.stock_request("player", ["取消"], closed, {}, group_id=gid)
+    assert "已取消" in submit("pending-cancel")
+    with factory() as session:
+        assert session.get(UserRecord, uid).balance == 500
+    submit("pending-execute")
+    monkeypatch.setattr("dzmm_bot.core.stocks.TencentStockFeed.quotes", lambda *args: {})
+    repo.run_stock_jobs(now)
+    with factory() as session:
+        assert session.get(UserRecord, uid).balance == 460
+    assert len(repo_state(factory)["pending_orders"]) == 1
+    monkeypatch.setattr("dzmm_bot.core.stocks.TencentStockFeed.quotes", lambda *args: quote(now, "25"))
+    repo.run_stock_jobs(now)
+    repo.run_stock_jobs(now)
+    state = repo_state(factory)
+    assert not state["pending_orders"]
+    assert len(state["positions"]) == 1
+    assert next(iter(state["positions"].values()))["price"] == "25"
+    with factory() as session:
+        assert session.get(UserRecord, uid).balance == 460
+    assert "买入成功" in submit("pending-execute")
+    assert len(repo_state(factory)["positions"]) == 1
+
+
+def test_pending_sale_locks_stock_and_clears_after_t_plus_one(pilot, monkeypatch):
+    repo, factory, now, uid, gid = pilot
+    buy(repo, now)
+    closed = now.replace(hour=18)
+    assert "预卖出" in repo.stock_request("player", ["清仓", "001"], closed, {}, group_id=gid, message_id="clear")
+    assert "先取消" in repo.stock_request("player", ["出售", "001", "全部"], closed, {}, group_id=gid)
+    tomorrow = now + timedelta(days=1)
+    monkeypatch.setattr("dzmm_bot.core.stocks.TencentStockFeed.quotes", lambda *args: quote(tomorrow))
+    repo.run_stock_jobs(tomorrow)
+    state = repo_state(factory)
+    assert not state["pending_orders"]
+    assert all(p.get("sold") for p in state["positions"].values())
+    with factory() as session:
+        assert session.get(UserRecord, uid).balance == 498
+
+
+def test_pending_orders_postgres_concurrent_submit_and_execute(mistrealm_database_url, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    engine = create_engine(mistrealm_database_url)
+    Base.metadata.create_all(engine)
+    factory = sessionmaker(engine, expire_on_commit=False)
+    repo = CoreRepository(factory)
+    now = datetime(2026, 12, 11, 10, tzinfo=BEIJING)
+    closed = now.replace(hour=8)
+    group = repo.bootstrap_primary_group("https://example.com/chat?c=stock-test", now)
+    user, _ = repo.create_user("pg-player", "测试员工", now, 500)
+    repo.set_stock_settings(StockSettings(enabled=True, group_ids=[group.id]).model_dump(mode="json"))
+    barrier = Barrier(2)
+    def submit(_):
+        barrier.wait()
+        return repo.stock_request("pg-player", ["购入", "001", "40"], closed, {},
+                                  group_id=group.id, message_id="concurrent-buy")
+    with ThreadPoolExecutor(2) as pool:
+        results = list(pool.map(submit, range(2)))
+    assert results[0] == results[1]
+    with factory() as session:
+        assert session.get(UserRecord, user.id).balance == 460
+    monkeypatch.setattr("dzmm_bot.core.stocks.TencentStockFeed.quotes", lambda *args: quote(now))
+    with ThreadPoolExecutor(2) as pool:
+        list(pool.map(lambda _: repo.run_stock_jobs(now), range(2)))
+    state = repo_state(factory)
+    assert not state["pending_orders"]
+    assert len(state["positions"]) == 1
+    with factory() as session:
+        assert session.get(UserRecord, user.id).balance == 460
+    repo.stock_request("pg-player", ["买入", "001", "40"], closed, {},
+                       group_id=group.id, message_id="cancel-race")
+    barrier = Barrier(2)
+    def compete(operation):
+        barrier.wait()
+        if operation == "cancel":
+            repo.stock_request("pg-player", ["取消", "全部"], now, {}, group_id=group.id)
+        else:
+            repo.run_stock_jobs(now)
+    with ThreadPoolExecutor(2) as pool:
+        list(pool.map(compete, ["cancel", "execute"]))
+    state = repo_state(factory)
+    assert not state["pending_orders"]
+    with factory() as session:
+        assert session.get(UserRecord, user.id).balance + sum(
+            position["amount"] for position in state["positions"].values()) == 500
+    engine.dispose()
+
+
+def test_clear_all_and_stock_synonyms_use_normal_settlement(pilot):
+    repo, factory, now, uid, gid = pilot
+    for index, action in enumerate(["购买", "购入", "买进", "加仓"]):
+        assert "买入成功" in repo.stock_request("player", [action, "001", "10"], now, quote(now),
+                                               group_id=gid, message_id=str(index))
+    assert "当天买" in repo.stock_request("player", ["清仓"], now, quote(now), group_id=gid)
+    tomorrow = now + timedelta(days=1)
+    assert "卖出成功" in repo.stock_request("player", ["一键清仓"], tomorrow, quote(tomorrow),
+                                           group_id=gid, message_id="clear-all")
+    assert all(p.get("sold") for p in repo_state(factory)["positions"].values())
+
+
 def test_wallet_t1_sale_and_replay(pilot):
     repo, factory, now, uid, gid = pilot
     _, reply = buy(repo, now)
@@ -432,7 +543,7 @@ def test_rules_removed_and_holdings_wording(pilot):
     assert "估值" not in result
 
 
-def test_ten_stock_pages_are_complete_two_messages_and_personal(pilot):
+def test_ten_stock_pages_are_complete_in_group_messages_and_personal(pilot):
     import re
     from dzmm_bot.core.stocks import DEFAULT_SYMBOLS
     from dzmm_bot.core.schema import OutboundRecord
@@ -469,7 +580,8 @@ def test_ten_stock_pages_are_complete_two_messages_and_personal(pilot):
         assert "本页10支" in message
         production_repo.enqueue_system_outbound(message, group_chat_id=gid, destination_chatroom_id="group-1")
         chunks = group_message_chunks(message)
-        assert len(chunks) == 2
+        assert len(chunks) == 3
+        assert message.count("持仓总额 ") == 10
         assert '\n'.join(chunks) == message
         assert all(group_message_chunks(chunk) == [chunk] for chunk in chunks)
         messages.extend(chunks)
@@ -502,6 +614,19 @@ def test_stock_pagination_keeps_ten_stocks_with_long_or_missing_quotes(missing, 
     assert found == list(codes.values())
     if missing:
         assert sum(message.count('行情待补齐') for message in messages) == total
+
+
+def test_stock_list_shows_holding_summary_under_each_quote(pilot):
+    repo, _, now, _, gid = pilot
+    buy(repo, now)
+    message = repo.stock_request("player", ["看盘"], now, quote(now, "20.1"), group_id=gid)
+    lines = message.splitlines()
+    first = next(i for i, line in enumerate(lines) if "（001）" in line)
+    assert lines[first + 1] == "最大股东 小明 | 持仓人数 1人 | 持仓总额 40.20摸鱼币"
+    assert "（002）" in lines[first + 2]
+    assert lines[first + 3] == "最大股东 暂无 | 持仓人数 0人 | 持仓总额 0.00摸鱼币"
+    missing = repo.stock_request("player", ["看盘"], now, {}, group_id=gid)
+    assert "最大股东 小明 | 持仓人数 1人 | 持仓总额 待补齐" in missing
 
 
 def test_admin_snapshot_and_paused_stock(pilot, monkeypatch):
@@ -960,11 +1085,15 @@ def test_independent_push_groups_schedules_deduplicate_and_recover(pilot,monkeyp
     CoreRepository(factory).run_stock_jobs(now+timedelta(minutes=2))
     with factory() as session:
         messages=list(session.scalars(select(OutboundRecord).where(OutboundRecord.group_chat_id==theater)))
-        assert len(messages)==1 and "股市定时播报" in messages[0].text
+        push_count = len(messages)
+        assert push_count > 1 and "股市定时播报" in messages[0].text
+        full_message = "\n".join(message.text for message in messages)
+        assert full_message.count("（") >= len(DEFAULT_SYMBOLS)
+        assert "涨幅前三" not in full_message and "跌幅前三" not in full_message
         assert all(m.group_chat_id!=gid for m in messages)
     repo.run_stock_jobs(now.replace(hour=14,minute=6))
     with factory() as session:
-        assert len(list(session.scalars(select(OutboundRecord))))==1
+        assert len(list(session.scalars(select(OutboundRecord))))==push_count
     repo.run_stock_jobs(now.replace(hour=15,minute=15))
     assert "股市战报" in repo.stock_request("player",["战报"],now.replace(hour=15,minute=16),{},group_id=gid)
     with factory() as session:
@@ -975,4 +1104,74 @@ def test_independent_push_groups_schedules_deduplicate_and_recover(pilot,monkeyp
     repo.set_stock_settings(settings)
     repo.run_stock_jobs(now.replace(hour=14,minute=1))
     with factory() as session:
-        assert len(list(session.scalars(select(OutboundRecord))))==2
+        assert len(list(session.scalars(select(OutboundRecord))))==push_count+1
+
+def test_push_times_normalize_pasted_schedule_and_default():
+    expected = ["09:30", "10:30", "11:20", "13:00", "14:00", "14:50"]
+    assert StockSettings().quote_push_times == expected
+    assert StockSettings(quote_push_times=["9:30，10:30", "11:20 13:00；14：00、14:50"]).quote_push_times == expected
+    with pytest.raises(ValueError):
+        StockSettings(quote_push_times=["9:30", "09:30"])
+
+def test_stock_ranking_queries_use_adjusted_changes_and_keep_single_quote(pilot):
+    import re
+    repo, _, now, _, _ = pilot
+    config = repo.get_stock_settings()
+    config.pop("pool_balance")
+    config["volatility_multiplier"] = 2
+    repo.set_stock_settings(config)
+    changes = [3, -2, 1, -5, 0, 4, -4, 2, -1, 5, -3, 6]
+    quotes = {symbol: {**quote(now)[ACTIVE_SYMBOL], "change": str(change)}
+              for symbol, change in zip(DEFAULT_SYMBOLS, changes)}
+    codes = lambda text: re.findall(r"（(\d{3})）", text)
+    high = repo.stock_request("player", ["涨"], now, quotes, direct=True)
+    low = repo.stock_request("player", ["跌"], now, quotes, direct=True)
+    assert codes(high) == ["012", "010", "006", "001", "008"]
+    assert codes(low) == ["004", "007", "011", "002", "009"]
+    assert "+12.00%" in high and "-10.00%" in low
+    assert len(codes(repo.stock_request("player", ["涨", "10"], now, quotes, direct=True))) == 10
+    combined = repo.stock_request("player", ["行情"], now, quotes, direct=True)
+    assert codes(combined) == codes(high) + codes(low)
+    assert "行情待补齐" in combined
+    detail = repo.stock_request("player", ["行情", "001"], now, quotes, direct=True)
+    assert "当前总持仓" in detail and codes(detail) == ["001"]
+    assert "用法" in repo.stock_request("player", ["涨", "8"], now, quotes, direct=True)
+    assert "暂无法查询" in repo.stock_request("player", ["跌"], now, {}, direct=True)
+    sparse = repo.stock_request("player", ["涨"], now, quote(now), direct=True)
+    assert codes(sparse) == ["001"]
+
+@pytest.mark.parametrize("action", ["涨", "跌", "行情"])
+def test_ranking_command_entry_fetches_quotes(pilot, monkeypatch, action):
+    from dzmm_bot.core.commands import GroupCommandHandler
+    from dzmm_bot.runtime.contracts import InboundMessage
+    repo, _, now, _, _ = pilot
+    monkeypatch.setattr("dzmm_bot.core.stocks.TencentStockFeed.quotes", lambda *args: quote(now))
+    result = GroupCommandHandler(repo).handle(InboundMessage(
+        "rank-entry-" + action, "player", "/股市 " + action, now,
+        source_type="group", chatroom_id="group-1",
+    ))
+    assert "彻夜长硬（001）" in result
+    assert "+0.00%" in result
+
+def test_scheduled_quotes_cover_full_pool_and_round_holding_value(pilot, monkeypatch):
+    import re
+    from dzmm_bot.core.schema import OutboundRecord
+    repo, factory, now, _, gid = pilot
+    buy(repo, now)
+    settings = repo.get_stock_settings()
+    settings.pop("pool_balance")
+    settings.update(quote_push_enabled=True, quote_push_times=["10:00"])
+    repo.set_stock_settings(settings)
+    quotes = {symbol: {**quote(now, "20.123456789")[ACTIVE_SYMBOL]} for symbol in DEFAULT_SYMBOLS}
+    monkeypatch.setattr("dzmm_bot.core.stocks.TencentStockFeed.quotes", lambda *args: quotes)
+    repo.run_stock_quote_push_jobs(now)
+    with factory() as session:
+        messages = list(session.scalars(select(OutboundRecord).order_by(OutboundRecord.created_at)))
+        assert all(message.group_chat_id == gid for message in messages)
+    text = "\n".join(message.text for message in messages)
+    assert "持仓现值：40.25币" in text
+    assert re.findall(r"（(\d{3})）", text) == [f"{number:03d}" for number in range(1, 41)]
+    assert "涨幅前三" not in text
+    repo.run_stock_quote_push_jobs(now + timedelta(minutes=1))
+    with factory() as session:
+        assert len(list(session.scalars(select(OutboundRecord)))) == len(messages)

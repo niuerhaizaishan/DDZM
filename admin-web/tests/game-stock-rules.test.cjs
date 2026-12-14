@@ -19,7 +19,7 @@ function load(relativePath) {
 }
 
 const { ruleSchema, validateRules } = load('src/components/games/ruleSchema.ts');
-const { stockPushTimesError, stockReportTimeError } = load('src/components/business/phase4Schema.ts');
+const { stockPushTimesError, normalizeStockPushTimes, defaultStockPushTimes, stockReportTimeError } = load('src/components/business/phase4Schema.ts');
 const texas = () => ({ ...Object.fromEntries(ruleSchema['texas-holdem'].map(field => [field.key, field.type === 'boolean' ? true : field.min ?? 1])), big_blind_percent: 2 });
 
 test('new tournament controls accept disabled limits and strict boundaries', () => {
@@ -50,4 +50,11 @@ test('quote push times reject malformed, duplicate and oversized schedules', () 
 test('close report time matches the server send window', () => {
   for (const value of ['15:10', '15:59', '16:00']) assert.equal(stockReportTimeError(value), '');
   for (const value of ['15:09', '16:01', '09:30', 'bad']) assert.notEqual(stockReportTimeError(value), '');
+});
+
+test('stock times normalize pasted hours and separators before saving', () => {
+  const normalized = normalizeStockPushTimes(['9:30，10:30', '11:20 13:00；14：00、14:50']);
+  assert.equal(JSON.stringify(normalized), JSON.stringify(defaultStockPushTimes));
+  assert.equal(stockPushTimesError(normalized), '');
+  assert.notEqual(stockPushTimesError(normalizeStockPushTimes(['9:30', '09:30'])), '');
 });

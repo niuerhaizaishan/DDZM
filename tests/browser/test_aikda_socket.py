@@ -77,7 +77,10 @@ class FakeRequest:
         self.messages = messages or []
         self.messages_by_room = None
         self.members = []
-        self.rooms = []
+        self.rooms = [
+            {"data": {"chatType": "one_on_one", "chatroomId": room}}
+            for room in ("direct-1", "direct-2", "new-direct")
+        ]
         self.calls = []
         self.profile = {"id": "bot-1"}
 
@@ -420,7 +423,7 @@ def test_join_system_message_uses_sender_as_newcomer_id(gateway):
     }
 
 
-def test_gateway_classifies_nonconfigured_socket_rooms_as_direct(gateway):
+def test_gateway_requires_verified_private_rooms_and_remembers_disabled_groups(gateway):
     adapter, socket, _ = gateway
     adapter.configure_group_rooms(
         (
@@ -437,6 +440,7 @@ def test_gateway_classifies_nonconfigured_socket_rooms_as_direct(gateway):
         )
     )
     assert adapter.read_new(("direct-1",)) == []
+    adapter.configure_group_rooms((adapter._group_targets["group-a"],))
 
     for room_id, message_id in (
         ("group-a", "same-id"),
@@ -458,7 +462,6 @@ def test_gateway_classifies_nonconfigured_socket_rooms_as_direct(gateway):
         ("group", "group-a"),
         ("group", "group-b"),
         ("direct", "direct-1"),
-        ("direct", "unknown-room"),
     ]
 
 
@@ -659,7 +662,7 @@ def test_direct_room_join_timeout_does_not_block_the_next_room(gateway):
     )
 
 
-def test_unknown_socket_event_is_emitted_for_worker_level_private_filtering(gateway):
+def test_new_verified_private_room_is_emitted_for_worker_filtering(gateway):
     adapter, socket, _ = gateway
     adapter.read_new()
 
@@ -673,7 +676,7 @@ def test_unknown_socket_event_is_emitted_for_worker_level_private_filtering(gate
     assert received.source_type == "direct"
 
 
-def test_socket_handler_receives_unknown_room_events_for_private_filtering(gateway):
+def test_socket_handler_receives_verified_private_room_events(gateway):
     adapter, socket, _ = gateway
     received = []
     adapter.set_message_handler(received.append)
@@ -766,7 +769,7 @@ def test_changing_live_direct_targets_does_not_start_a_history_scan(gateway):
 
     assert all(procedure != "chatroom.getMessages" for procedure, _ in request.calls)
 
-def test_self_events_are_ignored_and_unknown_rooms_are_emitted_as_direct(gateway):
+def test_self_events_and_unknown_rooms_are_ignored(gateway):
     adapter, socket, _ = gateway
     adapter.read_new()
 
@@ -779,11 +782,7 @@ def test_self_events_are_ignored_and_unknown_rooms_are_emitted_as_direct(gateway
         {"chatroomId": "room-2", "message": message("m-other", "u-1", "/余额")},
     )
 
-    received = adapter.read_new()
-
-    assert [item.platform_message_id for item in received] == ["m-other"]
-    assert received[0].source_type == "direct"
-    assert received[0].chatroom_id == "room-2"
+    assert adapter.read_new() == []
 
 
 def test_socket_audits_end_game_event_before_ingestion(gateway, caplog):

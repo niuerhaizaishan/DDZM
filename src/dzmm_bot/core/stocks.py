@@ -23,8 +23,14 @@ from .stock_shareholders import (
     shareholder_detail, shareholder_report, shareholder_status,
 )
 
+from .stock_orders import execute_pending, normalize_stock_args, pending_request
+
 STOCK_QUOTE_PAGE_SIZE = 10
 STOCK_REPORT_RETRY_SECONDS = 60
+
+
+class PublicStockReply(str):
+    """A successful public query, eligible for configured group delivery."""
 
 
 def weekly_stock_performance(state, start, end):
@@ -98,11 +104,15 @@ class StockSettings(BaseModel):
     report_enabled: StrictBool = False
     report_time: str = "15:15"
     quote_push_enabled: StrictBool = False
-    quote_push_times: list[str] = Field(default_factory=lambda: ["10:00", "14:00"], max_length=12)
+    quote_push_times: list[str] = Field(default_factory=lambda: ["09:30", "10:30", "11:20", "13:00", "14:00", "14:50"], max_length=12)
 
     @field_validator("quote_push_times")
     @classmethod
     def validate_push_times(cls, values):
+        values = [re.sub(r"^(\d):", r"0\1:", value.replace("：", ":"))
+                  for entry in values for value in re.split(r"[,，、;；\s]+", entry.strip()) if value]
+        if len(values) > 12:
+            raise ValueError("行情推送最多配置12个时点")
         if len(set(values)) != len(values) or any(not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", value) for value in values):
             raise ValueError("推送时间须为不重复的 HH:MM 北京时间，最多12个")
         return sorted(values)
@@ -259,7 +269,7 @@ def quote_line(stock_code, name, quote, volatility_multiplier=1):
     return f"{marker}{name}（{stock_code}） · ¥{quote['price']} · {change:+.2f}% {arrow}"
 
 
-def stock_quote_pages(symbols, state, quotes, volatility_multiplier, heading, query_time):
+def stock_quote_pages(symbols, state, quotes, volatility_multiplier, heading, query_time, holding_line=None):
     total = len(symbols)
     pages = [symbols[start:start + STOCK_QUOTE_PAGE_SIZE] for start in range(0, total, STOCK_QUOTE_PAGE_SIZE)]
     messages = []
@@ -267,7 +277,12 @@ def stock_quote_pages(symbols, state, quotes, volatility_multiplier, heading, qu
         navigation = f"下一页：/股市 {page + 1}" if page < len(pages) else "首页：/股市 1"
         footer = f"第{page}/{len(pages)}页 · 本页{len(selected)}支 · 共{total}支 · {navigation}"
         title = f"📈 第{page}/{len(pages)}页 · 查询{query_time} · 摸鱼交易所"
-        lines = [quote_line(state["stock_codes"][s], public_stock_name(state, s), quotes.get(s), volatility_multiplier) for s in selected]
+        lines = []
+        for symbol in selected:
+            lines.append(quote_line(state["stock_codes"][symbol], public_stock_name(state, symbol),
+                                    quotes.get(symbol), volatility_multiplier))
+            if holding_line is not None:
+                lines.append(holding_line(symbol))
         messages.append("\n".join([title, *heading, *lines, footer]))
     return messages
 
@@ -339,17 +354,15 @@ class StockExchangeMixin:
                 return
             state = deepcopy(row.state)
             stats = stock_holding_stats(state, quotes, settings["volatility_multiplier"])
-            ranked = sorted((s for s in settings["symbols"] if s in quotes),
-                            key=lambda s: quote_change(quotes[s], settings["volatility_multiplier"]), reverse=True)
+            value = stats["holding_value"]
+            value_text = f"{Decimal(value):.2f}" if value is not None else "待补齐"
             for slot in pending(settings, state):
                 lines = [f"📈 股市定时播报 · {now:%m-%d} {slot}", benchmark_line(quotes.get("sh000300")),
                          f"持仓人数：{stats['holder_count']}人 · 持仓本金：{stats['holding_principal']}币",
-                         f"持仓现值：{stats['holding_value'] or '待补齐'}币", "涨幅前三："]
-                for symbol in ranked[:3]:
-                    lines.append(quote_line(state["stock_codes"][symbol], public_stock_name(state, symbol), quotes[symbol], settings["volatility_multiplier"]))
-                lines.append("跌幅前三：")
-                for symbol in ranked[-3:][::-1]:
-                    lines.append(quote_line(state["stock_codes"][symbol], public_stock_name(state, symbol), quotes[symbol], settings["volatility_multiplier"]))
+                         f"持仓现值：{value_text}币", "股票行情："]
+                for symbol in settings["symbols"]:
+                    lines.append(quote_line(state["stock_codes"][symbol], public_stock_name(state, symbol),
+                                            quotes.get(symbol), settings["volatility_multiplier"]))
                 lines.append("发送 /股市 查看行情，/股市 行情 001 查看最大股东及持仓统计。")
                 records = []
                 for group in stock_push_groups(session, settings):
@@ -361,6 +374,7 @@ class StockExchangeMixin:
 
     def run_stock_jobs(self, now, refresh=False):
         now = now.astimezone(BEIJING)
+        execute_pending(self, now)
         self.run_stock_quote_push_jobs(now)
         if now.weekday() > 4 or now.time() < time(15):
             return
@@ -556,7 +570,7 @@ class StockExchangeMixin:
             row.state = state
             return {"pool_balance": state["pool"], "replayed": False}
 
-    def stock_request(self, platform_id, args, now, quotes, group_id=None, direct=False, message_id=None):
+    def stock_request(self, platform_id, args, now, quotes, group_id=None, direct=False, message_id=None, _order_id=None):
         now = now.astimezone(BEIJING)
         with self.transaction(), self._session() as session:
             self._lock_gameplay_gate(session)
@@ -566,19 +580,43 @@ class StockExchangeMixin:
             if settings.enabled and capture_stock_close(state, settings.symbols, now):
                 row.state = deepcopy(state)
             user = session.scalar(select(UserRecord).where(UserRecord.platform_id == platform_id).with_for_update())
+            args = normalize_stock_args(args)
             action = args[0] if args else "看盘"
             order_id = ("buy:" if action == "买入" else "sell:") + platform_id + ":" + str(message_id) if action in {"买入", "卖出"} and message_id else uuid4().hex
+            order_id = _order_id or order_id
             if action in {"买入", "卖出"} and state["orders"].get(order_id, {}).get("done"):
                 return state["orders"][order_id]["result"]
-            query = action in {"看盘", "行情", "下一页", "上一页", "持仓", "战报", "流水", "规则"} or (action.isascii() and action.isdigit())
+            query = action in {"看盘", "涨", "跌", "行情", "下一页", "上一页", "持仓", "战报", "流水", "规则"} or (action.isascii() and action.isdigit())
             if not direct and not query and str(group_id) not in row.settings["group_ids"]:
                 return "本群尚未开放摸鱼交易所交易，请前往交易开放群。"
-            if action in {"买入", "卖出", "持仓"} and user is None:
+            if action in {"买入", "卖出", "持仓", "清仓", "一键清仓", "取消", "撤单", "委托"} and user is None:
                 return "请先在群内发送 /入职 名字。"
             own = {} if user is None else {k: p for k, p in state["positions"].items() if p["user"] == str(user.id)}
             currency = self.get_game_settings().currency_name
+            if action in {"清仓", "一键清仓"}:
+                if len(args) > 2:
+                    return "用法 /股市 清仓，或 /股市 清仓 001"
+                symbols = list(dict.fromkeys(p["symbol"] for p in own.values() if not p.get("sold")))
+                if len(args) == 2 and args[1] != "全部":
+                    symbols = [symbol for symbol in symbols if args[1] in {
+                        symbol, symbol[2:], state["stock_codes"].get(symbol)}]
+                if not symbols:
+                    return "暂无可清仓的股票。"
+                results = []
+                for symbol in symbols:
+                    results.append(self.stock_request(
+                        platform_id, ["卖出", state["stock_codes"][symbol], "全部"], now, quotes,
+                        group_id=group_id, direct=direct,
+                        message_id=f"{message_id}:clear:{symbol}" if message_id else None,
+                    ))
+                return "\n".join(results)
+            if user is not None:
+                result = pending_request(self, user, args or ["看盘"], state, settings, now, order_id)
+                if result is not None:
+                    row.state = state
+                    return result
             if action == "规则":
-                return f"所有已监听群可查询股市，买卖和冠名须在交易开放群操作。T+1；每日买入上限{settings.daily_limit}币，持仓本金上限{settings.holding_limit}币，卖出手续费{fee_percent_text(settings.sell_fee_percent)}%。"
+                return PublicStockReply(f"所有已监听群可查询股市，买卖和冠名须在交易开放群操作。T+1；每日买入上限{settings.daily_limit}币，持仓本金上限{settings.holding_limit}币，卖出手续费{fee_percent_text(settings.sell_fee_percent)}%。")
             if action == "流水":
                 if user is None:
                     return "请先在群内发送 /入职 名字。"
@@ -629,7 +667,35 @@ class StockExchangeMixin:
                     return "该交易日战报尚未生成。"
                 if direct:
                     return report["personal"].get(str(user.id), "该交易日没有个人股市记录。") if user else "请先入职。"
-                return report.get("text") or next(iter(report["groups"].values()), "该交易日战报尚未生成。")
+                text = report.get("text") or next(iter(report["groups"].values()), None)
+                return PublicStockReply(text) if text else "该交易日战报尚未生成。"
+            if action in {"涨", "跌"} or action == "行情" and len(args) == 1:
+                if action in {"涨", "跌"} and (len(args) > 2 or len(args) == 2 and args[1] not in {"5", "10"}):
+                    return f"用法 /股市 {action}，或 /股市 {action} 10"
+                count = int(args[1]) if action in {"涨", "跌"} and len(args) == 2 else 5
+                ranked = sorted(
+                    (symbol for symbol in settings.symbols if quotes.get(symbol)),
+                    key=lambda symbol: quote_change(quotes[symbol], settings.volatility_multiplier),
+                    reverse=True,
+                )
+                if not ranked:
+                    return "行情待补齐，暂无法查询涨跌排行。"
+                lines = [f"📈 摸鱼交易所 · 查询{now:%m-%d %H:%M:%S}", benchmark_line(quotes.get("sh000300"))]
+                sections = []
+                if action in {"涨", "行情"}:
+                    sections.append(("涨幅", ranked[:count]))
+                if action in {"跌", "行情"}:
+                    lowest = sorted(ranked, key=lambda symbol: quote_change(quotes[symbol], settings.volatility_multiplier))
+                    sections.append(("跌幅", lowest[:count]))
+                for label, symbols in sections:
+                    lines.append(f"{label}前{len(symbols)}")
+                    for index, symbol in enumerate(symbols, 1):
+                        change = quote_change(quotes[symbol], settings.volatility_multiplier)
+                        lines.append(f"{index}. {public_stock_name(state, symbol)}（{state['stock_codes'][symbol]}） · {change:+.2f}%")
+                missing = len(settings.symbols) - len(ranked)
+                if missing:
+                    lines.append(f"{missing}支股票行情待补齐，暂未参与排行。")
+                return PublicStockReply("\n".join(lines))
             if action in {"看盘", "行情", "下一页", "上一页"} or action.isascii() and action.isdigit():
                 selected = settings.symbols
                 if action == "行情":
@@ -663,8 +729,18 @@ class StockExchangeMixin:
                         detail.append(shareholder_detail(session, state, symbol, now, str(user.id) if user else None))
                     else:
                         detail.append("原股票池持仓仅可卖出。")
-                    return "\n".join(part for part in detail if part)
-                messages = stock_quote_pages(selected, state, quotes, settings.volatility_multiplier, heading, now.strftime("%m-%d %H:%M:%S"))
+                    return PublicStockReply("\n".join(part for part in detail if part))
+                def holding_line(symbol):
+                    stats = stock_holding_stats(state, quotes, settings.volatility_multiplier, symbol)
+                    holder_id = current_holder(state, symbol)
+                    employee = session.get(UserRecord, UUID(holder_id)) if holder_id else None
+                    holder = employee.display_name if employee else "已删除员工" if holder_id else "暂无"
+                    value = stats["holding_value"]
+                    total = f"{Decimal(value):.2f}{currency}" if value is not None else "待补齐"
+                    return f"最大股东 {holder} | 持仓人数 {stats['holder_count']}人 | 持仓总额 {total}"
+
+                messages = stock_quote_pages(selected, state, quotes, settings.volatility_multiplier,
+                                            heading, now.strftime("%m-%d %H:%M:%S"), holding_line)
                 cursors = state.setdefault("quote_pages", {})
                 cursor_key = f"{group_id if not direct else 'direct'}:{platform_id}"
                 previous = min(max(cursors.get(cursor_key, 1), 1), len(messages))
@@ -679,7 +755,7 @@ class StockExchangeMixin:
                     from .newcomer import record_task
                     record_task(session, user.id, "v2:2-2", now,
                                 f"stock-view:{message_id or now.isoformat()}")
-                return messages[page - 1]
+                return PublicStockReply(messages[page - 1])
             if action not in {"买入", "卖出"}:
                 return "发送 /帮助 股市 查看买卖方法。"
             if action == "卖出" and len(args) == 3:
@@ -788,7 +864,9 @@ class StockExchangeMixin:
                                    and o.get("done", "")[:10] == now.date().isoformat())
                 if daily_bought + order["amount"] > settings.daily_limit:
                     return f"今天还能买入 {max(0, settings.daily_limit - daily_bought)} 币，请减少金额。"
-                if holding + order["amount"] > settings.holding_limit:
+                reserved = sum(item["frozen"] for item in state.get("pending_orders", {}).values()
+                               if item["user"] == str(user.id))
+                if holding + reserved + order["amount"] > settings.holding_limit:
                     return f"持有股票的买入金额不能超过 {settings.holding_limit} 币，先卖出一些再买吧。"
                 if user.balance < order["amount"]:
                     return f"余额不足，本次需要 {order['amount']} {currency}。"

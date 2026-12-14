@@ -24,6 +24,11 @@ export const knowledgeFields=[f('topic',{kind:'select',options:knowledgeTopics})
 export const timeError=(v:unknown)=>typeof v!=='string'||!/^([01]\d|2[0-3]):[0-5]\d$/.test(v)?'请填写 HH:mm 北京时间':'';
 export function requireText(d:Data,keys:string[]) {return keys.some(k=>!String(d[k]??'').trim())?'请完整填写必填内容':'';}
 
+export const defaultStockPushTimes = ['09:30','10:30','11:20','13:00','14:00','14:50'];
+export function normalizeStockPushTimes(values: string[]): string[] {
+  return values.flatMap(value => value.split(/[,，、;；\s]+/).filter(Boolean))
+    .map(value => value.replace('：', ':').replace(/^(\d):/, '0$1:'));
+}
 export function stockPushTimesError(value: unknown): string {
   if (Array.isArray(value) && value.length === 0) return '';
   return validateTimes(value) || ((value as unknown[]).length > 12 ? '行情推送最多配置12个时点' : '');

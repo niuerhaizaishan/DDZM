@@ -767,7 +767,7 @@ function renderTexasHoldemSession(gameplay) {
   card.innerHTML = games.map((game) => {
     const players = game.participants.map((player) => {
       const seat = player.number == null ? "" : `${player.number}号 `;
-      return `${seat}${player.display_name}（${({active: "存活", all_in: "全下", folded: "本手弃牌", eliminated: "淘汰", withdrawn: "退赛", kicked: "超时踢出"}[player.state] || player.state || "等待")}，筹码 ${player.stack ?? 0}，本轮 ${player.street_contribution ?? 0}，累计 ${player.total_contribution ?? 0}，连续超时 ${player.consecutive_timeouts ?? 0} 次）`;
+      return `${seat}${player.display_name}（${({active: "存活", all_in: "全下", folded: "本手弃牌", eliminated: "淘汰", withdrawn: "退赛", kicked: "超时踢出"}[player.state] || player.state || "等待")}，筹码 ${player.stack ?? 0}，本轮 ${player.street_contribution ?? 0}，累计 ${player.total_contribution ?? 0}，累计超时 ${player.consecutive_timeouts ?? 0} 次）`;
     }).join("、");
     const board = game.board?.length ? game.board.join(" ") : "尚未发公共牌";
     const deadline = game.action_deadline ? formatHeartbeat(game.action_deadline) : "无";

@@ -18,7 +18,7 @@ export interface WorkstationPreview extends Data { revision:string; before:Data;
 export interface HonorConfig extends Data { version:number; configuration:Data & {rules:Data[]}; definitions:Data[] }
 export interface HonorPreview extends Data { entries:Data[]; week_start:string; can_settle:boolean; preview_digest:string; expected_revision:number; mode:string }
 export interface CommandTemplate extends Data { scenario:string; label:string; template:string; variables:string[] }
-export interface Command extends Data { command:string; description:string; enabled:boolean; is_custom:boolean; reply_type:string; reply_value:string; templates:CommandTemplate[]; version:number }
+export interface Command extends Data { command:string; description:string; enabled:boolean; is_custom:boolean; reply_type:string; reply_value:string; templates:CommandTemplate[]; version:number; push_group_ids:string[]; push_routing_supported:boolean }
 export interface CustomCommandBody { command:string; description:string; enabled:boolean; reply_type:string; content:string|null; upload_task_id:string|null; old_command?:string }
 export interface ImageJob { id:string; status:string; result_url?:string; failure_summary?:string }
 export interface Administrator { id:string; username:string; active:boolean; created_at:string }
