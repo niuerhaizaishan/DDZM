@@ -4004,9 +4004,9 @@ class GroupCommandHandler:
         if command in {"/边注", "/外围"}:
             if self._repository.blackjack_rules_version(group_chat_id) == 2:
                 return self._repository.blackjack_command(command, platform_id, now, group_chat_id)
-            match = re.fullmatch(r"/(?:边注|外围)\s+闲家([1-5])\s+([0-9]{1,5})", content)
+            match = re.fullmatch(r"/(?:边注|外围)\s+闲家([1-8])\s+([0-9]{1,5})", content)
             if match is None:
-                return "请发送 /边注 闲家1 20，可选本局已经入座的闲家1～5。"
+                return "请发送 /边注 闲家1 20，可选本局已经入座的闲家1～8。"
             seat, amount = map(int, match.groups())
             return self._repository.blackjack_command(
                 "/边注", platform_id, now, group_chat_id, seat=seat, amount=amount,

@@ -1,7 +1,95 @@
 """Behavioral coverage for the public table's variable stakes and guarantee."""
 from datetime import timedelta
 
+import pytest
+
 from tests.core.test_blackjack_v3 import NOW, balances, conserved, game, rig, send, table, postgres_database
+
+
+def test_eight_seats_high_seat_side_bets_and_settlement(table, monkeypatch):
+    repo = table[0]
+    for name in ("p7", "p8", "p9"):
+        repo.create_user(name, name, NOW, 5000)
+    rig(monkeypatch, *(("spades", rank) for rank in range(2, 11)))
+    send(table, "dealer", "/21点 200")
+    for seat in range(1, 9):
+        assert f"入座闲家{seat}" in send(table, f"p{seat}", "/加入 10", seat)
+    before = balances(table)
+    assert "最多8位" in send(table, "p9", "/加入 10", 9)
+    assert balances(table) == before
+    assert len(game(table).runtime["seats"]) == 8
+    send(table, "dealer", "/开始", 10)
+    for seat in range(6, 9):
+        assert f"闲家{seat} +1" in send(table, "p9", f"/外围 闲家{seat} 1", seat + 10)
+    assert "1～8" in send(table, "p9", "/边注 闲家9 1", 19)
+    repo.run_blackjack_jobs(NOW + timedelta(seconds=70), table[2].id)
+    repo.run_blackjack_jobs(NOW + timedelta(seconds=130), table[2].id)
+    for seat in range(1, 9):
+        assert f"轮到闲家{seat} " in send(table, f"p{seat}", "/当前游戏", 130 + seat * 2)
+        send(table, f"p{seat}", "/停牌", 131 + seat * 2)
+    assert "流水校验" in send(table, "dealer", "/停牌", 149)
+    conserved(table)
+
+
+@pytest.mark.parametrize("remaining", [0, 30])
+def test_join_shortfall_never_reserves_or_debits_and_can_retry_after_topup(table, remaining):
+    send(table, "dealer", f"/21点 {20 + remaining}")
+    send(table, "p1", "/加入 20", 1)
+    before = balances(table)
+    runtime = game(table).runtime
+    text = send(table, "p2", "/加入 50", 2)
+    assert "本次未加入，不占座" in text and "未扣款" in text
+    assert f"/补充保证金 {50 - remaining}" in text
+    if remaining:
+        assert "/加入 30 或更低金额" in text
+    else:
+        assert "当前无剩余承保额度" in text
+        assert "/加入 0" not in text
+    assert balances(table) == before
+    assert game(table).runtime == runtime
+    assert "追加保证金" in send(table, "dealer", f"/补充保证金 {50 - remaining}", 3)
+    assert len(game(table).runtime["seats"]) == 1
+    assert balances(table)["p2"] == before["p2"]
+    assert "入座闲家2，锁定 50" in send(table, "p2", "/加入 50", 4, "retry-join")
+    send(table, "p2", "/加入 50", 4, "retry-join")
+    assert balances(table)["p2"] == before["p2"] - 50
+    assert len(game(table).runtime["seats"]) == 2
+    send(table, "dealer", "/退出", 5)
+    assert all(value == 5000 for value in balances(table).values())
+    conserved(table)
+
+
+def test_join_can_lower_stake_to_remaining_capacity(table):
+    send(table, "dealer", "/21点 50")
+    send(table, "p1", "/加入 20", 1)
+    before = balances(table)
+    assert "/加入 30 或更低金额" in send(table, "p2", "/加入 50", 2)
+    assert balances(table) == before
+    assert "入座闲家2，锁定 30" in send(table, "p2", "/加入 30", 3)
+    assert balances(table)["p2"] == before["p2"] - 30
+    assert game(table).guarantee == 50
+    send(table, "dealer", "/退出", 4)
+    conserved(table)
+
+
+def test_saved_seat_limit_is_preserved_and_open_games_keep_their_snapshot(table):
+    repo = table[0]
+    settings = repo.get_blackjack_settings()
+    assert settings["maximum_players"] == 8
+    repo.set_blackjack_settings({**settings, "maximum_players": 5})
+    assert repo.get_blackjack_settings()["maximum_players"] == 5
+    send(table, "dealer", "/21点 200")
+    repo.set_blackjack_settings({**settings, "maximum_players": 8})
+    for seat in range(1, 6):
+        assert "入座" in send(table, f"p{seat}", "/加入 10", seat)
+    before = balances(table)
+    assert "最多5位" in send(table, "p6", "/加入 10", 6)
+    assert game(table).runtime["rules"]["maximum_players"] == 5
+    assert balances(table) == before
+    send(table, "dealer", "/退出", 7)
+    conserved(table)
+    send(table, "dealer", "/21点 200", 8)
+    assert game(table).runtime["rules"]["maximum_players"] == 8
 
 
 def test_help_uses_requested_guide(table):

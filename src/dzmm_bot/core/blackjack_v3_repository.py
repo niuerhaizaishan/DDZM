@@ -22,7 +22,7 @@ from .schema import (AuditEventRecord, BalanceTransactionRecord, BlackjackGameRe
 from .texas_holdem import build_deck
 
 
-DEFAULT_RULES = dict(enabled=True, maximum_players=5, maximum_opening_guarantee=99999,
+DEFAULT_RULES = dict(enabled=True, maximum_players=8, maximum_opening_guarantee=99999,
                      signup_seconds=120, predeal_seconds=60, betting_seconds=60,
                      reminder_seconds=10, action_seconds=120)
 PHASES = dict(signup="报名", predeal="外围开放", betting="首张明牌", players="闲家行动",
@@ -69,7 +69,7 @@ class BlackjackRepositoryMixin(PreviousBlackjackRepositoryMixin):
             raise ValueError("请提交完整的21点设置，且不含未知字段")
         if type(values["enabled"]) is not bool:
             raise ValueError("开关须为布尔值")
-        limits = {"maximum_players": (1, 5), "maximum_opening_guarantee": (1, 99999),
+        limits = {"maximum_players": (1, 8), "maximum_opening_guarantee": (1, 99999),
                   "rake_percent": (0, 100)}
         limits.update({k: (10, 3600) for k in DEFAULT_RULES if k.endswith("_seconds")})
         for key, (low, high) in limits.items():
@@ -214,15 +214,21 @@ class BlackjackRepositoryMixin(PreviousBlackjackRepositoryMixin):
                 if dealer or member:
                     return "你已在桌上。"
                 if len(d["seats"]) >= d["rules"]["maximum_players"]:
-                    return "本桌闲家已满。"
+                    return f"本桌闲家已满（最多{d['rules']['maximum_players']}位）。"
                 if not d.get("variable_stakes"):
                     amount = game.stake
                 if type(amount) is not int or not 1 <= amount <= 99999:
                     return "请发送 /加入 金额，例如 /加入 20；金额为1～99999整数。"
                 error = self._bj3_funds(game, user, amount)
                 if error:
-                    return (f"{error}\n请庄家补充保证金：/补充保证金 金额。"
-                            if "承保" in error else error)
+                    if "承保" in error:
+                        available = self._bj3_capacity(game)
+                        retry = (f"也可降低下注，发送 /加入 {available} 或更低金额。"
+                                 if available > 0 else "当前无剩余承保额度，请等待庄家补充后再加入。")
+                        return (f"{error}本次未加入，不占座。\n"
+                                f"庄家可发送 /补充保证金 {amount - available} 或更多；"
+                                f"补充后请闲家重新发送 /加入 {amount}。\n{retry}")
+                    return error
                 number = len(d["seats"]) + 1
                 d["seats"].append(dict(user_id=uid, seat=number))
                 d["hands"].append(dict(user_id=uid, seat=number, index=0, cards=[], amount=amount, state="active", doubled=False))

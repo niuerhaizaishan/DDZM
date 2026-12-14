@@ -4782,8 +4782,9 @@ def test_blackjack_settings_history_auth_and_validation(app_context, headers):
     endpoint="/internal/game/blackjack/settings"
     assert client.get(endpoint).status_code==401
     rules=client.get(endpoint,headers=headers).json()
-    assert rules["maximum_players"]==5 and rules["action_seconds"]==120
-    assert client.patch(endpoint,headers=headers,json={**rules,"maximum_players":6}).status_code==422
+    assert rules["maximum_players"]==8 and rules["action_seconds"]==120
+    assert client.patch(endpoint,headers=headers,json={**rules,"maximum_players":9}).status_code==422
+    assert client.patch(endpoint,headers=headers,json={**rules,"maximum_players":8}).status_code==200
     assert client.patch(endpoint,headers=headers,json={**rules,"enabled":"false"}).status_code==422
     assert client.patch(endpoint,headers=headers,json={**rules,"action_seconds":30}).status_code==200
     history="/internal/game/blackjack/history"
