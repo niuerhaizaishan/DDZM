@@ -73,6 +73,7 @@ GROUP_GAME_COMMANDS: dict[str, GroupGameType] = {
     "/加倍": "blackjack",
     "/补充保证金": "blackjack",
     "/边注": "blackjack",
+    "/外围": "blackjack",
     "/要牌": "blackjack",
     "/停牌": "blackjack",
     "/看牌": "texas_holdem",

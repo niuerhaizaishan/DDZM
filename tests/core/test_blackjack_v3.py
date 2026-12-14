@@ -9,6 +9,7 @@ from zoneinfo import ZoneInfo
 import pytest
 from sqlalchemy import create_engine, create_mock_engine, select, func
 from sqlalchemy.orm import sessionmaker
+from sqlalchemy.orm.attributes import flag_modified
 
 from dzmm_bot.core import blackjack_v3_repository as bj
 from dzmm_bot.core.commands import GroupCommandHandler
@@ -68,8 +69,22 @@ def table(request):
 
 def send(table, who, content, at=0, message_id=None):
     repo, factory, group = table
+    # Earlier V3 games retain their fixed stakes and timing snapshot after an
+    # upgrade. These regression cases recreate that already-open legacy state.
+    parts = content.split()
+    legacy_open = len(parts) == 3 and parts[0] == "/21点"
+    if legacy_open:
+        content = f"/21点 {parts[2]}"
     accepted = CoreService(repo, GroupCommandHandler(repo)).receive_inbound(InboundMessage(
         message_id or uuid4().hex, who, content, NOW + timedelta(seconds=at), chatroom_id=group.chatroom_id))
+    if legacy_open and accepted.inserted:
+        with factory.begin() as session:
+            row = session.scalar(select(BlackjackGameRecord).where(BlackjackGameRecord.state == "signup"))
+            if row and row.runtime.get("variable_stakes"):
+                row.stake = int(parts[1])
+                row.runtime["variable_stakes"] = False
+                row.runtime["rules"].update(predeal_seconds=15, betting_seconds=30)
+                flag_modified(row, "runtime")
     with factory() as session:
         return "\n".join(session.scalars(select(OutboundRecord.text).where(
             OutboundRecord.inbound_message_id == accepted.message_id).order_by(OutboundRecord.reply_index)))

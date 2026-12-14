@@ -23,8 +23,6 @@ const fields:{key:Exclude<keyof Rules,'enabled'>;label:string;min:number;max:num
   {key:'maximum_opening_guarantee',label:'开局保证金上限',min:1,max:99999},
   {key:'rake_percent',label:'正净收益抽水（%）',min:0,max:100},
   {key:'signup_seconds',label:'首次报名（秒）',min:10,max:3600},
-  {key:'predeal_seconds',label:'首发前外围（秒）',min:10,max:3600},
-  {key:'betting_seconds',label:'首张后外围（秒）',min:10,max:3600},
   {key:'reminder_seconds',label:'封盘前提醒（秒）',min:10,max:3600},
   {key:'action_seconds',label:'每次行动（秒）',min:10,max:3600},
 ];
@@ -50,7 +48,7 @@ const columns:DataTableColumns<Game>=[
   {title:'局号 / 创建时间',key:'id',minWidth:160,render:r=>`${r.id.slice(0,8)} · ${r.created_at.slice(5,16).replace('T',' ')}`},
   {title:'群聊',key:'group_chat_id',minWidth:140,render:r=>groups.value.find(g=>g.value===r.group_chat_id)?.label||r.group_chat_id.slice(0,8)},
   {title:'阶段',key:'phase',minWidth:130,render:r=>['finished','cancelled'].includes(r.state)?'已结束':r.phase},
-  {title:'当前手',key:'number',width:85}, {title:'底注',key:'stake',width:80},
+  {title:'当前手',key:'number',width:85}, {title:'单手金额',key:'stake',width:90,render:r=>r.version===3?'各闲家自定':r.stake},
   {title:'留局保证金',key:'remaining',width:110,render:r=>r.remaining??r.guarantee},
   {title:'操作',key:'actions',width:90,fixed:'right',render:r=>h(NButton,{size:'small',onClick:()=>inspect(r)},()=> '查看详情')},
 ];
@@ -60,7 +58,7 @@ const summaryColumns:DataTableColumns<{name:string;hands:number;paid:number;retu
 const handColumns:DataTableColumns<Player>=[{title:'闲家',key:'name',minWidth:100},{title:'结果',key:'result',width:90},{title:'投入',key:'paid',width:70},{title:'返还',key:'payout',width:70},{title:'抽水',key:'rake',width:70},{title:'净收益',key:'net',width:80}];
 const resultNames:Record<string,string>={win:'胜',loss:'负',push:'和',void:'作废',active:'待行动',stood:'停牌',bust:'爆牌',twenty_one:'21点'};
 function cardsText(cards:[string,number][]){const suits:Record<string,string>={spades:'♠',hearts:'♥',clubs:'♣',diamonds:'♦'};const ranks:Record<number,string>={11:'J',12:'Q',13:'K',14:'A'};return cards.map(([s,r])=>`${suits[s]||s}${ranks[r]||r}`).join(' ');}
-const publicColumns:DataTableColumns<PublicHand>=[{title:'手牌',key:'seat',width:95,render:r=>`闲家${r.seat}${String.fromCharCode(65+r.index)}`},{title:'玩家',key:'user_id',minWidth:100,render:r=>selected.value?.stats[r.user_id]?.name||r.user_id.slice(0,8)},{title:'明牌',key:'cards',minWidth:140,render:r=>cardsText(r.cards)},{title:'赌注',key:'amount',width:80},{title:'状态 / 结果',key:'state',width:110,render:r=>resultNames[r.result||r.state]||r.state}];
+const publicColumns:DataTableColumns<PublicHand>=[{title:'手牌',key:'seat',width:95,render:r=>{const hands=selected.value?.public_hands||[];return `闲家${r.seat}${hands.filter(h=>h.seat===r.seat).length>1?String.fromCharCode(65+r.index):''}`}},{title:'玩家',key:'user_id',minWidth:100,render:r=>selected.value?.stats[r.user_id]?.name||r.user_id.slice(0,8)},{title:'明牌',key:'cards',minWidth:140,render:r=>cardsText(r.cards)},{title:'赌注',key:'amount',width:80},{title:'状态 / 结果',key:'state',width:110,render:r=>resultNames[r.result||r.state]||r.state}];
 const betColumns:DataTableColumns<SideBet>=[{title:'观众',key:'user_id',minWidth:100,render:r=>selected.value?.stats[r.user_id]?.name||r.user_id.slice(0,8)},{title:'目标',key:'seat',width:90,render:r=>`闲家${r.seat}A`},{title:'本金',key:'amount',width:90},{title:'结果',key:'result',width:85,render:r=>r.result?resultNames[r.result]:'待结算'}];
 const flowColumns:DataTableColumns<Flow>=[{title:'玩家',key:'name',minWidth:100},{title:'总投入',key:'paid',width:90},{title:'总返还（含退款）',key:'returned',width:145},{title:'抽水',key:'rake',width:80},{title:'净收益',key:'net',width:90,render:r=>r.returned-r.paid}];
 const transactionColumns:DataTableColumns<{memo:string;user_id:string;amount:number;source:string}>=[{title:'玩家',key:'user_id',minWidth:100,render:r=>selected.value?.stats[r.user_id]?.name||r.user_id.slice(0,8)},{title:'金额',key:'amount',width:90},{title:'类型',key:'source',minWidth:110,render:r=>({blackjack_stake:'锁款',blackjack_payout:'结算',blackjack_refund:'退款'}[r.source]||r.source)},{title:'流水关联号',key:'memo',minWidth:180,ellipsis:{tooltip:true}}];
@@ -80,7 +78,7 @@ onMounted(load);
     <NTabPane name="rules" tab="规则设置"><SectionCard title="21点规则" description="保存后从新局生效，正在进行的局使用开局时的规则和抽水。">
       <template v-if="rules"><NFormItem label="允许创建新局"><NSwitch v-model:value="rules.enabled" aria-label="允许创建新局" /></NFormItem>
         <div class="blackjack-fields"><NFormItem v-for="field in fields" :key="field.key" :label="field.label"><NInputNumber v-model:value="rules[field.key]" :min="field.min" :max="field.max" :precision="0" :show-button="false" :input-props="{'aria-label':field.label}" /></NFormItem></div>
-        <p>底注为正整数，最多5位闲家；外围可多次下注。每人最多分牌3次，各手可加倍。首张后必须等外围结束才能操作，最后提醒包含在该窗口内。关闭开关后已有局正常完成。</p>
+        <p>每位闲家报名时自定金额，最多5位；保证金承保额度不足时可由庄家追加。外围两个等待阶段各60秒。每人最多分牌3次，各手可加倍；当前两张牌无需相同即可分。关闭开关后已有局正常完成。</p>
         <NButton type="primary" :loading="busy" @click="save">保存规则</NButton>
       </template>
     </SectionCard></NTabPane>
@@ -92,7 +90,7 @@ onMounted(load);
     <template v-if="selected.version===3">
       <NAlert v-if="selected.audit_error" type="error">资金校验未通过：{{ selected.audit_error }}。尚未完成结算，请核对原始流水。</NAlert>
       <div v-if="!['finished','cancelled'].includes(selected.state) && selected.phase!=='待结算'" class="blackjack-toolbar"><NButton type="error" :disabled="busy" @click="voidHand(true)">作废本局并退款</NButton></div>
-      <SectionCard title="资金流水" :description="`资金单位：${selected.currency}；总返还包含此前退款。`">
+      <SectionCard title="资金流水" description="总返还包含此前退款。">
         <NDataTable :columns="flowColumns" :data="Object.values(selected.stats)" :scroll-x="520" />
         <p v-if="selected.audit">流水校验：返还 {{ selected.audit.payout }} ＋ 已退款 {{ selected.audit.refunded }} ＋ 抽水 {{ selected.audit.rake }} ＝ 总锁款 {{ selected.audit.total }} {{ selected.audit.verified?'✓':'' }}</p>
       </SectionCard>

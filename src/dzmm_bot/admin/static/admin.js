@@ -126,7 +126,7 @@ const pageContext = {
   "memory-assessment": {crumb: "游戏运营 / 记忆考核", title: "记忆考核运营", description: "配置单人挑战与双人对战的难度、奖池和限制。"},
   undercover: {crumb: "游戏运营 / 谁是卧底", title: "谁是卧底运营", description: "查看公开对局进度，并维护多人推理局的基础规则。"},
   "blame-bomb": {crumb: "游戏运营 / 甩锅游戏", title: "甩锅游戏运营", description: "管理事故卡、逐人数时长规则和当前公开对局。"},
-  "texas-holdem": {crumb: "游戏运营 / 德州扑克", title: "德州扑克运营", description: "配置现金桌规则并查看不含底牌的公开牌局状态。"},
+  "texas-holdem": {crumb: "游戏运营 / 德州扑克", title: "德州扑克运营", description: "配置标准模式规则并查看不含底牌的公开牌局状态。"},
   "dark-market": {crumb: "游戏运营 / 暗网交易所", title: "暗网交易所", description: "配置匿名市场并查看真实交易记录、报价链与结算状态。"},
   "company-lottery": {crumb: "游戏运营 / 公司双色球", title: "公司双色球", description: "配置号码池、奖级与奖池，并核对每个群的期次、流水与派奖。"},
   performances: {crumb: "游戏运营 / 公演预约", title: "公演预约", description: "审核公演预约，管理未来、进行中与历史场次。"},
@@ -641,9 +641,9 @@ function renderTexasHoldemSettings(settings) {
     <article><span>报名 / 行动</span><strong>${settings.signup_timeout_seconds} / ${settings.action_timeout_seconds} 秒</strong><small>超时自动处理</small></article>
     <article><span>盲注比例</span><strong>${settings.small_blind_percent}% / ${settings.big_blind_percent}%</strong><small>小盲 / 大盲，按带入金额计算</small></article>
     <article><span>德州抽水</span><strong>${settings.rake_percent}%</strong><small>群聊指令局与 Club 摸鱼币场；休闲场不抽水</small></article>
-    <article><span>每日发起</span><strong>${settings.daily_start_limit} 次</strong><small>现金桌按发起人统计</small></article>
+    <article><span>每日发起</span><strong>${settings.daily_start_limit} 次</strong><small>标准模式按发起人统计</small></article>
     <article><span>乱斗带入</span><strong>1–200</strong><small>开桌金额为本桌上限，/加入 金额 自选带入</small></article>
-    <article><span>乱斗每日发起</span><strong>${settings.brawl_daily_start_limit} 次</strong><small>与现金桌独立计数</small></article>
+    <article><span>乱斗每日发起</span><strong>${settings.brawl_daily_start_limit} 次</strong><small>与标准模式独立计数</small></article>
     <article><span>赌命每日发起</span><strong>${settings.deathmatch_daily_start_limit} 次</strong><small>三种模式独立计数</small></article>
     <article><span>乱斗手数上限</span><strong>${settings.brawl_max_hands || "不限"}</strong><small>赌命不限手数，直至剩一人</small></article>
     <article><span>固定大小盲</span><strong>5 / 10</strong><small>乱斗 / 赌命无前注，加注增量至少10</small></article>
@@ -772,7 +772,7 @@ function renderTexasHoldemSession(gameplay) {
     const board = game.board?.length ? game.board.join(" ") : "尚未发公共牌";
     const deadline = game.action_deadline ? formatHeartbeat(game.action_deadline) : "无";
     return `<article><span>${escapeHtml(game.group_name)}</span><strong>${escapeHtml(game.state || "未知状态")}</strong><small>牌局 ${escapeHtml(game.game_id)}</small></article>
-      <article><span>模式</span><strong>${game.mode === "brawl" ? `乱斗（第 ${game.hand_number ?? 1}/${game.brawl_max_hands || "不限"} 手）` : game.mode === "deathmatch" ? `赌命（第 ${game.hand_number ?? 1} 手）` : "现金桌"}</strong><small>罚金池 ${game.forfeit_pool ?? 0} · 比例盲注 ${game.small_blind ?? 0}/${game.big_blind ?? 0}</small></article>
+      <article><span>模式</span><strong>${game.mode === "brawl" ? `乱斗（第 ${game.hand_number ?? 1}/${game.brawl_max_hands || "不限"} 手）` : game.mode === "deathmatch" ? `赌命（第 ${game.hand_number ?? 1} 手）` : "标准模式"}</strong><small>罚金池 ${game.forfeit_pool ?? 0} · 比例盲注 ${game.small_blind ?? 0}/${game.big_blind ?? 0}</small></article>
       <article><span>公共牌</span><strong>${escapeHtml(board)}</strong><small>底池 ${game.pot ?? 0} · 当前需跟 ${game.to_call ?? 0}</small></article>
       <article><span>行动位</span><strong>${game.current_seat == null ? "—" : `${game.current_seat} 号`}</strong><small>庄位 ${game.button_seat ?? "—"} 号 · 截止 ${escapeHtml(deadline)}</small></article>
       <article><span>参与者</span><strong>${game.participants.length} 人</strong><small>${escapeHtml(players)}</small><button class="danger-button" type="button" data-force-end-game data-group-chat-id="${escapeHtml(game.group_chat_id)}" data-game-type="texas_holdem" data-game-id="${escapeHtml(game.game_id)}">强制结束</button></article>`;

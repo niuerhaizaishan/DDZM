@@ -23,7 +23,7 @@ from .texas_holdem import build_deck
 
 
 DEFAULT_RULES = dict(enabled=True, maximum_players=5, maximum_opening_guarantee=99999,
-                     signup_seconds=120, predeal_seconds=15, betting_seconds=30,
+                     signup_seconds=120, predeal_seconds=60, betting_seconds=60,
                      reminder_seconds=10, action_seconds=120)
 PHASES = dict(signup="报名", predeal="外围开放", betting="首张明牌", players="闲家行动",
               dealer="庄家行动", settlement="待结算", finished="已结算", cancelled="已作废")
@@ -61,7 +61,7 @@ class BlackjackRepositoryMixin(PreviousBlackjackRepositoryMixin):
             # games, but never silently apply insurance/private-card settings here.
             stored = ({"enabled": row.rules.get("enabled", True), **row.rules.get("public_v3", {})}
                       if row else {})
-            return {**DEFAULT_RULES, **stored,
+            return {**DEFAULT_RULES, **stored, "predeal_seconds": 60, "betting_seconds": 60,
                     "rake_percent": self.get_club_game_economy_settings("blackjack").rake_percent}
 
     def set_blackjack_settings(self, values):
@@ -75,6 +75,8 @@ class BlackjackRepositoryMixin(PreviousBlackjackRepositoryMixin):
         for key, (low, high) in limits.items():
             if type(values[key]) is not int or not low <= values[key] <= high:
                 raise ValueError(f"{key} 须为 {low}～{high} 的整数")
+        if values["predeal_seconds"] != 60 or values["betting_seconds"] != 60:
+            raise ValueError("外围两个等待阶段均为60秒")
         if values["reminder_seconds"] >= values["betting_seconds"]:
             raise ValueError("最后提醒须短于首张后的外围时间")
         with self.transaction(), self._session() as session:
@@ -107,8 +109,9 @@ class BlackjackRepositoryMixin(PreviousBlackjackRepositoryMixin):
         return game.guarantee - sum(h["amount"] for h in d["hands"]) - sum(b["amount"] for b in d["bets"])
 
     @staticmethod
-    def _bj3_label(hand):
-        return f"闲家{hand['seat']}{chr(65 + hand['index'])}"
+    def _bj3_label(hand, d=None):
+        split = d is not None and sum(h["user_id"] == hand["user_id"] for h in d["hands"]) > 1
+        return f"闲家{hand['seat']}{chr(65 + hand['index']) if split else ''}"
 
     def _bj3_prompt(self, game, session=None):
         d = game.runtime
@@ -116,33 +119,33 @@ class BlackjackRepositoryMixin(PreviousBlackjackRepositoryMixin):
             return "本局待结算，请等待资金核对。"
         if d["phase"] == "dealer":
             return (f"轮到庄家 {d['dealer_name']}：\n{_hand(game.dealer_cards)}\n"
-                    f"/要牌 /停牌，截止 {game.deadline:%H:%M:%S}")
+                    f"操作：\n/要牌 /停牌，截止 {game.deadline:%H:%M:%S}")
         h = d["hands"][d["current"]]
         actions = ["/要牌", "/停牌"]
         if session is None:
             with self._session() as current:
                 return self._bj3_prompt(game, current)
         balance = session.scalar(select(UserRecord.balance).where(UserRecord.id == UUID(h["user_id"])))
-        if self._bj3_capacity(game) >= game.stake and balance >= game.stake:
+        if self._bj3_capacity(game) >= h["amount"] and balance >= h["amount"]:
             actions.append("/加倍")
-            if len(h["cards"]) == 2 and h["cards"][0][1] == h["cards"][1][1] and d["splits"].get(h["user_id"], 0) < 3:
+            if len(h["cards"]) == 2 and not h["doubled"] and d["splits"].get(h["user_id"], 0) < 3:
                 actions.append("/分牌")
-        return (f"轮到{self._bj3_label(h)} {d['people'][h['user_id']]['name']}：\n"
-                f"{_hand(h['cards'])}｜赌注 {h['amount']}\n"
-                f"{' '.join(actions)}，截止 {game.deadline:%H:%M:%S}")
+        return (f"轮到{self._bj3_label(h, d)} {d['people'][h['user_id']]['name']}：\n"
+                f"牌型：{_hand(h['cards'])}｜赌注 {h['amount']}\n"
+                f"操作：\n{' '.join(actions)}，截止 {game.deadline:%H:%M:%S}")
 
     def _blackjack_status(self, session, game, *, platform_id=None, now=None):
         if game.rules_version != 3:
             return super()._blackjack_status(session, game, platform_id=platform_id, now=now)
         d = game.runtime
-        lines = [f"【21点·{PHASES[d['phase']]}】", f"金额单位：{self.get_game_settings().currency_name}",
-                 f"庄家 {d['dealer_name']}：{_hand(game.dealer_cards)}"]
+        lines = [f"【21点·{PHASES[d['phase']]}】",
+                 f"庄家 {d['dealer_name']}：{_hand(game.dealer_cards) or '待发牌'}"]
         for h in sorted(d["hands"], key=lambda h: (h["seat"], h["index"])):
-            state = dict(active="待行动", stood="停牌", bust="爆牌", twenty_one="21点")[h["state"]]
-            lines.append(f"{self._bj3_label(h)} {d['people'][h['user_id']]['name']}：{_hand(h['cards'])}｜赌注 {h['amount']}｜{state}")
+            state = dict(active="待行动", stood="停牌", bust="爆牌", twenty_one="21点", forfeited="退赛判负")[h["state"]]
+            lines.append(f"{self._bj3_label(h, d)} {d['people'][h['user_id']]['name']}：{_hand(h['cards']) or '待发牌'}｜赌注 {h['amount']}｜{state}")
         if d["phase"] == "signup":
-            lines.extend([f"底注 {game.stake}｜保证金 {game.guarantee}",
-                          f"/加入 入座，庄家 /开始。截止 {game.deadline:%H:%M:%S}"])
+            lines.extend([f"保证金 {game.guarantee}｜剩余承保 {self._bj3_capacity(game)}",
+                          f"/加入 金额 自定下注，庄家 /开始。截止 {game.deadline:%H:%M:%S}"])
         elif d["phase"] in {"predeal", "betting"}:
             lines.extend([f"外围开放，可重复 /边注 闲家1 20；剩余承保 {self._bj3_capacity(game)}。",
                           f"{game.deadline:%H:%M:%S} {'发第一张牌' if d['phase'] == 'predeal' else '封盘后闲家开始行动'}。"])
@@ -150,12 +153,12 @@ class BlackjackRepositoryMixin(PreviousBlackjackRepositoryMixin):
             lines.extend(["外围已封盘。", self._bj3_prompt(game)])
         return "\n".join(lines)
 
-    def open_blackjack(self, platform_id, stake, guarantee, now, group_chat_id):
+    def open_blackjack(self, platform_id, guarantee, now, group_chat_id):
         rules = self.get_blackjack_settings()
         if not rules["enabled"]:
             return "21点暂未开启。"
-        if type(stake) is not int or type(guarantee) is not int or not 1 <= stake <= guarantee <= rules["maximum_opening_guarantee"]:
-            return f"底注和保证金须为正整数，保证金至少一份底注、最高{rules['maximum_opening_guarantee']}。"
+        if type(guarantee) is not int or not 1 <= guarantee <= rules["maximum_opening_guarantee"]:
+            return f"保证金须为1～{rules['maximum_opening_guarantee']}的整数。"
         with self.transaction(), self._session() as session, self._bj3_scope(session):
             self._lock_gameplay_gate(session)
             group = session.get(GroupChatRecord, group_chat_id)
@@ -172,9 +175,9 @@ class BlackjackRepositoryMixin(PreviousBlackjackRepositoryMixin):
             if user.balance < guarantee:
                 return "余额不足，未锁定保证金。"
             game = BlackjackGameRecord(group_chat_id=group_chat_id, dealer_user_id=user.id, state="signup",
-                rules_version=3, stake=stake, guarantee=guarantee, rake_percent_snapshot=rules["rake_percent"],
+                rules_version=3, stake=1, guarantee=guarantee, rake_percent_snapshot=rules["rake_percent"],
                 created_at=now, deadline=now + timedelta(seconds=rules["signup_seconds"]),
-                runtime=dict(rules=rules, phase="signup", dealer_name=user.display_name, seats=[],
+                runtime=dict(rules=rules, variable_stakes=True, phase="signup", dealer_name=user.display_name, seats=[],
                              hands=[], bets=[], splits={}, people={}, ledger=[], current=0, manual_users=[]))
             session.add(game)
             session.flush()
@@ -212,30 +215,67 @@ class BlackjackRepositoryMixin(PreviousBlackjackRepositoryMixin):
                     return "你已在桌上。"
                 if len(d["seats"]) >= d["rules"]["maximum_players"]:
                     return "本桌闲家已满。"
-                error = self._bj3_funds(game, user, game.stake)
+                if not d.get("variable_stakes"):
+                    amount = game.stake
+                if type(amount) is not int or not 1 <= amount <= 99999:
+                    return "请发送 /加入 金额，例如 /加入 20；金额为1～99999整数。"
+                error = self._bj3_funds(game, user, amount)
                 if error:
-                    return error
+                    return (f"{error}\n请庄家补充保证金：/补充保证金 金额。"
+                            if "承保" in error else error)
                 number = len(d["seats"]) + 1
                 d["seats"].append(dict(user_id=uid, seat=number))
-                d["hands"].append(dict(user_id=uid, seat=number, index=0, cards=[], amount=game.stake, state="active", doubled=False))
+                d["hands"].append(dict(user_id=uid, seat=number, index=0, cards=[], amount=amount, state="active", doubled=False))
                 self._bj3_people(game, user, f"闲家{number}")
-                self._bj3_money(game, user, -game.stake, STAKE_SOURCE, now)
-                return f"{user.display_name} 入座闲家{number}，锁定 {game.stake}。当前 {len(d['seats'])}/{d['rules']['maximum_players']} 人。"
+                self._bj3_money(game, user, -amount, STAKE_SOURCE, now)
+                return f"{user.display_name} 入座闲家{number}，锁定 {amount}。当前 {len(d['seats'])}/{d['rules']['maximum_players']} 人。"
+            if command == "/补充保证金":
+                if not dealer or d["phase"] not in {"signup", "predeal", "betting", "players", "dealer"}:
+                    return "仅本局庄家可在牌局结束前补充保证金。"
+                if type(amount) is not int or not 1 <= amount <= 99999:
+                    return "请发送 /补充保证金 金额，金额为1～99999整数。"
+                if game.guarantee + amount > d["rules"]["maximum_opening_guarantee"]:
+                    return f"本局保证金上限为 {d['rules']['maximum_opening_guarantee']}。"
+                if user.balance < amount:
+                    return "余额不足，未补充保证金。"
+                game.guarantee += amount
+                d["added_guarantee"] = d.get("added_guarantee", 0) + amount
+                self._bj3_money(game, user, -amount, STAKE_SOURCE, now)
+                return f"庄家已追加保证金 {amount}，当前保证金 {game.guarantee}，剩余承保 {self._bj3_capacity(game)}。"
             if command == "/退出":
                 if d["phase"] != "signup":
-                    return "已开始，不能退出或撤回下注。"
+                    if not d.get("variable_stakes"):
+                        return "已开始，不能退出或撤回下注。"
+                    if d["phase"] not in {"predeal", "betting", "players", "dealer"}:
+                        return "牌局正在结算，不能退出。"
+                    if dealer:
+                        d["dealer_forfeited"] = True
+                        return self._bj3_prepare_settlement(session, game, now, reason="庄家中途退出")
+                    if member is None:
+                        return "仅庄家或已入座的闲家可退出。"
+                    if uid in d.setdefault("forfeited_users", []):
+                        return "你已退出本局。"
+                    d["forfeited_users"].append(uid)
+                    for hand in d["hands"]:
+                        if hand["user_id"] == uid:
+                            hand["state"] = "forfeited"
+                    text = f"闲家{member['seat']} {user.display_name} 中途退出，所有手牌及跟随外围判负。"
+                    if d["phase"] == "players" and d["hands"][d["current"]]["user_id"] == uid:
+                        return text + "\n" + self._bj3_next(session, game, now)
+                    return text
                 if dealer:
                     return self._bj3_prepare_settlement(session, game, now, void=True)
                 if member is None:
                     return "你未在本桌报名。"
-                self._bj3_money(game, user, game.stake, REFUND_SOURCE, now)
+                amount = next(h["amount"] for h in d["hands"] if h["user_id"] == uid and h["index"] == 0)
+                self._bj3_money(game, user, amount, REFUND_SOURCE, now)
                 d["seats"].remove(member)
                 d["hands"] = [h for h in d["hands"] if h["user_id"] != uid]
                 for number, p in enumerate(d["seats"], 1):
                     p["seat"] = number
                     next(h for h in d["hands"] if h["user_id"] == p["user_id"])["seat"] = number
                 roster = "、".join(f"闲家{p['seat']} {d['people'][p['user_id']]['name']}" for p in d["seats"]) or "暂无闲家"
-                return f"{user.display_name} 已退出，退回 {game.stake}。\n当前座位：{roster}"
+                return f"{user.display_name} 已退出，退回 {amount}。\n当前座位：{roster}"
             if command == "/开始":
                 if not dealer or d["phase"] != "signup":
                     return "仅庄家可在报名时 /开始。"
@@ -257,7 +297,8 @@ class BlackjackRepositoryMixin(PreviousBlackjackRepositoryMixin):
                     return "每笔金额须为1～99999整数。"
                 error = self._bj3_funds(game, user, amount)
                 if error:
-                    return error
+                    return (f"{error}\n请庄家补充保证金：/补充保证金 金额。"
+                            if "承保" in error else error)
                 self._bj3_people(game, user, "外围")
                 d["bets"].append(dict(id=str(uuid4()), user_id=uid, seat=seat, amount=amount))
                 self._bj3_money(game, user, -amount, STAKE_SOURCE, now)
@@ -293,7 +334,16 @@ class BlackjackRepositoryMixin(PreviousBlackjackRepositoryMixin):
         else:
             d["phase"], game.current_seat = "dealer", 0
         game.deadline = now + timedelta(seconds=d["rules"]["action_seconds"])
-        return self._bj3_prompt(game)
+        prompt = self._bj3_prompt(game)
+        if d["phase"] == "dealer":
+            hands = sorted(d["hands"], key=lambda h: (h["seat"], h["index"]))
+            summary = ["【所有闲家牌型】"]
+            summary.extend(
+                f"{self._bj3_label(h, d)} {d['people'][h['user_id']]['name']}：{_hand(h['cards'])}"
+                for h in hands
+            )
+            return "\n".join(summary) + "\n" + prompt
+        return prompt
 
     def _bj3_action(self, session, game, user, command, now):
         d, uid = game.runtime, str(user.id)
@@ -306,34 +356,38 @@ class BlackjackRepositoryMixin(PreviousBlackjackRepositoryMixin):
         if command == "/分牌":
             if d["splits"].get(uid, 0) >= 3:
                 return "本局已分牌3次，不能再分。"
-            if len(h["cards"]) != 2 or h["cards"][0][1] != h["cards"][1][1]:
-                return "需恰好两张同牌面才能分牌。"
-            error = self._bj3_funds(game, user, game.stake)
+            if (len(h["cards"]) != 2 or h["doubled"] or
+                (not d.get("variable_stakes") and h["cards"][0][1] != h["cards"][1][1])):
+                return "需当前手恰好两张牌且未加倍才能分牌。"
+            error = self._bj3_funds(game, user, h["amount"])
             if error:
-                return error
+                return (f"{error}\n请庄家补充保证金：/补充保证金 金额。"
+                        if "承保" in error else error)
             index = max(p["index"] for p in d["hands"] if p["user_id"] == uid) + 1
             moved = h["cards"].pop()
-            other = dict(user_id=uid, seat=h["seat"], index=index, cards=[moved], amount=game.stake, state="active", doubled=False)
+            split_amount = h["amount"]
+            other = dict(user_id=uid, seat=h["seat"], index=index, cards=[moved], amount=split_amount, state="active", doubled=False)
             d["hands"].append(other)
             d["splits"][uid] = d["splits"].get(uid, 0) + 1
-            self._bj3_money(game, user, -game.stake, STAKE_SOURCE, now)
+            self._bj3_money(game, user, -split_amount, STAKE_SOURCE, now)
             self._bj3_manual(d, uid)
             game.deadline = now + timedelta(seconds=d["rules"]["action_seconds"])
-            text = (f"闲家{h['seat']} 分牌 +{game.stake}，已分 {d['splits'][uid]}/3 次。\n"
-                    f"{chr(65+h['index'])}：{_hand(h['cards'])}｜{game.stake}\n"
-                    f"{chr(65+index)}：{_hand(other['cards'])}｜{game.stake}\n")
+            text = (f"闲家{h['seat']} 分牌 +{split_amount}，已分 {d['splits'][uid]}/3 次。\n"
+                    f"{self._bj3_label(h, d)}：牌型：{_hand(h['cards'])}｜赌注 {h['amount']}\n"
+                    f"{self._bj3_label(other, d)}：牌型：{_hand(other['cards'])}｜赌注 {other['amount']}\n")
             return text + ("已有外围跟随A手。\n" if d["splits"][uid] == 1 else "") + self._bj3_prompt(game)
         if command == "/加倍":
-            error = self._bj3_funds(game, user, game.stake)
+            error = self._bj3_funds(game, user, h["amount"])
             if error:
-                return error
+                return (f"{error}\n请庄家补充保证金：/补充保证金 金额。"
+                        if "承保" in error else error)
         if command != "/停牌" and not game.deck:
             return self._bj3_prepare_settlement(session, game, now, void=True, reason="牌堆耗尽")
         self._bj3_manual(d, uid)
-        label = "庄家" if dealer else self._bj3_label(h)
+        label = f"庄家 {d['dealer_name']}" if dealer else f"{self._bj3_label(h, d)} {d['people'][uid]['name']}"
         if command == "/加倍":
-            self._bj3_money(game, user, -game.stake, STAKE_SOURCE, now)
-            h["amount"] += game.stake
+            self._bj3_money(game, user, -h["amount"], STAKE_SOURCE, now)
+            h["amount"] *= 2
             h["doubled"] = True
         cards = game.dealer_cards if dealer else h["cards"]
         drawn = None
@@ -348,7 +402,8 @@ class BlackjackRepositoryMixin(PreviousBlackjackRepositoryMixin):
         done = command in {"/停牌", "/加倍"} or points >= 21
         status = "爆牌待结算" if points > 21 else "21点自动停牌" if points == 21 else "停牌" if done else ""
         action = f"加倍至 {h['amount']}，" if command == "/加倍" else ""
-        text = f"{label} {action}" + (f"补到 {_hand([drawn])}：\n" if drawn else "") + f"{_hand(cards)}" + (f"，{status}" if status else "")
+        text = (f"{label} {action}" + (f"补到 {_hand([drawn])}：\n" if drawn else "")
+                + f"牌型：{_hand(cards)}" + (f"，{status}" if status else ""))
         if done:
             if dealer:
                 return text + "\n" + self._bj3_prepare_settlement(session, game, now)
@@ -380,7 +435,7 @@ class BlackjackRepositoryMixin(PreviousBlackjackRepositoryMixin):
             game.deadline = betting_deadline
             if now >= betting_deadline:
                 cards = ["【21点·首张明牌】", f"庄家 {d['dealer_name']}：{_hand(game.dealer_cards)}"]
-                cards.extend(f"{self._bj3_label(h)} {d['people'][h['user_id']]['name']}：{_hand(h['cards'])}" for h in d["hands"])
+                cards.extend(f"{self._bj3_label(h, d)} {d['people'][h['user_id']]['name']}：{_hand(h['cards'])}" for h in d["hands"])
                 return "\n".join(cards) + "\n" + self._blackjack_expire(session, game, now)
             remaining = max(0, int((betting_deadline - now).total_seconds()))
             return self._blackjack_status(session, game) + f"\n外围还剩{remaining}秒，封盘后闲家开始行动。"
@@ -389,7 +444,7 @@ class BlackjackRepositoryMixin(PreviousBlackjackRepositoryMixin):
         if d["phase"] == "players":
             h = d["hands"][d["current"]]
             h["state"] = "stood"
-            return f"{self._bj3_label(h)} 超时停牌：{_hand(h['cards'])}\n" + self._bj3_next(session, game, now)
+            return f"{self._bj3_label(h, d)} 超时停牌：{_hand(h['cards'])}\n" + self._bj3_next(session, game, now)
         if d["phase"] == "dealer":
             return f"庄家超时停牌：{_hand(game.dealer_cards)}\n" + self._bj3_prepare_settlement(session, game, now)
         return self._bj3_try_settle(session, game, now)
@@ -410,7 +465,7 @@ class BlackjackRepositoryMixin(PreviousBlackjackRepositoryMixin):
                   and now >= game.deadline - timedelta(seconds=game.runtime["rules"]["reminder_seconds"])):
                 game.runtime["reminded"] = True
                 self._blackjack_announce(group_chat_id,
-                    f"【外围最后{game.runtime['rules']['reminder_seconds']}秒】\n{game.deadline:%H:%M:%S} 统一封盘，可继续 /边注 闲家1 20。")
+                f"【外围最后{game.runtime['rules']['reminder_seconds']}秒】\n{game.deadline:%H:%M:%S} 统一封盘，可继续 /边注 闲家1 20。")
 
     @staticmethod
     def _bj3_check_ledger(session, game):
@@ -466,7 +521,7 @@ class BlackjackRepositoryMixin(PreviousBlackjackRepositoryMixin):
         locked = defaultdict(int, {str(game.dealer_user_id): game.guarantee})
         for h in d["hands"]:
             locked[h["user_id"]] += h["amount"]
-            h["result"] = "void" if void else outcome(h["cards"], game.dealer_cards)
+            h["result"] = "void" if void else "loss" if h.get("state") == "forfeited" else outcome(h["cards"], game.dealer_cards)
             h["gross"] = h["amount"] * ({"win": 2, "push": 1, "loss": 0, "void": 1}[h["result"]])
             gross[h["user_id"]] += h["gross"]
         for bet in d["bets"]:
@@ -475,6 +530,34 @@ class BlackjackRepositoryMixin(PreviousBlackjackRepositoryMixin):
             bet["result"] = target["result"]
             bet["gross"] = bet["amount"] * {"win": 2, "push": 1, "loss": 0, "void": 1}[bet["result"]]
             gross[bet["user_id"]] += bet["gross"]
+        if d.get("dealer_forfeited") and not void:
+            # Return all non-forfeited bets, then share the dealer's guarantee
+            # by their actual stake, preserving insertion order for remainders.
+            weights = defaultdict(int)
+            order = []
+            for item in [*d["hands"], *d["bets"]]:
+                uid = item["user_id"]
+                target = item if "index" in item else next(h for h in d["hands"] if h["seat"] == item["seat"] and h["index"] == 0)
+                if target["state"] == "forfeited":
+                    continue
+                if uid not in weights:
+                    order.append(uid)
+                weights[uid] += item["amount"]
+                gross[uid] += item["amount"] - item["gross"]
+                item["result"] = "push"
+                item["gross"] = item["amount"]
+            total_weight = sum(weights.values())
+            if not total_weight:
+                d["dealer_forfeited"] = False
+            else:
+                order = [uid for uid in d["people"] if uid in weights]
+                shares = {uid: game.guarantee * weights[uid] // total_weight for uid in order}
+                remainder = game.guarantee - sum(shares.values())
+                for uid in order[:remainder]:
+                    shares[uid] += 1
+                for uid, share in shares.items():
+                    gross[uid] += share
+                d["dealer_forfeit_shares"] = shares
         all_ids = set(paid) | set(refunded) | set(locked)
         if any(paid[uid] - refunded[uid] != locked[uid] for uid in all_ids):
             raise LedgerMismatch("逐人有效锁款与投注不符")
@@ -526,10 +609,12 @@ class BlackjackRepositoryMixin(PreviousBlackjackRepositoryMixin):
         if d["void"]:
             return (f"【本局作废】{d.get('void_reason') or '牌局取消'}，未退本金与保证金已退回，不抽水。\n"
                     f"退款校验：已退 {audit['refunded']}＋本次退 {audit['payout']}＝总锁款 {audit['total']} ✓")
-        lines = ["【21点·结算】", f"金额单位：{self.get_game_settings().currency_name}",
+        lines = ["【21点·结算】",
                  f"庄家 {d['dealer_name']}：{_hand(game.dealer_cards)}"]
+        if d.get("dealer_forfeited"):
+            lines.append("庄家中途退出，保证金按有效下注比例分配。")
         for h in sorted(d["hands"], key=lambda h: (h["seat"], h["index"])):
-            lines.append(f"{self._bj3_label(h)} {d['people'][h['user_id']]['name']}：{_hand(h['cards'])}｜{LABELS[h['result']]}")
+            lines.append(f"{self._bj3_label(h, d)} {d['people'][h['user_id']]['name']}：{_hand(h['cards'])}｜{LABELS[h['result']]}")
         lines.append("【资金流水】")
         for uid, p in sorted(d["stats"].items(), key=lambda item: (item[0] != str(game.dealer_user_id), item[1]["role"], item[0])):
             refund = f"｜已退 {p['refunded']}" if p["refunded"] else ""
@@ -567,7 +652,7 @@ class BlackjackRepositoryMixin(PreviousBlackjackRepositoryMixin):
                     remaining=game.dealer_payout if game.finished_at else game.guarantee,
                     contributed=game.guarantee, stats=stats, currency=self.get_game_settings().currency_name,
                     reserved=sum(h["amount"] for h in d["hands"]) + sum(b["amount"] for b in d["bets"]),
-                    added=0, dealer_rake=d.get("stats", {}).get(str(game.dealer_user_id), {}).get("rake", 0),
+                    added=d.get("added_guarantee", 0), dealer_rake=d.get("stats", {}).get(str(game.dealer_user_id), {}).get("rake", 0),
                     private_delivery="not_applicable", table=self._blackjack_status(session, game),
                     public_hands=deepcopy(d["hands"]), side_bets=deepcopy(d["bets"]),
                     transactions=deepcopy(d["ledger"]), audit=deepcopy(d.get("audit")),

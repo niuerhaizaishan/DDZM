@@ -16,6 +16,7 @@ from dzmm_bot.core.schema import Base, BlackjackGameRecord, BlackjackHandRecord,
 from dzmm_bot.core.service import CoreService
 from dzmm_bot.core.texas_holdem import Card, build_deck
 from dzmm_bot.runtime.contracts import InboundMessage
+from tests.core.test_blackjack import LegacyBlackjackHandler
 
 NOW = datetime(2026, 12, 10, 12, tzinfo=ZoneInfo("Asia/Shanghai"))
 
@@ -55,7 +56,7 @@ def table(request):
 
 def send(table, who, text, at=0, message_id=None, direct=False):
     repo, factory, group = table
-    service = CoreService(repo, GroupCommandHandler(repo))
+    service = CoreService(repo, LegacyBlackjackHandler(repo))
     accepted = service.receive_inbound(InboundMessage(message_id or uuid4().hex, who, text, NOW+timedelta(seconds=at),
         chatroom_id="bj-direct-dealer" if direct else group.chatroom_id,
         source_type="direct" if direct else "group"))

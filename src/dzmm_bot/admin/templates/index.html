@@ -190,7 +190,7 @@
 
               <section id="mistrealm-view" class="dashboard-view panel" hidden><div class="panel-heading"><div><h2>雾境公共频道</h2><p class="muted">查看公开发言与约战；可删除消息或禁言玩家。</p></div><button id="refresh-mistrealm-channel" class="secondary" type="button">刷新频道</button></div><div id="mistrealm-channel-list" class="data-list" aria-live="polite"></div></section>
               <section id="texas-holdem-view" class="dashboard-view panel" hidden>
-                <p class="eyebrow">多人现金桌</p>
+                <p class="eyebrow">标准模式</p>
                 <div class="panel-heading"><div><h2>德州扑克</h2><p class="muted">群聊指令局与 Club 摸鱼币场按后台比例抽水，Club 休闲场不抽水；底牌不会出现在管理端。</p></div><button id="edit-texas-holdem-settings" class="primary" type="button">编辑德州规则</button></div>
                 <div id="texas-holdem-settings-card" class="settings-card" aria-live="polite"></div>
                 <hr>
@@ -606,7 +606,7 @@
     <div id="texas-holdem-settings-modal" class="template-modal" role="dialog" aria-modal="true" aria-labelledby="texas-holdem-settings-modal-title" hidden>
       <div class="template-modal-backdrop" data-close-texas-holdem-settings-modal></div>
       <section class="template-modal-card">
-        <div class="template-modal-heading"><div><p class="eyebrow">多人现金桌</p><h2 id="texas-holdem-settings-modal-title">编辑德州扑克</h2><p class="muted">盲注按带入金额计算；抽水在开局时锁定，修改不影响已开始的牌局。</p></div><button class="text-button" data-close-texas-holdem-settings-modal type="button">关闭</button></div>
+        <div class="template-modal-heading"><div><p class="eyebrow">标准模式</p><h2 id="texas-holdem-settings-modal-title">编辑德州扑克</h2><p class="muted">盲注按带入金额计算；抽水在开局时锁定，修改不影响已开始的牌局。</p></div><button class="text-button" data-close-texas-holdem-settings-modal type="button">关闭</button></div>
         <label><input id="texas-holdem-enabled" type="checkbox"> 启用德州扑克</label>
         <div class="event-input-grid">
           <label>最少人数<input id="texas-holdem-minimum-players" type="number" min="2" max="9" required></label>

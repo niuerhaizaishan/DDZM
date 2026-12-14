@@ -191,6 +191,7 @@
         "tests/core/test_blackjack.py",
         "tests/core/test_blackjack_v2.py",
         "tests/core/test_blackjack_v3.py",
+          "tests/core/test_blackjack_variable_stakes.py",
         "tests/core/test_newcomer_games.py",
         "tests/core/test_group_games.py",
         "tests/core/test_app.py::test_blackjack_settings_history_auth_and_validation",

@@ -92,7 +92,7 @@ _COMMANDS.update(RELATIONSHIP_COMMANDS)
 _COMMANDS.update({"/股市", "/我的持仓", "/我的持股", "/股票冠名", "/定义股东收藏品"})
 _COMMANDS.add("/q")
 _COMMANDS.update({"/黑历史", "/删除黑历史", "/下一页"})
-_COMMANDS.update({"/ban", "/是", "/21点", "/边注", "/要牌", "/停牌", "/分牌", "/保险", "/加倍", "/补充保证金"})
+_COMMANDS.update({"/ban", "/是", "/21点", "/边注", "/外围", "/要牌", "/停牌", "/分牌", "/保险", "/加倍", "/补充保证金"})
 
 _RETIRED_SEASON_TITLE_COMMANDS = frozenset(
     {"/赛季称号", "/修改赛季称号"}
@@ -3985,25 +3985,31 @@ class GroupCommandHandler:
         group_chat_id = group_chat_id or PRIMARY_GROUP_CHAT_ID
         platform_id = message.sender_platform_id
         if command == "/21点":
-            match = re.fullmatch(r"/21点\s+([0-9]{1,5})\s+([0-9]{1,5})", content)
+            match = re.fullmatch(r"/21点\s+([0-9]{1,5})", content)
             if match is None:
-                return "请发送 /21点 底注 保证金，例如 /21点 20 200。"
-            stake, guarantee = map(int, match.groups())
-            return self._repository.open_blackjack(platform_id, stake, guarantee, now, group_chat_id)
+                return "请发送 /21点 保证金，例如 /21点 200。"
+            return self._repository.open_blackjack(platform_id, int(match[1]), now, group_chat_id)
+        if command == "/加入" and content != command:
+            match = re.fullmatch(r"/加入\s+([0-9]{1,5})", content)
+            if match is None:
+                return "请发送 /加入 金额，例如 /加入 20。"
+            return self._repository.blackjack_command(
+                command, platform_id, now, group_chat_id, amount=int(match[1]),
+            )
         if command == "/补充保证金":
             match = re.fullmatch(r"/补充保证金\s+([0-9]{1,5})", content)
             if match is None:
                 return "请发送 /补充保证金 金额。"
             return self._repository.blackjack_command(command, platform_id, now, group_chat_id, amount=int(match[1]))
-        if command == "/边注":
+        if command in {"/边注", "/外围"}:
             if self._repository.blackjack_rules_version(group_chat_id) == 2:
                 return self._repository.blackjack_command(command, platform_id, now, group_chat_id)
-            match = re.fullmatch(r"/边注\s+闲家([1-5])\s+([0-9]{1,5})", content)
+            match = re.fullmatch(r"/(?:边注|外围)\s+闲家([1-5])\s+([0-9]{1,5})", content)
             if match is None:
                 return "请发送 /边注 闲家1 20，可选本局已经入座的闲家1～5。"
             seat, amount = map(int, match.groups())
             return self._repository.blackjack_command(
-                command, platform_id, now, group_chat_id, seat=seat, amount=amount,
+                "/边注", platform_id, now, group_chat_id, seat=seat, amount=amount,
             )
         if content != command:
             return f"请直接发送 {command}。"
@@ -6022,19 +6028,18 @@ class GroupCommandHandler:
             "21点": (
                 "【真人坐庄 21 点】",
                 (
-                    ("/21点", "/21点 底注 保证金：开桌坐庄"),
-                    ("/加入", "/加入：报名锁底注，庄家 /开始；仅报名时可 /退出"),
-                    ("/边注", "/边注 闲家1 20：外围期可多次押不同闲家，分牌后跟随A手"),
-                    ("/加倍", "/加倍：追加底注，只补一张后停牌，每手一次"),
-                    ("/分牌", "/分牌：两张同牌面可追加底注拆分，每人整局最多三次"),
-                    ("/要牌", "/要牌 /停牌：首张后的外围封盘后行动，庄家无17点门槛"),
-                    ("/当前游戏", "全明牌、每次一张；双方爆牌算和，结算自动公布流水校验"),
+                    ("/21点", "/21点 保证金：开桌坐庄"),
+                    ("/加入", "/加入 金额：报名锁底注"),
+                    ("/边注", "/边注 闲家1 20：押注闲家获胜"),
+                    ("/加倍", "/加倍：追加底注，只补一张后停牌"),
+                    ("/分牌", "/分牌：可追加底注拆分"),
+                    ("/要牌", "/要牌 /停牌：首张后的外围封盘后行动"),
                 ),
             ),
             "德州扑克": (
                 "【德州扑克】",
                 (
-                    ("/德州扑克", "/德州扑克 带入金额：创建 2 至 9 人单局现金桌\n/德州扑克 乱斗 [金额] [手数]：默认带入100、默认20手\n/德州扑克 赌命 [金额]：剩1人结束"),
+                    ("/德州扑克", "/德州扑克 带入金额：创建 2 至 9 人标准模式\n/德州扑克 乱斗 [金额] [手数]：默认带入100、默认20手\n/德州扑克 赌命 [金额]：剩1人结束"),
                     ("/加入", "/加入 [金额]：乱斗/赌命可自选1至本桌上限的金额，最高200；省略按上限带入，标准模式同额"),
                     ("/开始", "/开始：至少2人后由任一参与者开始发牌"),
                     ("/看牌", "私聊 /看牌：仅查看自己的两张底牌"),
@@ -6043,7 +6048,7 @@ class GroupCommandHandler:
                     ("/加注", "/加注 金额：加到本轮总下注金额"),
                     ("/全下", "/全下：投入剩余全部筹码"),
                     ("/弃牌", "/弃牌：放弃本手牌"),
-                    ("/退出", "/退出：开局前全额退款；现金桌开局后弃牌；乱斗/赌命永久退赛，按开局比例扣原始带入，不足则扣完剩余筹码；踢出同罚，终局仅正收益抽水"),
+                    ("/退出", "/退出：开局前全额退款；标准模式开局后弃牌；乱斗/赌命永久退赛，按开局比例扣原始带入，不足则扣完剩余筹码；踢出同罚，终局仅正收益抽水"),
                 ),
             ),
             "我有你没有": (
@@ -6714,7 +6719,7 @@ class GroupCommandHandler:
                 template = definition.default
         elif command == "/结束游戏" and scenario == "texas_cannot_end" and template in {
             "德州扑克发起人和参与者不能结束整局；你可以发送 /退出 按弃牌处理。",
-            "德州扑克发起人和参与者不能结束整局；/弃牌 放弃本手。现金桌 /退出 按弃牌处理；乱斗/赌命 /退出 将退赛并按开局比例扣原始带入，不足从余额补扣。",
+            "德州扑克发起人和参与者不能结束整局；/弃牌 放弃本手。标准模式 /退出 按弃牌处理；乱斗/赌命 /退出 将退赛并按开局比例扣原始带入，不足从余额补扣。",
         }:
             template = definition.default
         context = {

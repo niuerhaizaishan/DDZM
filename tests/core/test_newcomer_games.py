@@ -328,6 +328,7 @@ def test_undercover_creator_is_frozen_even_when_signup_times_are_equal(context):
 def test_blackjack_manual_participants_and_host_get_newcomer_credit(context, monkeypatch):
     from dzmm_bot.core import blackjack_repository
     from dzmm_bot.core.texas_holdem import Card, build_deck
+    from tests.core.test_blackjack import LegacyBlackjackHandler
 
     repo, factory, group, (host, guest, idle) = context
     drawn = [Card("spades", 10), Card("hearts", 10), Card("clubs", 8),
@@ -337,7 +338,7 @@ def test_blackjack_manual_participants_and_host_get_newcomer_credit(context, mon
             deck[:] = [*[card for card in build_deck() if card not in drawn], *reversed(drawn)]
     repo.open_blackjack = blackjack_repository.BlackjackRepositoryMixin.open_blackjack.__get__(repo)
     monkeypatch.setattr(blackjack_repository, "SystemRandom", FixedShuffle)
-    service = CoreService(repo, GroupCommandHandler(repo))
+    service = CoreService(repo, LegacyBlackjackHandler(repo))
     def send(user, content, seconds):
         return service.receive_inbound(InboundMessage(
             str(uuid4()), user.platform_id, content, NOW + timedelta(seconds=seconds),
@@ -359,8 +360,8 @@ def test_blackjack_manual_participants_and_host_get_newcomer_credit(context, mon
 @pytest.mark.parametrize("context", [2], indirect=True)
 def test_blackjack_void_never_credits_newcomer(context):
     repo, factory, group, (host, guest, _) = context
-    repo.open_blackjack(host.platform_id, 10, 50, NOW, group.id)
-    repo.blackjack_command("/加入", guest.platform_id, NOW, group.id)
+    repo.open_blackjack(host.platform_id, 50, NOW, group.id)
+    repo.blackjack_command("/加入", guest.platform_id, NOW, group.id, amount=10)
     with factory() as session:
         from dzmm_bot.core.schema import BlackjackGameRecord
         game_id = session.scalar(select(BlackjackGameRecord.id))
@@ -374,6 +375,7 @@ def test_blackjack_void_never_credits_newcomer(context):
 def test_blackjack_timed_out_player_and_side_bettor_do_not_get_credit(context, monkeypatch):
     from dzmm_bot.core import blackjack_repository
     from dzmm_bot.core.texas_holdem import Card, build_deck
+    from tests.core.test_blackjack import LegacyBlackjackHandler
 
     repo, factory, group, (host, guest, spectator) = context
     drawn = [Card("spades", 10), Card("hearts", 10), Card("clubs", 8), Card("diamonds", 10)]
@@ -382,7 +384,7 @@ def test_blackjack_timed_out_player_and_side_bettor_do_not_get_credit(context, m
             deck[:] = [*[card for card in build_deck() if card not in drawn], *reversed(drawn)]
     repo.open_blackjack = blackjack_repository.BlackjackRepositoryMixin.open_blackjack.__get__(repo)
     monkeypatch.setattr(blackjack_repository, "SystemRandom", FixedShuffle)
-    service = CoreService(repo, GroupCommandHandler(repo))
+    service = CoreService(repo, LegacyBlackjackHandler(repo))
     def send(user, content, seconds):
         return service.receive_inbound(InboundMessage(
             str(uuid4()), user.platform_id, content, NOW + timedelta(seconds=seconds),

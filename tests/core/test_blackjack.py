@@ -25,6 +25,15 @@ from dzmm_bot.core.texas_holdem import Card, build_deck
 from dzmm_bot.runtime.contracts import InboundMessage
 
 
+class LegacyBlackjackHandler(GroupCommandHandler):
+    """Start old persisted fixtures with their original creation protocol."""
+    def _blackjack_command(self, message, command, content, now, group_chat_id, **kwargs):
+        parts = content.split()
+        if command == "/21点" and len(parts) == 3:
+            return self._repository.open_blackjack(message.sender_platform_id, int(parts[1]), int(parts[2]), now, group_chat_id)
+        return super()._blackjack_command(message, command, content, now, group_chat_id, **kwargs)
+
+
 NOW = datetime(2026, 12, 5, 12, tzinfo=ZoneInfo("Asia/Shanghai"))
 PLAYERS = ("dealer", "one", "two", "three", "win", "loss", "push", "extra")
 
@@ -61,7 +70,7 @@ def table(request):
 
 
 def _send(repository, factory, group, player, command, at, *, message_id=None):
-    service = CoreService(repository, GroupCommandHandler(repository))
+    service = CoreService(repository, LegacyBlackjackHandler(repository))
     accepted = service.receive_inbound(InboundMessage(
         message_id or uuid4().hex, player, command, NOW + timedelta(seconds=at),
         chatroom_id=group.chatroom_id,
@@ -254,13 +263,13 @@ def test_blackjack_and_texas_help_are_available(table):
     repository, factory, group = table
     help21 = _send(repository, factory, group, "one", "/帮助 21点", 0)[1]
     assert "【真人坐庄 21 点】" in help21
-    assert "/21点 底注 保证金" in help21 and "/分牌" in help21
+    assert "/21点 保证金" in help21 and "/分牌" in help21
     assert "/保险" not in help21 and "/21点账单" not in help21
     assert "/要牌" in help21 and "/停牌" in help21
     games = _send(repository, factory, group, "one", "/帮助 游戏", 1)[1]
     assert "/帮助 21点" in games
     poker = _send(repository, factory, group, "one", "/帮助 德州扑克", 2)[1]
-    assert "/德州扑克 带入金额：创建 2 至 9 人单局现金桌\n/德州扑克 乱斗 [金额] [手数]：默认带入100、默认20手\n/德州扑克 赌命 [金额]：剩1人结束" in poker
+    assert "/德州扑克 带入金额：创建 2 至 9 人标准模式\n/德州扑克 乱斗 [金额] [手数]：默认带入100、默认20手\n/德州扑克 赌命 [金额]：剩1人结束" in poker
 
 
 @pytest.mark.parametrize("table", ["sqlite", "postgres"], indirect=True)
