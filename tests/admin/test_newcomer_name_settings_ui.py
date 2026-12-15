@@ -18,6 +18,8 @@ def test_name_prefix_form_loads_and_saves_lines(tmp_path):
     script = tmp_path / "check-form.mjs"
     script.write_text("""
 import assert from 'node:assert/strict';
+import { webcrypto } from 'node:crypto';
+globalThis.crypto ||= webcrypto;
 const input = JSON.parse(await new Promise(resolve => {
   let value = ''; process.stdin.on('data', chunk => value += chunk);
   process.stdin.on('end', () => resolve(value));

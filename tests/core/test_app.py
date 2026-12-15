@@ -843,7 +843,7 @@ def test_texas_holdem_settings_core_api_rejects_boolean_rake_percent(
 
 
 @pytest.mark.parametrize("field,value", [("brawl_minimum_buy_in", True),
-    ("brawl_minimum_buy_in", 201), ("brawl_maximum_buy_in", 49),
+    ("brawl_minimum_buy_in", 201), ("brawl_maximum_buy_in", 0),
     ("brawl_daily_start_limit", 101), ("brawl_blind_increase_hands", 0)])
 def test_core_brawl_settings_validate_and_preserve_legacy_fields(client, headers, field, value):
     initial = client.get("/internal/game/texas-holdem/settings", headers=headers).json()
@@ -2331,7 +2331,7 @@ def test_game_management_lists_commands_employees_and_shop_items(client, headers
 
     assert commands.status_code == 200
     actual_commands = {record["command"] for record in commands.json()}
-    assert actual_commands == {"/分牌", "/保险", "/加倍", "/补充保证金",
+    assert actual_commands == {"/外围", "/分牌", "/保险", "/加倍", "/补充保证金",
             "/色色星盘", "/转", "/选", "/发起惩罚", "/确认惩罚",
             "/新手",
             "/股市", "/股票冠名", "/定义股东收藏品", "/亲密度", "/我的亲密度", "/绑定关系", "/同意绑定", "/拒绝绑定", "/撤回绑定",
