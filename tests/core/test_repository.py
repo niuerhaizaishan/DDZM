@@ -11722,7 +11722,7 @@ def test_migration_creates_all_runtime_tables(migrated_postgres_url):
         "blame_game_transfers",
         "blame_game_daily_starts",
     } <= set(inspector.get_table_names())
-    assert "ux_inbound_messages_platform_message_id" in {
+    assert {"ux_inbound_messages_direct_platform_message_id", "ux_inbound_messages_group_platform_message_id"} <= {
         index["name"] for index in inspector.get_indexes("inbound_messages")
     }
     assert "ix_outbound_messages_claim" in {
@@ -11835,15 +11835,15 @@ def test_undercover_migration_creates_game_tables_and_defaults(migrated_postgres
     assert "reply_index" in {
         column["name"] for column in inspector.get_columns("outbound_messages")
     }
-    assert {"inbound_message_id"} not in {
-        set(constraint["column_names"])
+    assert frozenset({"inbound_message_id"}) not in {
+        frozenset(constraint["column_names"])
         for constraint in inspector.get_unique_constraints("outbound_messages")
     }
     assert "lease_token" in {
         column["name"] for column in inspector.get_columns("worker_commands")
     }
-    assert {"command", "scenario"} in {
-        set(constraint["column_names"])
+    assert frozenset({"command", "scenario"}) in {
+        frozenset(constraint["column_names"])
         for constraint in inspector.get_unique_constraints("command_reply_templates")
     }
     with engine.connect() as connection:
@@ -12045,6 +12045,7 @@ def test_postgres_random_event_game_creation_is_serialized(
     game_repository = CoreRepository(factory)
     event_repository = CoreRepository(factory)
     setup_repository.create_user("race-user", "小明", now, 0)
+    setup_repository.bootstrap_primary_group("https://www.aikda.com/chat?c=pg-event-test", now)
     _prepare_pending_random_event(setup_repository, now)
     barrier = Barrier(2)
 
@@ -12087,6 +12088,7 @@ def test_postgres_random_event_tips_cannot_overdraw_sender(
     factory = sessionmaker(engine, expire_on_commit=False)
     setup = CoreRepository(factory)
     now = datetime(2026, 8, 6, 10, 0, tzinfo=BEIJING)
+    setup.bootstrap_primary_group("https://www.aikda.com/chat?c=pg-event-test", now)
     _prepare_random_event_tip_test(setup, now)
     _accept_tip_inbound(setup, "concurrent-tip-1", "tip-donor", "/打赏 收款员工 7", now)
     _accept_tip_inbound(
@@ -12287,6 +12289,7 @@ def test_postgres_random_event_opposite_tips_finish_without_deadlock(
     factory = sessionmaker(engine, expire_on_commit=False)
     setup = CoreRepository(factory)
     now = datetime(2026, 8, 6, 10, 0, tzinfo=BEIJING)
+    setup.bootstrap_primary_group("https://www.aikda.com/chat?c=pg-event-test", now)
     _prepare_random_event_tip_test(setup, now)
     first = setup.find_user("tip-target-1")
     second = setup.find_user("tip-target-2")
@@ -12347,6 +12350,7 @@ def test_postgres_random_event_tip_race_with_deadline_never_transfers_after_end(
     factory = sessionmaker(engine, expire_on_commit=False)
     setup = CoreRepository(factory)
     now = datetime(2026, 8, 6, 10, 0, tzinfo=BEIJING)
+    setup.bootstrap_primary_group("https://www.aikda.com/chat?c=pg-event-test", now)
     _prepare_random_event_tip_test(setup, now, duration=10)
     deadline = setup.random_event_tipping_summary().tipping_deadline
     assert deadline is not None

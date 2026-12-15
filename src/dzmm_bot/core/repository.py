@@ -10218,7 +10218,7 @@ class CoreRepository(BlackjackRepositoryMixin, RelationshipsMixin, ClubRepositor
         self, platform_id: str, inbound_id: UUID, now: datetime
     ) -> DarkMarketListingResult:
         del inbound_id
-        with self._session() as session:
+        with self.transaction(), self._session() as session:
             self._lock_gameplay_gate(session)
             self._ensure_dark_market_defaults(session)
             configuration = self._active_dark_market_configuration(session)
@@ -28083,6 +28083,7 @@ class CoreRepository(BlackjackRepositoryMixin, RelationshipsMixin, ClubRepositor
         recipient_name = recipient_name.strip()
         with self.transaction():
             with self._session() as session:
+                self._lock_gameplay_gate(session)
                 inbound = session.scalar(
                     select(InboundRecord).where(
                         InboundRecord.platform_message_id == platform_message_id,
