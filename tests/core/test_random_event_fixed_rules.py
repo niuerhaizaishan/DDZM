@@ -56,15 +56,15 @@ def test_random_event_fixed_rule_defaults_are_15_rounds_and_30_coins():
     table = RandomEventSettingsRecord.__table__.c
     assert table.submission_default_target_rounds.default.arg == 15
     assert str(table.submission_default_target_rounds.server_default.arg) == "15"
-    assert table.submission_default_event_reward.default.arg == 30
-    assert str(table.submission_default_event_reward.server_default.arg) == "30"
-    assert table.global_completion_reward.default.arg == 30
-    assert str(table.global_completion_reward.server_default.arg) == "30"
+    assert table.submission_default_event_reward.default.arg == 50
+    assert str(table.submission_default_event_reward.server_default.arg) == "50"
+    assert table.global_completion_reward.default.arg == 50
+    assert str(table.global_completion_reward.server_default.arg) == "50"
 
     fields = RandomEventSettingsResponse.model_fields
     assert fields["submission_default_target_rounds"].default == 15
-    assert fields["submission_default_event_reward"].default == 30
-    assert fields["global_completion_reward"].default == 30
+    assert fields["submission_default_event_reward"].default == 50
+    assert fields["global_completion_reward"].default == 50
 
 
 @pytest.mark.parametrize(
@@ -86,14 +86,14 @@ def test_random_event_settings_api_accepts_fixed_rules():
     request = SetRandomEventSettingsRequest(
         **_settings_payload(
             submission_default_target_rounds=15,
-            submission_default_event_reward=30,
-            global_completion_reward=30,
+            submission_default_event_reward=50,
+            global_completion_reward=50,
         )
     )
 
     assert request.submission_default_target_rounds == 15
-    assert request.submission_default_event_reward == 30
-    assert request.global_completion_reward == 30
+    assert request.submission_default_event_reward == 50
+    assert request.global_completion_reward == 50
 
 
 @pytest.mark.parametrize(

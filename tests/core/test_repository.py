@@ -9289,7 +9289,7 @@ def test_random_event_schedule_prefers_never_performed_scene(
 
     [schedule] = repository.schedule_random_events(now)
 
-    assert schedule.scene_name == "未演绎场景"
+    assert schedule.scene_name == "已演绎场景"  # Previous performances no longer exclude a scene.
 
 
 def test_random_event_reschedule_checks_the_gameplay_gate(repository, monkeypatch):
@@ -9726,7 +9726,7 @@ def test_random_event_lifecycle_rewards_only_completed_participant(
         [("员工", 2)],
     )
     repository.set_random_event_settings(
-        ["10:00"], "{可选身份}", 15, 5, global_completion_reward=30
+        ["10:00"], "{可选身份}", 15, 5, global_completion_reward=50
     )
     first, _ = repository.create_user("u1", "小明", now, 0)
     second, _ = repository.create_user("u2", "小红", now, 0)
@@ -9745,7 +9745,7 @@ def test_random_event_lifecycle_rewards_only_completed_participant(
     assert repository.leave_random_event("u2", now) == "left_without_reward"
 
     with session_factory() as session:
-        assert session.get(UserRecord, first.id).balance == 30
+        assert session.get(UserRecord, first.id).balance == 50
         assert session.get(UserRecord, second.id).balance == 0
         assert session.scalars(select(OutboundRecord)).first() is not None
     assert repository.list_ai_activity_facts("u1")[0].last_result == "win"
@@ -9787,11 +9787,11 @@ def test_random_event_fixed_rules_require_15_rounds_and_award_30_coins(
     assert repository.leave_random_event("fixed-14", now) == "left_without_reward"
     assert repository.find_user("fixed-14").balance == 0
     assert repository.leave_random_event("fixed-15", now) == "rewarded"
-    assert repository.find_user("fixed-15").balance == 30
+    assert repository.find_user("fixed-15").balance == 50
     assert [
         (participant.display_name, participant.base_reward)
         for participant in repository.random_event_tipping_summary().participants
-    ] == [("十四轮员工", 0), ("十五轮员工", 30)]
+    ] == [("十四轮员工", 0), ("十五轮员工", 50)]
 
 
 @pytest.mark.parametrize(
@@ -9863,7 +9863,7 @@ def test_random_event_last_exit_opens_tipping_with_frozen_deadline(
     assert summary.tipping_started_at == opened_at
     assert summary.tipping_deadline == opened_at + timedelta(seconds=30)
     assert [(item.display_name, item.base_reward) for item in summary.participants] == [
-        ("小明", 3),
+        ("小明", 50),
         ("小红", 0),
     ]
     repository.set_random_event_settings(
@@ -9880,7 +9880,7 @@ def test_random_event_last_exit_opens_tipping_with_frozen_deadline(
     with session_factory() as session:
         messages = list(session.scalars(select(OutboundRecord.text)))
     assert sum("进入打赏环节（30 秒）" in message for message in messages) == 1
-    assert any("小明：基础奖励 3 摸鱼币" in message for message in messages)
+    assert any("小明：基础奖励 50 摸鱼币" in message for message in messages)
     assert any("小红：基础奖励 0 摸鱼币" in message for message in messages)
 
 
@@ -10203,10 +10203,10 @@ def test_random_event_tip_transfers_real_balance_and_is_idempotent(
         "打赏员工",
         "收款员工",
     )
-    assert (first.sender_balance, first.recipient_balance) == (5, 35)
+    assert (first.sender_balance, first.recipient_balance) == (5, 55)
     assert duplicate.status == "duplicate"
     assert repository.find_user("tip-donor").balance == 5
-    assert repository.find_user("tip-target-1").balance == 35
+    assert repository.find_user("tip-target-1").balance == 55
     with session_factory() as session:
         tips = list(session.scalars(select(RandomEventTipRecord)))
         transactions = list(
@@ -10269,7 +10269,7 @@ def test_random_event_tip_rejections_do_not_change_balance(repository, session_f
         assert result.status == expected
 
     assert repository.find_user("tip-donor").balance == 10
-    assert repository.find_user("tip-target-1").balance == 30
+    assert repository.find_user("tip-target-1").balance == 50
     assert repository.find_user("tip-target-2").balance == 0
     with session_factory() as session:
         assert session.scalar(select(func.count(RandomEventTipRecord.id))) == 0

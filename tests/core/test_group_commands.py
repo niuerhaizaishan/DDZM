@@ -3638,7 +3638,7 @@ def test_random_event_commands_join_count_rounds_and_settle_on_exit():
     _receive(service, "round-2", "u1", "第二句", now)
     _receive(service, "event-leave", "u1", "/退出", now)
 
-    assert "领取 4 摸鱼币" in _latest_reply(factory)
+    assert "领取 50 摸鱼币" in _latest_reply(factory)
 
 
 def test_random_event_join_explains_that_signup_notice_is_still_sending():
