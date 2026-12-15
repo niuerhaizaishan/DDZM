@@ -231,6 +231,21 @@
         "tests/core/test_holdings_private.py",
         "tests/deploy/test_stock_volatility_migration.py"
       ]
+    },
+    "game-rules": {
+      "type": "pytest",
+      "requires_postgres": true,
+      "description": "德扑升盲、亲密分段衰减、事件抽取奖励简介、21点带入和欢迎变量",
+      "paths": [
+        "tests/core/test_rules_20261215.py",
+        "tests/core/test_texas_holdem.py",
+        "tests/core/test_relationships.py",
+        "tests/core/test_random_event_vote.py",
+        "tests/core/test_random_event_vote_repository.py",
+        "tests/core/test_newcomer_integration.py",
+        "tests/core/test_blackjack_v3.py",
+        "tests/deploy/test_game_rules_migration.py"
+      ]
     }
   }
 }

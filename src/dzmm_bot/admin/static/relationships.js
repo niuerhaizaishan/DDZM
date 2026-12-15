@@ -9,7 +9,8 @@ export async function mountRelationships(root) {
     climax_intimacy_gain: {label:'高潮额外增长', unit:'点', max:100},
     game_intimacy_gain: {label:'小游戏', unit:'点', max:100},
     random_event_intimacy_gain: {label:'随机事件达标奖励', unit:'点', max:100},
-    daily_decay: {label:'每日基础衰减', unit:'点', max:100},
+    bound_daily_decay: {label:'绑定后每日衰减', unit:'点', max:100},
+    daily_decay: {label:'绑定前每日衰减', unit:'点', max:100},
     break_decay_step: {label:'断凿递增衰减', unit:'点', max:100},
     auto_end_threshold: {label:'自动解除阈值', unit:'点', max:100, hint:'亲密度低于此值时自动解除关系'},
     spring_daily_restock_quantity: {label:'春药每次补货库存', unit:'份', max:999999},
@@ -26,7 +27,7 @@ export async function mountRelationships(root) {
   };
   const groups = [
     {title:'亲密度增长', description:'按触发类型设置增长值，亲密度最高为 100。', keys:['chop_intimacy_gain','critical_intimacy_gain','climax_intimacy_gain','game_intimacy_gain','random_event_intimacy_gain']},
-    {title:'每日衰减', description:'曾绑定的双方在解除后仍按日衰减。连续断凿时在基础衰减上逐日递增。', keys:['daily_decay','break_decay_step','auto_end_threshold']},
+    {title:'每日衰减', description:'曾绑定的双方在解除后仍按日衰减。连续断凿时在基础衰减上逐日递增。', keys:['daily_decay','bound_daily_decay','break_decay_step','auto_end_threshold']},
     {title:'商品与定时补货', description:'春药、伟哥分别设置每次补货库存，互不影响；到点将库存恢复为各自设置的数量，不累计。价格统一在商品管理中编辑，补货时间为北京时间。', keys:['spring_daily_restock_quantity','viagra_daily_restock_quantity','restock_times']},
     {title:'关系绑定', description:'设置申请门槛、费用和数量限制。', keys:['threshold','fee','expiry_hours','relationship_limit','pending_limit','rebind_cooldown_hours']},
   ];

@@ -110,7 +110,7 @@ def defaults(*, task_plan=CURRENT_PLAN):
         "blocked_name_prefixes": ["游客", "用户", "DZMM", "u26"],
         "starts_at": None, "hours": 72, "task_reward": 5, "stage_reward": 10,
         "graduation_reward": 30, "title": "潜力股新秀",
-        "welcome_text": "欢迎来到摸鱼公司！发送 /入职 你的名字 领取工号，开启{hours}小时新手挑战。"
+        "welcome_text": "欢迎{name}加入摸鱼公司！发送 /入职 你的名字 领取工号，开启{hours}小时新手挑战。"
                         "按时完成共获{total}摸鱼币和称号「{title}」（有效期一个月）。",
         "task_labels": {k: v[0] for k, v in tasks.items()},
         "instructions": {k: v[1] for k, v in tasks.items()},

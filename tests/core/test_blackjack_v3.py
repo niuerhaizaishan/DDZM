@@ -58,6 +58,8 @@ def table(request):
         factory = sessionmaker(engine, expire_on_commit=False)
         repo = CoreRepository(factory)
         repo.ensure_command_definitions()
+        # Legacy funding/concurrency regressions keep their original configured cap.
+        repo.set_blackjack_settings({**repo.get_blackjack_settings(), "maximum_buy_in": 99999})
         group = repo.bootstrap_primary_group("https://www.aikda.com/chat?c=bj3-fixture", NOW)
         for name in ("dealer", "p1", "p2", "p3", "p4", "p5", "p6"):
             repo.create_user(name, name, NOW, 5000)

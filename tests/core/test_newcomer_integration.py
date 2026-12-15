@@ -598,7 +598,7 @@ def test_stock_introduction_replaces_saved_memory_task_without_resetting_progres
     assert "/股市" in send("/新手替换 2-2") or already_completed
     monkeypatch.setattr(service._command_handler._stock_feed, "quotes", lambda *_: {})
     # Error replies, detail views and holdings do not count as seeing the list.
-    send("/股市")
+    send("/股市 行情 999")
     repo.set_stock_settings(StockSettings(enabled=True, group_ids=[group.id]).model_dump(mode="json"))
     for content in ("/股市 行情 999", "/股市 999", "/股市 不存在", "/我的持仓"):
         send(content)

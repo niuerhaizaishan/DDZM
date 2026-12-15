@@ -1812,6 +1812,8 @@ def create_app(
             "brawl_maximum_buy_in",
             "brawl_daily_start_limit",
             "brawl_blind_increase_hands",
+            "deathmatch_maximum_buy_in",
+            "deathmatch_blind_increase_hands",
             "deathmatch_daily_start_limit",
             "brawl_max_hands",
             "brawl_small_blind_percent",
@@ -1821,9 +1823,9 @@ def create_app(
             "brawl_exit_penalty_percent",
 
         }
-        optional_defaults = {"rake_percent": 20, "brawl_minimum_buy_in": 50,
-                             "brawl_maximum_buy_in": 200, "brawl_daily_start_limit": 1,
-                             "brawl_blind_increase_hands": 2,
+        optional_defaults = {"rake_percent": 20, "brawl_minimum_buy_in": 1,
+                             "brawl_maximum_buy_in": 100, "brawl_daily_start_limit": 1,
+                             "brawl_blind_increase_hands": 3, "deathmatch_maximum_buy_in": 100, "deathmatch_blind_increase_hands": 3,
                              "deathmatch_daily_start_limit": 1, "brawl_max_hands": 20, "brawl_small_blind_percent": 5, "brawl_big_blind_percent": 10, "brawl_action_timeout_seconds": 60, "brawl_timeout_kick_threshold": 3, "brawl_exit_penalty_percent": 50}
         legacy_required = required - optional_defaults.keys()
         if not legacy_required <= set(request) or not set(request) <= required:
@@ -1856,6 +1858,8 @@ def create_app(
             and 1 <= request["brawl_minimum_buy_in"] <= request["brawl_maximum_buy_in"] <= 99999
             and 1 <= request["brawl_daily_start_limit"] <= 100
             and 1 <= request["brawl_blind_increase_hands"] <= 100
+            and 1 <= request["deathmatch_blind_increase_hands"] <= 100
+            and request["brawl_minimum_buy_in"] <= request["deathmatch_maximum_buy_in"] <= 99999
             and 1 <= request["deathmatch_daily_start_limit"] <= 100
             and 0 <= request["brawl_max_hands"] <= 100
             and 1 <= request["brawl_small_blind_percent"] <= 99

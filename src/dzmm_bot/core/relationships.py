@@ -35,6 +35,7 @@ class RelationshipSettings(BaseModel):
     game_intimacy_gain: int = Field(default=1, ge=0, le=100, strict=True)
     random_event_intimacy_gain: int = Field(default=20, ge=0, le=100, strict=True)
     daily_decay: int = Field(default=10, ge=0, le=100, strict=True)
+    bound_daily_decay: int = Field(default=5, ge=0, le=100, strict=True)
     break_decay_step: int = Field(default=5, ge=0, le=100, strict=True)
     auto_end_threshold: int = Field(default=60, ge=0, le=100, strict=True)
     daily_restock_quantity: int = Field(default=20, ge=0, le=999999, strict=True)
@@ -643,7 +644,8 @@ class RelationshipsMixin:
                         break
                     streak += 1
                     previous -= timedelta(days=1)
-                amount = int(settings.get('daily_decay', 10)) + max(0, streak - 1) * int(settings.get('break_decay_step', 5))
+                base_decay = int(settings.get('bound_daily_decay', 5)) if active is not None else int(settings.get('daily_decay', 10))
+                amount = base_decay + max(0, streak - 1) * int(settings.get('break_decay_step', 5))
                 actual = min(amount, int(intimacy.value))
                 intimacy.value -= actual
                 session.add(RelationshipIntimacyEventRecord(pair=pair, source='daily_decay', source_key=marker, gain=-actual, created_at=now))

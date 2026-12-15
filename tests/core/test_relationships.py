@@ -70,6 +70,8 @@ def test_completed_game_respects_growth_switch_and_preserves_participation():
 
 def setup_people():
     service, repo, factory = _service()
+    # Existing stair-step tests use their original configured bound decay.
+    repo.set_relationship_settings({'bound_daily_decay': 10})
     for i, name in enumerate(('甲', '乙', '丙')):
         _join(service, f'join-{i}', str(i), name, NOW)
     with repo.transaction(), repo._session() as session:
@@ -764,8 +766,8 @@ def test_binding_day_exemption_and_daily_deduplication_postgres(mistrealm_databa
         repo.run_relationship_daily_jobs(next_day)
     with ThreadPoolExecutor(2) as pool:
         list(pool.map(run, range(2)))
-    assert "90/100" in repo.relationship_command("first", "/亲密度 乙", next_day)
+    assert "95/100" in repo.relationship_command("first", "/亲密度 乙", next_day)
     with factory() as session:
         assert list(session.scalars(select(RelationshipIntimacyEventRecord.gain).where(
-            RelationshipIntimacyEventRecord.source == "daily_decay"))) == [-10]
+            RelationshipIntimacyEventRecord.source == "daily_decay"))) == [-5]
     engine.dispose()

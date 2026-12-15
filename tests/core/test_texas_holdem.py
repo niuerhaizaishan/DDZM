@@ -237,6 +237,9 @@ def brawl_table():
     Base.metadata.create_all(engine)
     factory = sessionmaker(engine, expire_on_commit=False)
     repo = CoreRepository(factory, texas_holdem_random=Random(7))
+    # These cases cover the earlier 200-coin tournament configuration.
+    from dataclasses import asdict
+    repo.set_texas_holdem_settings(**{**asdict(repo.get_texas_holdem_settings()), "brawl_maximum_buy_in": 200, "deathmatch_maximum_buy_in": 200})
     now = datetime(2026, 12, 2, 12, tzinfo=BEIJING)
     repo.bootstrap_primary_group("https://example.com/chat?c=brawl", now)
     for i in range(1, 7):
@@ -249,6 +252,9 @@ def brawl_table():
 def _brawl_start(t, count=2, buy_in=100, deliver=True, mode="brawl"):
     result = t.repo.start_texas_holdem_signup("brawl-1", buy_in, t.now, mode=mode)
     assert result.status == "created"
+    # Recreate an already-open V1 fixed-blind table for the legacy regressions.
+    with t.factory.begin() as session:
+        session.get(TexasHoldemGameRecord, result.game_id).brawl_rules_version = 1
     for i in range(2, count + 1):
         assert t.repo.join_texas_holdem(f"brawl-{i}", t.now).status == "joined"
     result = t.repo.start_texas_holdem_hand("brawl-1", t.now)
@@ -614,7 +620,7 @@ def test_brawl_command_sets_this_table_hand_limit(brawl_table, hand_limit):
 def test_invalid_hand_limit_leaves_balance_and_signup_unchanged(brawl_table, suffix):
     t = brawl_table
     reply = _texas_command_service(t)("brawl-1", f"/德州扑克 {suffix}")
-    assert "/德州扑克 乱斗 200 10" in reply
+    assert "/德州扑克 乱斗 100 10" in reply
     assert t.repo.texas_holdem_summary(t.now).state is None
     assert t.repo.find_user("brawl-1").balance == 1000
 
@@ -641,7 +647,7 @@ def test_brawl_help_explains_percent_blinds(brawl_table, command):
         assert "小盲5、大盲10" in reply
         assert "每次加注增量至少10" in reply
     else:
-        assert "/德州扑克 带入金额：创建 2 至 9 人单局现金桌" in reply
+        assert "/德州扑克 带入金额：创建 2 至 9 人标准模式" in reply
     assert "/德州扑克 乱斗 [金额]" in reply
     assert "/德州扑克 赌命 [金额]" in reply and "/ 德州扑克" not in reply
 
@@ -653,10 +659,10 @@ def test_brawl_ai_rules_use_current_percentages(brawl_table, question):
         brawl_small_blind_percent=6, brawl_big_blind_percent=12).__dict__)
     context = t.repo.build_ai_authoritative_context("brawl-1", question, t.now)
     assert "texas_holdem" in context.topics
-    assert "新局固定小盲5、大盲10，无前注；每次加注增量至少10" in context.live_facts_text
+    assert "乱斗每3手、赌命每3手盲注翻倍" in context.live_facts_text
     assert "旧局沿用开局快照" in context.live_facts_text
     assert "/德州扑克 赌命 [金额]" in context.commands_text
-    assert "创建德州扑克现金桌、乱斗或赌命报名" in context.commands_text
+    assert "创建德州扑克标准模式、乱斗或赌命报名" in context.commands_text
 
 
 @pytest.mark.parametrize("field,value", [
@@ -679,8 +685,7 @@ def test_brawl_default_100_obeys_custom_range_and_signup_timeout_refunds(brawl_t
     settings = t.repo.get_texas_holdem_settings().__dict__
     t.repo.set_texas_holdem_settings(**{**settings, "brawl_maximum_buy_in": 90})
     reply = GroupCommandHandler(t.repo).handle(InboundMessage(str(uuid4()), "brawl-1", "/德州扑克 乱斗", t.now))
-    assert "100" in reply and t.repo.texas_holdem_summary(t.now).state == "signup"
-    assert t.repo.leave_texas_holdem("brawl-1", t.now).status == "signup_left"
+    assert "90" in reply and t.repo.texas_holdem_summary(t.now).state is None
     assert t.repo.start_texas_holdem_signup("brawl-1", 50, t.now, mode="brawl").status == "created"
     assert t.repo.leave_texas_holdem("brawl-1", t.now).status == "signup_left"
     assert t.repo.find_user("brawl-1").balance == 1000
@@ -1737,7 +1742,7 @@ def test_texas_end_denial_explains_fold_and_penalized_exit_without_changing_mone
     balances = [t.repo.find_user(f"brawl-{i}").balance for i in range(1, 4)]
     reply = _texas_command_service(t)("brawl-1", "/结束游戏")
     assert "/弃牌 放弃本手" in reply and "现金桌 /退出 按弃牌处理" in reply
-    assert "乱斗/赌命 /退出 将退赛" in reply and "不足则扣完剩余筹码" in reply
+    assert "乱斗/赌命 /退出 将退赛" in reply and "不足从余额补扣" in reply
     after = t.repo.texas_holdem_summary(t.now)
     assert (after.state, after.current_seat, after.total_pot) == (before.state, before.current_seat, before.total_pot)
     assert [t.repo.find_user(f"brawl-{i}").balance for i in range(1, 4)] == balances

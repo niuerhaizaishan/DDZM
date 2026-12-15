@@ -169,6 +169,7 @@ from .memory_guild_match import (
 from .random_event_vote import (
     break_tie,
     pick_tiered,
+    pick_fair,
     tally,
     tiered_pool,
     top_candidates,
@@ -800,7 +801,7 @@ _DEFAULT_RANDOM_EVENT_TIPPING_DURATION_SECONDS = 120
 _DEFAULT_RANDOM_EVENT_VOTE_CLOSE_OFFSET_MINUTES = 10
 _DEFAULT_RANDOM_EVENT_VOTE_BROADCAST_INTERVAL_MINUTES = 30
 _DEFAULT_RANDOM_EVENT_VOTE_RANDOM_CANDIDATES = 3
-_DEFAULT_RANDOM_EVENT_VOTE_AD_SLOT_LIMIT = 3
+_DEFAULT_RANDOM_EVENT_VOTE_AD_SLOT_LIMIT = 1
 _DEFAULT_RANDOM_EVENT_VOTE_FALLBACK_MINUTES = 30
 _RANDOM_EVENT_CONFIGURABLE_COMMANDS = frozenset(
     {
@@ -1871,10 +1872,12 @@ class TexasHoldemSettings:
     small_blind_percent: int
     big_blind_percent: int
     rake_percent: int
-    brawl_minimum_buy_in: int = 50
-    brawl_maximum_buy_in: int = 200
+    brawl_minimum_buy_in: int = 1
+    brawl_maximum_buy_in: int = 100
     brawl_daily_start_limit: int = 1
-    brawl_blind_increase_hands: int = 2
+    brawl_blind_increase_hands: int = 3
+    deathmatch_maximum_buy_in: int = 100
+    deathmatch_blind_increase_hands: int = 3
     deathmatch_daily_start_limit: int = 1
     brawl_max_hands: int = 20
     brawl_small_blind_percent: int = 5
@@ -4672,8 +4675,8 @@ class CoreRepository(BlackjackRepositoryMixin, RelationshipsMixin, ClubRepositor
                 submission_default_target_rounds,
                 _DEFAULT_RANDOM_EVENT_SUBMISSION_TARGET_ROUNDS,
             ),
-            ("默认事件奖励", submission_default_event_reward, 30),
-            ("全局完成奖励", global_completion_reward, 30),
+            ("默认事件奖励", submission_default_event_reward, 50),
+            ("全局完成奖励", global_completion_reward, 50),
         )
         for label, value, expected in fixed_submission_values:
             if value is not None and value != expected:
@@ -6036,8 +6039,8 @@ class CoreRepository(BlackjackRepositoryMixin, RelationshipsMixin, ClubRepositor
         if "texas_holdem" in topic_set:
             settings = self.get_texas_holdem_settings()
             lines.append(
-                "德州扑克乱斗/赌命：新局固定小盲5、大盲10，无前注；每次加注增量至少10。"
-                "开桌金额为本桌带入上限，最高200，/加入 金额 自选带入；全下后跳过行动，按主池/边池结算，不能赢取未覆盖投入。旧局沿用开局快照。"
+                f"德州扑克乱斗/赌命：新局初始小盲5、大盲10，无前注；乱斗每{settings.brawl_blind_increase_hands}手、赌命每{settings.deathmatch_blind_increase_hands}手盲注翻倍；短码支付全部剩余筹码。"
+                f"开桌金额为本桌带入上限，乱斗最高{settings.brawl_maximum_buy_in}，赌命最高{settings.deathmatch_maximum_buy_in}，/加入 金额 自选带入；全下后跳过行动，按主池/边池结算，不能赢取未覆盖投入。旧局沿用开局快照。"
             )
         if "player_activity" in topic_set:
             facts = self.list_ai_activity_facts(platform_id)
@@ -11454,6 +11457,8 @@ class CoreRepository(BlackjackRepositoryMixin, RelationshipsMixin, ClubRepositor
                 brawl_maximum_buy_in=record.brawl_maximum_buy_in,
                 brawl_daily_start_limit=record.brawl_daily_start_limit,
                 brawl_blind_increase_hands=record.brawl_blind_increase_hands,
+                deathmatch_maximum_buy_in=record.deathmatch_maximum_buy_in,
+                deathmatch_blind_increase_hands=record.deathmatch_blind_increase_hands,
                 deathmatch_daily_start_limit=record.deathmatch_daily_start_limit,
                 brawl_max_hands=record.brawl_max_hands,
                 brawl_small_blind_percent=record.brawl_small_blind_percent,
@@ -11483,6 +11488,8 @@ class CoreRepository(BlackjackRepositoryMixin, RelationshipsMixin, ClubRepositor
         brawl_maximum_buy_in: int | None = None,
         brawl_daily_start_limit: int | None = None,
         brawl_blind_increase_hands: int | None = None,
+        deathmatch_maximum_buy_in: int | None = None,
+        deathmatch_blind_increase_hands: int | None = None,
         deathmatch_daily_start_limit: int | None = None,
         brawl_max_hands: int | None = None,
         brawl_small_blind_percent: int | None = None,
@@ -11520,6 +11527,8 @@ class CoreRepository(BlackjackRepositoryMixin, RelationshipsMixin, ClubRepositor
                     "brawl_maximum_buy_in": brawl_maximum_buy_in,
                     "brawl_daily_start_limit": brawl_daily_start_limit,
                     "brawl_blind_increase_hands": brawl_blind_increase_hands,
+                    "deathmatch_maximum_buy_in": deathmatch_maximum_buy_in,
+                    "deathmatch_blind_increase_hands": deathmatch_blind_increase_hands,
                     "deathmatch_daily_start_limit": deathmatch_daily_start_limit,
                     "brawl_max_hands": brawl_max_hands,
                     "brawl_small_blind_percent": brawl_small_blind_percent,
@@ -11536,7 +11545,9 @@ class CoreRepository(BlackjackRepositoryMixin, RelationshipsMixin, ClubRepositor
                         raise ValueError("乱斗设置必须是整数")
                 if not (1 <= brawl_values["brawl_minimum_buy_in"] <= brawl_values["brawl_maximum_buy_in"] <= 99999
                         and 1 <= brawl_values["brawl_daily_start_limit"] <= 100
-                        and 1 <= brawl_values["brawl_blind_increase_hands"] <= 100):
+                        and 1 <= brawl_values["brawl_blind_increase_hands"] <= 100
+                        and 1 <= brawl_values["deathmatch_blind_increase_hands"] <= 100
+                        and brawl_values["brawl_minimum_buy_in"] <= brawl_values["deathmatch_maximum_buy_in"] <= 99999):
                     raise ValueError("乱斗设置范围无效")
                 if not (1 <= brawl_values["deathmatch_daily_start_limit"] <= 100
                         and 0 <= brawl_values["brawl_max_hands"] <= 100
@@ -11658,7 +11669,10 @@ class CoreRepository(BlackjackRepositoryMixin, RelationshipsMixin, ClubRepositor
 
     @staticmethod
     def _texas_brawl_blinds(game: TexasHoldemGameRecord) -> tuple[int, int]:
-        if game.brawl_rules_version >= 1:
+        if game.brawl_rules_version >= 2:
+            stage = (game.hand_number - 1) // game.brawl_blind_increase_hands_snapshot
+            return 5 * (2 ** stage), 10 * (2 ** stage)
+        if game.brawl_rules_version == 1:
             return 5, 10
         sb = max(1, (game.buy_in * game.brawl_small_blind_percent_snapshot + 99) // 100)
         bb = max(2, (game.buy_in * game.brawl_big_blind_percent_snapshot + 99) // 100)
@@ -11743,8 +11757,8 @@ class CoreRepository(BlackjackRepositoryMixin, RelationshipsMixin, ClubRepositor
             mode != "brawl" or type(brawl_max_hands) is not int or not 1 <= brawl_max_hands <= 100
         ):
             return TexasHoldemResult("invalid_hand_limit")
-        minimum = 1 if mode != "cash" else settings.minimum_buy_in
-        maximum = 200 if mode != "cash" else settings.maximum_buy_in
+        minimum = settings.brawl_minimum_buy_in if mode != "cash" else settings.minimum_buy_in
+        maximum = {"brawl": settings.brawl_maximum_buy_in, "deathmatch": settings.deathmatch_maximum_buy_in, "cash": settings.maximum_buy_in}[mode]
         daily_limit = {"cash": settings.daily_start_limit, "brawl": settings.brawl_daily_start_limit, "deathmatch": settings.deathmatch_daily_start_limit}[mode]
         with self.transaction():
             with self._session() as session:
@@ -11792,8 +11806,8 @@ class CoreRepository(BlackjackRepositoryMixin, RelationshipsMixin, ClubRepositor
                     active_key="global",
                     buy_in=buy_in,
                     mode=mode,
-                    brawl_rules_version=1,
-                    brawl_blind_increase_hands_snapshot=settings.brawl_blind_increase_hands,
+                    brawl_rules_version=2,
+                    brawl_blind_increase_hands_snapshot=(settings.deathmatch_blind_increase_hands if mode == "deathmatch" else settings.brawl_blind_increase_hands),
                     brawl_max_hands_snapshot=settings.brawl_max_hands if brawl_max_hands is None else brawl_max_hands,
                     brawl_small_blind_percent_snapshot=settings.brawl_small_blind_percent,
                     brawl_big_blind_percent_snapshot=settings.brawl_big_blind_percent,
@@ -29232,6 +29246,7 @@ class CoreRepository(BlackjackRepositoryMixin, RelationshipsMixin, ClubRepositor
                         )
                         winner = by_id[decided]
 
+                previous_script = (schedule.scene_name, schedule.formal_opening_text)
                 scene = session.get(RandomEventSceneRecord, winner.scene_id)
                 template = (
                     None
@@ -29285,6 +29300,16 @@ class CoreRepository(BlackjackRepositoryMixin, RelationshipsMixin, ClubRepositor
                     fallback = "scene_gone"
                     winner = None
                     self._fill_random_event_schedule_snapshot(session, schedule)
+                # Announce only a newly finalized or genuinely changed script.
+                if schedule.formal_opening_text and previous_script != (schedule.scene_name, schedule.formal_opening_text):
+                    group = session.get(GroupChatRecord, schedule.group_chat_id)
+                    if group is not None and group.deleted_at is None and group.listening_enabled and group.announcements_enabled and group.chatroom_id:
+                        intro = re.split(r"\n\s*\n", schedule.formal_opening_text.strip())[0].strip()
+                        if intro:
+                            self.enqueue_system_outbound(
+                                f"【剧场·本场简介】《{schedule.scene_name}》\n{intro[:1600]}",
+                                group_chat_id=group.id, destination_chatroom_id=group.chatroom_id,
+                            )
                 poll.status = "closed"
                 poll.closed_at = now
                 poll.winner_candidate_id = None if winner is None else winner.id
@@ -29739,16 +29764,15 @@ class CoreRepository(BlackjackRepositoryMixin, RelationshipsMixin, ClubRepositor
         ))
         reserved_scene_ids = {record.scene_id for record in reservations}
         by_name = {scene.name: scene for scene in scenes}
-        names = tiered_pool(
-            [scene.name for scene in scenes],
-            performed=performed,
-            planned=planned,
+        exposures = dict(session.execute(
+            select(RandomEventPollCandidateRecord.scene_name, func.count())
+            .where(RandomEventPollCandidateRecord.source == "random")
+            .group_by(RandomEventPollCandidateRecord.scene_name)
+        ).all())
+        chosen = pick_fair(
+            [scene.name for scene in scenes if scene.id not in reserved_scene_ids],
+            settings.vote_random_candidates, exposures, planned, randbelow,
         )
-        names = [
-            [name for name in tier if by_name[name].id not in reserved_scene_ids]
-            for tier in names
-        ]
-        chosen = pick_tiered(names, settings.vote_random_candidates, randbelow)
         if not chosen and not reservations:
             return None
         authors = self._random_event_scene_authors(
@@ -29809,7 +29833,7 @@ class CoreRepository(BlackjackRepositoryMixin, RelationshipsMixin, ClubRepositor
                     scene_name=scene.name,
                     event_name=template.name,
                     seat_summary=seat_summary,
-                    reward=scene.reward,
+                    reward=settings.global_completion_reward,
                     target_rounds=scene.target_rounds,
                     author_name=authors.get(scene.id, "官方"),
                     vacant=False,
@@ -29848,7 +29872,7 @@ class CoreRepository(BlackjackRepositoryMixin, RelationshipsMixin, ClubRepositor
                 scene_name=scene.name,
                 event_name=template.name,
                 seat_summary=seat_summary,
-                reward=scene.reward,
+                reward=settings.global_completion_reward,
                 target_rounds=scene.target_rounds,
                 author_name="官方" if author is None else author.display_name,
                 created_at=now,
@@ -30037,33 +30061,18 @@ class CoreRepository(BlackjackRepositoryMixin, RelationshipsMixin, ClubRepositor
         )
         if not scenes:
             return False
-        performed_scene_names = set(
-            session.scalars(select(RandomEventRecord.scene_name).distinct())
-        )
-        planned_scene_names = set(
-            session.scalars(
-                select(RandomEventScheduleRecord.scene_name).where(
-                    RandomEventScheduleRecord.event_date == schedule.event_date,
-                    RandomEventScheduleRecord.id != schedule.id,
-                    RandomEventScheduleRecord.scene_name.is_not(None),
-                )
-            )
-        )
-        unperformed_scenes = [
-            scene
-            for scene in scenes
-            if scene.name not in performed_scene_names
-            and scene.name not in planned_scene_names
-        ]
-        if unperformed_scenes:
-            scenes = unperformed_scenes
-        else:
-            unplanned_scenes = [
-                scene for scene in scenes if scene.name not in planned_scene_names
-            ]
-            if unplanned_scenes:
-                scenes = unplanned_scenes
-        scene = scenes[randbelow(len(scenes))]
+        usable = set(session.scalars(select(RandomEventSceneOpeningRecord.scene_id)))
+        scenes = [scene for scene in scenes if scene.id in usable]
+        if not scenes:
+            return False
+        planned_scene_names = set(session.scalars(select(RandomEventScheduleRecord.scene_name).where(
+            RandomEventScheduleRecord.event_date == schedule.event_date,
+            RandomEventScheduleRecord.id != schedule.id,
+            RandomEventScheduleRecord.scene_name.is_not(None),
+        )))
+        unplanned = [scene for scene in scenes if scene.name not in planned_scene_names]
+        pool = unplanned or scenes
+        scene = pool[randbelow(len(pool))]
         templates = list(
             session.scalars(
                 select(RandomEventSceneOpeningRecord)
@@ -30097,7 +30106,7 @@ class CoreRepository(BlackjackRepositoryMixin, RelationshipsMixin, ClubRepositor
         schedule.signup_text = scene.signup_text
         schedule.signup_notice_template = self.get_random_event_settings().signup_notice_template
         schedule.formal_opening_text = template.content
-        schedule.reward = scene.reward
+        schedule.reward = self.get_random_event_settings().global_completion_reward
         schedule.target_rounds = scene.target_rounds
         schedule.seats = [{"role": seat.role, "capacity": seat.capacity} for seat in seats]
 

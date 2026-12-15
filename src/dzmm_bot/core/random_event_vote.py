@@ -1,14 +1,8 @@
-"""随机事件投票：纯逻辑层。
+"""随机事件投票纯逻辑。
 
-不碰数据库，只做三件事：
-
-1. `tiered_pool` 按既有随机逻辑把候选池分成三档
-   （没演过且没排过 → 演过但没排过 → 今天已排过）；
-2. `pick_tiered` 按档抽取 N 个互不相同的场景（第一档不够才跨档补）；
-3. `break_tie` / `tally` 负责平票判定与计票。
-
-`tiered_pool` 与 `repository._fill_random_event_schedule_snapshot` 表达的是同一套
-优先规则——两边不会漂。
+pick_fair 为新投票按历史随机候选曝光轮转，同档随机且避免当日重复排期；
+已演出的剧本仍可参与。tiered_pool/pick_tiered 保留旧分档工具兼容，
+break_tie/tally 保持原平票和计票规则。
 """
 
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
@@ -140,3 +134,15 @@ def top_candidates(counts: Mapping[UUID, int]) -> list[UUID]:
     return [
         candidate for candidate, count in counts.items() if count == highest
     ]
+
+
+def pick_fair(scenes, count, exposures, planned, randbelow):
+    """Rotate by candidate appearances; performed scenes remain eligible.
+
+    Prefer scenes not already scheduled today, then the least exposed within
+    that pool. Randomize equal exposure groups without replacement.
+    """
+    buckets = {}
+    for scene in dict.fromkeys(scenes):
+        buckets.setdefault((scene in planned, exposures.get(scene, 0)), []).append(scene)
+    return pick_tiered([buckets[key] for key in sorted(buckets)], count, randbelow)

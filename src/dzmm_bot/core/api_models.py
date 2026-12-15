@@ -1561,15 +1561,15 @@ class RandomEventSettingsResponse(ApiModel):
     submission_draft_timeout_minutes: int = Field(default=30, ge=1, le=1440)
     submission_max_participants: int = Field(default=99, ge=1, le=999)
     submission_default_target_rounds: Literal[15] = 15
-    submission_default_event_reward: Literal[30] = 30
-    global_completion_reward: Literal[30] = 30
+    submission_default_event_reward: Literal[50] = 50
+    global_completion_reward: Literal[50] = 50
     submission_approval_reward: int = Field(default=10, ge=0, le=999)
     tipping_duration_seconds: int = Field(default=120, ge=10, le=3600)
     vote_enabled: bool = True
     vote_close_offset_minutes: int = Field(default=10, ge=1, le=720)
     vote_broadcast_interval_minutes: int = Field(default=30, ge=1, le=720)
     vote_random_candidates: int = Field(default=3, ge=1, le=5)
-    vote_ad_slot_limit: int = Field(default=3, ge=0, le=3)
+    vote_ad_slot_limit: int = Field(default=1, ge=0, le=3)
     vote_fallback_minutes: int = Field(default=30, ge=1, le=720)
     vote_allow_change: bool = True
 
@@ -1581,8 +1581,8 @@ class SetRandomEventSettingsRequest(RandomEventSettingsResponse):
     submission_draft_timeout_minutes: int | None = Field(default=None, ge=1, le=1440)
     submission_max_participants: int | None = Field(default=None, ge=1, le=999)
     submission_default_target_rounds: Literal[15] | None = None
-    submission_default_event_reward: Literal[30] | None = None
-    global_completion_reward: Literal[30] | None = None
+    submission_default_event_reward: Literal[50] | None = None
+    global_completion_reward: Literal[50] | None = None
     submission_approval_reward: int | None = Field(default=None, ge=0, le=999)
     tipping_duration_seconds: int | None = Field(default=None, ge=10, le=3600)
     vote_enabled: bool | None = None

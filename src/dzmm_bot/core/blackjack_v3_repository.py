@@ -22,7 +22,7 @@ from .schema import (AuditEventRecord, BalanceTransactionRecord, BlackjackGameRe
 from .texas_holdem import build_deck
 
 
-DEFAULT_RULES = dict(enabled=True, maximum_players=8, maximum_opening_guarantee=99999,
+DEFAULT_RULES = dict(enabled=True, maximum_players=8, maximum_buy_in=100, maximum_opening_guarantee=99999,
                      signup_seconds=120, predeal_seconds=60, betting_seconds=60,
                      reminder_seconds=10, action_seconds=120)
 PHASES = dict(signup="报名", predeal="外围开放", betting="首张明牌", players="闲家行动",
@@ -65,11 +65,12 @@ class BlackjackRepositoryMixin(PreviousBlackjackRepositoryMixin):
                     "rake_percent": self.get_club_game_economy_settings("blackjack").rake_percent}
 
     def set_blackjack_settings(self, values):
+        values = {"maximum_buy_in": self.get_blackjack_settings()["maximum_buy_in"], **values}
         if set(values) != set(DEFAULT_RULES) | {"rake_percent"}:
             raise ValueError("请提交完整的21点设置，且不含未知字段")
         if type(values["enabled"]) is not bool:
             raise ValueError("开关须为布尔值")
-        limits = {"maximum_players": (1, 8), "maximum_opening_guarantee": (1, 99999),
+        limits = {"maximum_players": (1, 8), "maximum_buy_in": (1, 99999), "maximum_opening_guarantee": (1, 99999),
                   "rake_percent": (0, 100)}
         limits.update({k: (10, 3600) for k in DEFAULT_RULES if k.endswith("_seconds")})
         for key, (low, high) in limits.items():
@@ -217,8 +218,9 @@ class BlackjackRepositoryMixin(PreviousBlackjackRepositoryMixin):
                     return f"本桌闲家已满（最多{d['rules']['maximum_players']}位）。"
                 if not d.get("variable_stakes"):
                     amount = game.stake
-                if type(amount) is not int or not 1 <= amount <= 99999:
-                    return "请发送 /加入 金额，例如 /加入 20；金额为1～99999整数。"
+                maximum = d["rules"].get("maximum_buy_in", 99999)
+                if type(amount) is not int or not 1 <= amount <= maximum:
+                    return f"请发送 /加入 金额，例如 /加入 20；带入金额为1～{maximum}整数。"
                 error = self._bj3_funds(game, user, amount)
                 if error:
                     if "承保" in error:

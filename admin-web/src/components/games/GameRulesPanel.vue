@@ -26,7 +26,7 @@ onMounted(load);
 <template>
   <SectionCard :title="section === 'single' ? '单人挑战规则' : section === 'duel' ? '双人对战规则' : '游戏规则'" description="开关控制新建对局，规则的生效时机沿用现有游戏逻辑。">
     <template #actions><div class="action-row"><NButton :loading="busy" :disabled="show" @click="load">刷新规则</NButton><NButton type="primary" :disabled="!settings || busy" @click="open">编辑规则</NButton></div></template>
-    <NAlert v-if="gameKey === 'texas-holdem'" type="info" class="drawer-section">乱斗 / 赌命每手固定小盲 5、大盲 10，无前注；每次加注增量至少 10。开桌金额为本桌带入上限（1–200），其他玩家可 /加入 金额 自选带入。短码全下跳过后续行动，按实际投入分主池 / 边池；旧局保留开局快照。下方盲注比例和带入范围仅控制标准模式。</NAlert>
+    <NAlert v-if="gameKey === 'texas-holdem'" type="info" class="drawer-section">乱斗 / 赌命默认小盲5、大盲10，每完成3手翻倍，无前注；默认每人最多带入100，开桌金额也是本桌带入上限，其他玩家可 /加入 金额 自选带入。筹码不足支付盲注时扣除全部剩余筹码并全下，按实际投入分主池 / 边池。下方可分别设置两模式带入上限和翻倍间隔，新局冻结设置，旧局保留原规则。</NAlert>
     <NAlert v-if="error && !show" type="error">{{ error }}</NAlert><NSpin :show="busy && !show">
       <div v-if="settings" class="rule-facts"><div v-for="field in fields.filter(f => !f.children)" :key="field.key" class="rule-fact"><span>{{ field.label }}</span><strong>{{ summary(settings[field.key]!) }}</strong></div></div><NEmpty v-else description="尚未加载规则" />
       <template v-if="settings"><div v-for="field in fields.filter(f => f.children)" :key="field.key" class="rule-array"><h3>{{ field.label }}</h3><div class="rule-array-grid"><article v-for="(row,index) in arrayRows(settings[field.key]!)" :key="index"><span v-for="child in field.children" :key="child.key">{{ child.label }} <b>{{ row[child.key] }}</b></span></article></div></div></template>

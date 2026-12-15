@@ -6,7 +6,7 @@ import { api } from '../../api/client';
 import { mutate } from '../../api/workbench';
 import { useAction, useMobile } from '../../composables/workbench';
 
-interface Rules { enabled:boolean; maximum_players:number; maximum_opening_guarantee:number; signup_seconds:number; predeal_seconds:number; betting_seconds:number; reminder_seconds:number; action_seconds:number; rake_percent:number }
+interface Rules { enabled:boolean; maximum_players:number; maximum_buy_in:number; maximum_opening_guarantee:number; signup_seconds:number; predeal_seconds:number; betting_seconds:number; reminder_seconds:number; action_seconds:number; rake_percent:number }
 interface PublicHand { user_id:string; seat:number; index:number; cards:[string,number][]; amount:number; state:string; result?:string }
 interface SideBet { id:string; user_id:string; seat:number; amount:number; result?:string }
 interface Flow { name:string; hands:number; paid:number; returned:number; rake:number; refunded?:number; net?:number }
@@ -19,6 +19,7 @@ const handPage=ref(1);
 const rules=ref<Rules|null>(null), version=ref(0), tab=ref('current'), games=ref<Game[]>([]), page=ref(1), hasMore=ref(false), selected=ref<Game|null>(null), drawer=ref(false), group=ref<string|null>(null);
 const groups=ref<{label:string;value:string}[]>([]);
 const fields:{key:Exclude<keyof Rules,'enabled'>;label:string;min:number;max:number}[]=[
+  {key:'maximum_buy_in',label:'闲家带入上限',min:1,max:99999},
   {key:'maximum_players',label:'闲家人数上限',min:1,max:8},
   {key:'maximum_opening_guarantee',label:'开局保证金上限',min:1,max:99999},
   {key:'rake_percent',label:'正净收益抽水（%）',min:0,max:100},

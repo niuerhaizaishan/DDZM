@@ -95,3 +95,19 @@ test('decimal stock multipliers save while integer limits remain strict', () => 
   for (const value of [-1, 10.01, NaN, Infinity, '3', null]) assert.notEqual(validateFields({volatility_multiplier:value},stockFields),'');
   for (const value of [1.5, NaN, Infinity]) assert.notEqual(validateFields({daily_limit:value},stockFields),'');
 });
+
+
+test('tournament escalation and per-mode buy-in controls validate independently', () => {
+ const draft={...texas(),brawl_maximum_buy_in:100,deathmatch_maximum_buy_in:100,brawl_blind_increase_hands:3,deathmatch_blind_increase_hands:3};
+ assert.equal(validateRules('texas-holdem',draft),'');
+ for(const field of ['brawl_blind_increase_hands','deathmatch_blind_increase_hands']) {
+   for(const value of [0,101,1.5]) assert.notEqual(validateRules('texas-holdem',{...draft,[field]:value}),'');
+ }
+ assert.notEqual(validateRules('texas-holdem',{...draft,brawl_minimum_buy_in:101}),'');
+});
+
+test('welcome editor offers the same four template variables as the backend', () => {
+ const {newcomerFields,relationshipFields}=load('src/components/business/phase4Schema.ts');
+ const field=newcomerFields.find(f=>f.key==='welcome_text');
+ assert.equal(JSON.stringify(field.variables),JSON.stringify(['{name}','{hours}','{total}','{title}']));
+});

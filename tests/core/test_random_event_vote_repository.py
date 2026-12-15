@@ -53,7 +53,7 @@ def seeded(session_factory, repository):
         for index, name in enumerate(("小明", "小红", "小刚"), start=1):
             add_user(session, f"p{index}", name, index)
     repository.set_random_event_settings(
-        ["20:00"], "{可选身份}", 15, 5, vote_enabled=True
+        ["20:00"], "{可选身份}", 15, 5, vote_enabled=True, vote_ad_slot_limit=3
     )
     return session_factory
 
@@ -237,7 +237,7 @@ def test_enabling_vote_releases_unopened_prefilled_future_schedules(
         )
 
     repository.set_random_event_settings(
-        ["20:00"], "{可选身份}", 15, 5, vote_enabled=True, now=NOW
+        ["20:00"], "{可选身份}", 15, 5, vote_enabled=True, vote_ad_slot_limit=3, now=NOW
     )
 
     with seeded() as session:
@@ -482,7 +482,7 @@ def _open_poll(repository, session):
 
 def test_rescheduling_an_open_poll_recalculates_its_deadline(repository, seeded):
     repository.set_random_event_settings(
-        ["20:00"], "{可选身份}", 15, 5, vote_enabled=True
+        ["20:00"], "{可选身份}", 15, 5, vote_enabled=True, vote_ad_slot_limit=3
     )
     with seeded.begin() as session:
         for name in ("甲", "乙", "丙"):
@@ -623,7 +623,7 @@ def test_close_poll_freezes_the_winner_onto_the_schedule(repository, seeded):
         schedule = schedule_row(session)
         assert schedule.scene_name == winner_name
         assert schedule.event_name == f"{winner_name} 事件1"
-        assert schedule.reward == 9
+        assert schedule.reward == 50
         assert schedule.target_rounds == 4
         assert schedule.signup_text == f"{winner_name} 报名"
         assert schedule.seats == [

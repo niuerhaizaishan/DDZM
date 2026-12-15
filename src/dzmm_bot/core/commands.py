@@ -4057,7 +4057,7 @@ class GroupCommandHandler:
         values = {
             "{带入}": buy_in,
             "{最低带入}": 1 if mode != "cash" else settings.minimum_buy_in,
-            "{最高带入}": 200 if mode != "cash" else settings.maximum_buy_in,
+            "{最高带入}": {"brawl": settings.brawl_maximum_buy_in, "deathmatch": settings.deathmatch_maximum_buy_in, "cash": settings.maximum_buy_in}[mode],
             "{最少人数}": settings.minimum_players,
         }
         if result.status == "created":
@@ -6054,7 +6054,7 @@ class GroupCommandHandler:
                 "【德州扑克】",
                 (
                     ("/德州扑克", "/德州扑克 带入金额：创建 2 至 9 人标准模式\n/德州扑克 乱斗 [金额] [手数]：默认带入100、默认20手\n/德州扑克 赌命 [金额]：剩1人结束"),
-                    ("/加入", "/加入 [金额]：乱斗/赌命可自选1至本桌上限的金额，最高200；省略按上限带入，标准模式同额"),
+                    ("/加入", "/加入 [金额]：乱斗/赌命可自选1至本桌上限的金额，默认最高100（后台可调）；省略按上限带入，标准模式同额"),
                     ("/开始", "/开始：至少2人后由任一参与者开始发牌"),
                     ("/看牌", "私聊 /看牌：仅查看自己的两张底牌"),
                     ("/过牌", "/过牌：无需跟注时让牌"),
@@ -6723,7 +6723,7 @@ class GroupCommandHandler:
         template = template_record.template if template_record is not None else definition.default
         if command == "/德州扑克":
             if scenario in {"created_brawl", "created_deathmatch"}:
-                template = template.replace("代入筹码", "带入筹码")
+                template = template.replace("代入筹码", "带入筹码").replace("每手盲注5/10", "初始盲注5/10，随后按本局配置翻倍")
             elif scenario == "usage" and template in {
                 '请发送 /德州扑克 带入金额，或 /德州扑克 乱斗 [金额] /德州扑克 赌命 [金额]（默认100；乱斗局、读命、赌命局、读命局均可）。乱斗/赌命默认盲注按带入5%/10%向上取整，不涨盲、无前注、自由加注。',
                 '请发送 /德州扑克 带入金额、/德州扑克 乱斗 [金额] [手数] 或 /德州扑克 赌命 [金额]（默认带入100；乱斗局、读命、赌命局、读命局均可）。乱斗可指定 1–100 手，例如 /德州扑克 乱斗 200 10，省略时默认20手。乱斗/赌命默认盲注按带入5%/10%向上取整，不涨盲、无前注、自由加注。',

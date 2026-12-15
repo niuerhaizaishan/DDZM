@@ -311,10 +311,10 @@ class RandomEventSettingsRecord(Base):
         Integer, nullable=False, default=15, server_default="15"
     )
     submission_default_event_reward: Mapped[int] = mapped_column(
-        Integer, nullable=False, default=30, server_default="30"
+        Integer, nullable=False, default=50, server_default="50"
     )
     global_completion_reward: Mapped[int] = mapped_column(
-        Integer, nullable=False, default=30, server_default="30"
+        Integer, nullable=False, default=50, server_default="50"
     )
     submission_approval_reward: Mapped[int] = mapped_column(
         Integer, nullable=False, default=10, server_default="10"
@@ -335,7 +335,7 @@ class RandomEventSettingsRecord(Base):
         Integer, nullable=False, default=3, server_default="3"
     )
     vote_ad_slot_limit: Mapped[int] = mapped_column(
-        Integer, nullable=False, default=3, server_default="3"
+        Integer, nullable=False, default=1, server_default="1"
     )
     vote_fallback_minutes: Mapped[int] = mapped_column(
         Integer, nullable=False, default=30, server_default="30"
@@ -1404,6 +1404,8 @@ class BlackjackWagerRecord(Base):
 class TexasHoldemSettingsRecord(Base):
     __tablename__ = "texas_holdem_settings"
     __table_args__ = (
+        CheckConstraint("deathmatch_maximum_buy_in BETWEEN 1 AND 99999", name="ck_texas_deathmatch_buy_in"),
+        CheckConstraint("deathmatch_blind_increase_hands BETWEEN 1 AND 100", name="ck_texas_deathmatch_blind_hands"),
         CheckConstraint("deathmatch_daily_start_limit BETWEEN 1 AND 100", name="ck_texas_holdem_settings_deathmatch_daily_start_limit"),
         CheckConstraint("brawl_max_hands BETWEEN 0 AND 100", name="ck_texas_holdem_settings_brawl_max_hands"),
         CheckConstraint("brawl_small_blind_percent BETWEEN 1 AND 99", name="ck_texas_holdem_settings_brawl_small_blind_percent"),
@@ -1418,11 +1420,13 @@ class TexasHoldemSettingsRecord(Base):
         CheckConstraint('brawl_blind_increase_hands BETWEEN 1 AND 100', name="ck_texas_holdem_settings_brawl_blind_increase_hands"),
     )
 
-    brawl_minimum_buy_in: Mapped[int] = mapped_column(Integer, default=50, server_default="50", nullable=False)
-    brawl_maximum_buy_in: Mapped[int] = mapped_column(Integer, default=200, server_default="200", nullable=False)
+    brawl_minimum_buy_in: Mapped[int] = mapped_column(Integer, default=1, server_default="1", nullable=False)
+    brawl_maximum_buy_in: Mapped[int] = mapped_column(Integer, default=100, server_default="100", nullable=False)
     brawl_daily_start_limit: Mapped[int] = mapped_column(Integer, default=1, server_default="1", nullable=False)
-    brawl_blind_increase_hands: Mapped[int] = mapped_column(Integer, default=2, server_default="2", nullable=False)
+    brawl_blind_increase_hands: Mapped[int] = mapped_column(Integer, default=3, server_default="3", nullable=False)
 
+    deathmatch_maximum_buy_in: Mapped[int] = mapped_column(Integer, default=100, server_default="100", nullable=False)
+    deathmatch_blind_increase_hands: Mapped[int] = mapped_column(Integer, default=3, server_default="3", nullable=False)
     deathmatch_daily_start_limit: Mapped[int] = mapped_column(Integer, default=1, server_default="1", nullable=False)
     brawl_max_hands: Mapped[int] = mapped_column(Integer, default=20, server_default="20", nullable=False)
     brawl_small_blind_percent: Mapped[int] = mapped_column(Integer, default=5, server_default="5", nullable=False)
@@ -1503,7 +1507,7 @@ class TexasHoldemGameRecord(Base):
     hand_seats: Mapped[list[int] | None] = mapped_column(JSON)
 
     brawl_max_hands_snapshot: Mapped[int] = mapped_column(Integer, default=20, server_default="20", nullable=False)
-    brawl_rules_version: Mapped[int] = mapped_column(Integer, default=1, server_default="0", nullable=False)
+    brawl_rules_version: Mapped[int] = mapped_column(Integer, default=2, server_default="0", nullable=False)
     brawl_small_blind_percent_snapshot: Mapped[int] = mapped_column(Integer, default=5, server_default="5", nullable=False)
     brawl_big_blind_percent_snapshot: Mapped[int] = mapped_column(Integer, default=10, server_default="10", nullable=False)
     brawl_action_timeout_seconds_snapshot: Mapped[int] = mapped_column(Integer, default=60, server_default="60", nullable=False)

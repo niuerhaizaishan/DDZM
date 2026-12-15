@@ -788,10 +788,12 @@ def test_texas_holdem_settings_core_api_round_trip_and_validates_ranges(client, 
         "small_blind_percent": 5,
         "big_blind_percent": 10,
         "rake_percent": 13,
-        "brawl_minimum_buy_in": 50,
-        "brawl_maximum_buy_in": 200,
+        "brawl_minimum_buy_in": 1,
+        "brawl_maximum_buy_in": 100,
         "brawl_daily_start_limit": 1,
-        "brawl_blind_increase_hands": 2,
+        "brawl_blind_increase_hands": 3,
+        "deathmatch_maximum_buy_in": 100,
+        "deathmatch_blind_increase_hands": 3,
         "deathmatch_daily_start_limit": 1,
         "brawl_max_hands": 20,
         "brawl_small_blind_percent": 5,
@@ -3868,7 +3870,7 @@ def test_random_event_settings_are_available_through_internal_api(client, header
             "signup_allowed_commands": ["/加入", "/退出", "/打卡"],
             "in_progress_allowed_commands": ["/退出", "/打卡"],
             "blocked_message": "当前有随机事件发生，监事不会处理。",
-            "global_completion_reward": 30,
+            "global_completion_reward": 50,
             "tipping_duration_seconds": 75,
             "signup_notice_group_ids": [group_id],
             "signup_invite_urls": invite_urls,
@@ -3879,7 +3881,7 @@ def test_random_event_settings_are_available_through_internal_api(client, header
     assert response.json()["schedule_times"] == ["10:00", "14:00"]
     assert response.json()["signup_allowed_commands"] == ["/加入", "/退出", "/打卡"]
     assert response.json()["in_progress_allowed_commands"] == ["/退出", "/打卡"]
-    assert response.json()["global_completion_reward"] == 30
+    assert response.json()["global_completion_reward"] == 50
     assert response.json()["tipping_duration_seconds"] == 75
     assert response.json()["signup_notice_group_ids"] == [group_id]
     assert response.json()["signup_invite_urls"] == invite_urls
@@ -4258,8 +4260,8 @@ def test_random_event_vote_report_and_admin_actions(app_context, headers):
     assert report["status"] == "open"
     assert report["group_name"] == group.name
     assert report["total_votes"] == 2
-    assert [item["position"] for item in report["candidates"]] == [1, 2, 3, 4, 5, 6]
-    assert [item["votes"] for item in report["candidates"]] == [1, 1, 0, 0, 0, 0]
+    assert [item["position"] for item in report["candidates"]] == [1, 2, 3, 4]
+    assert [item["votes"] for item in report["candidates"]] == [1, 1, 0, 0]
     assert report["candidates"][0]["voters"] == ["投票乙"]
     assert report["candidates"][1]["voters"] == ["投票甲"]
     assert report["candidates"][3]["vacant"] is True
@@ -4315,7 +4317,7 @@ def test_random_event_vote_settings_round_trip(client, headers):
     assert initial["vote_close_offset_minutes"] == 10
     assert initial["vote_broadcast_interval_minutes"] == 30
     assert initial["vote_random_candidates"] == 3
-    assert initial["vote_ad_slot_limit"] == 3
+    assert initial["vote_ad_slot_limit"] == 1
     assert initial["vote_fallback_minutes"] == 30
     assert initial["vote_allow_change"] is True
 

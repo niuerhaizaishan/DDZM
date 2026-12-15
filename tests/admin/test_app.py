@@ -4393,7 +4393,7 @@ def test_admin_proxies_versioned_texas_holdem_settings(client, headers, core):
     assert updated.status_code == 200
     assert updated.json()["enabled"] is False
     assert updated.json()["action_timeout_seconds"] == 90
-    assert core.texas_holdem_settings == payload
+    assert core.texas_holdem_settings == {**payload,"deathmatch_maximum_buy_in":100,"deathmatch_blind_increase_hands":3}
 
 
 def test_admin_rejects_invalid_texas_holdem_settings_before_relay(client, headers, core):

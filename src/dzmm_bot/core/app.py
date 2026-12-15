@@ -317,10 +317,12 @@ def create_server(repository: CoreRepository, settings: Settings) -> Server:
 
 # Keep the brawl API extension local to the Texas routes' allowed module.
 class TexasHoldemSettingsResponse(BaseTexasHoldemSettingsResponse):
-    brawl_minimum_buy_in: int = 50
-    brawl_maximum_buy_in: int = 200
+    brawl_minimum_buy_in: int = 1
+    brawl_maximum_buy_in: int = 100
     brawl_daily_start_limit: int = 1
-    brawl_blind_increase_hands: int = 2
+    brawl_blind_increase_hands: int = 3
+    deathmatch_maximum_buy_in: int = 100
+    deathmatch_blind_increase_hands: int = 3
     deathmatch_daily_start_limit: int = 1
     brawl_max_hands: int = 20
     brawl_small_blind_percent: int = 5
@@ -335,6 +337,8 @@ class SetTexasHoldemSettingsRequest(BaseSetTexasHoldemSettingsRequest):
     brawl_minimum_buy_in: StrictInt | None = Field(default=None, ge=1, le=99999)
     brawl_maximum_buy_in: StrictInt | None = Field(default=None, ge=1, le=99999)
     brawl_daily_start_limit: StrictInt | None = Field(default=None, ge=1, le=100)
+    deathmatch_maximum_buy_in: StrictInt | None = Field(default=None, ge=1, le=99999)
+    deathmatch_blind_increase_hands: StrictInt | None = Field(default=None, ge=1, le=100)
     brawl_blind_increase_hands: StrictInt | None = Field(default=None, ge=1, le=100)
     deathmatch_daily_start_limit: StrictInt | None = Field(default=None, ge=1, le=100)
     brawl_max_hands: StrictInt | None = Field(default=None, ge=0, le=100)
@@ -2801,11 +2805,11 @@ def create_app(
         values = request.model_dump()
         current = repository.get_texas_holdem_settings()
         for key in ("rake_percent", "brawl_minimum_buy_in", "brawl_maximum_buy_in",
-                    "brawl_daily_start_limit", "brawl_blind_increase_hands",
+                    "brawl_daily_start_limit", "brawl_blind_increase_hands", "deathmatch_maximum_buy_in", "deathmatch_blind_increase_hands",
                     "deathmatch_daily_start_limit", "brawl_max_hands", "brawl_small_blind_percent", "brawl_big_blind_percent", "brawl_action_timeout_seconds", "brawl_timeout_kick_threshold", "brawl_exit_penalty_percent"):
             if values[key] is None:
                 values[key] = getattr(current, key)
-        if values["brawl_minimum_buy_in"] > values["brawl_maximum_buy_in"]:
+        if values["brawl_minimum_buy_in"] > min(values["brawl_maximum_buy_in"], values["deathmatch_maximum_buy_in"]):
             raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "invalid brawl buy-in range")
         if not (1 <= values["brawl_small_blind_percent"] < values["brawl_big_blind_percent"] <= 100):
             raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "invalid brawl blind percentages")
