@@ -86,3 +86,12 @@ test('API distinguishes activity rejection from version conflict, including prox
     assert.equal(events.length, Number(isVersion));
   }
 });
+
+
+test('decimal stock multipliers save while integer limits remain strict', () => {
+  const { validateFields } = load('src/components/business/schema.ts');
+  const { stockFields } = load('src/components/business/phase4Schema.ts');
+  for (const value of [0, 1.5, 3, 10]) assert.equal(validateFields({volatility_multiplier:value},stockFields),'');
+  for (const value of [-1, 10.01, NaN, Infinity, '3', null]) assert.notEqual(validateFields({volatility_multiplier:value},stockFields),'');
+  for (const value of [1.5, NaN, Infinity]) assert.notEqual(validateFields({daily_limit:value},stockFields),'');
+});

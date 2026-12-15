@@ -107,7 +107,7 @@ class StockSettings(BaseModel):
     amounts: list[int] = Field(default_factory=lambda: [10, 30, 50], min_length=1, max_length=10)
     daily_limit: int = Field(default=200, ge=1, le=10000, strict=True)
     holding_limit: int = Field(default=2000, ge=1, le=10000, strict=True)
-    volatility_multiplier: float = Field(default=1, ge=0, le=10, strict=True, allow_inf_nan=False)
+    volatility_multiplier: float = Field(default=3, ge=0, le=10, strict=True, allow_inf_nan=False)
     sell_fee_percent: float = Field(default=3, ge=0, le=100, strict=True, allow_inf_nan=False)
     freshness_seconds: int = Field(default=15, ge=5, le=60, strict=True)
     report_enabled: StrictBool = False

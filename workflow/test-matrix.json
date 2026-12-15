@@ -219,6 +219,18 @@
         "tests/deploy/test_potion_restock_slots_migration.py"
       ],
       "requires_postgres": true
+    },
+    "stock-volatility": {
+      "description": "股票默认三倍涨跌、持仓结算及真实迁移回归",
+      "type": "pytest",
+      "requires_postgres": true,
+      "paths": [
+        "tests/core/test_stocks.py",
+        "tests/core/test_stock_volatility.py",
+        "tests/core/test_stock_naming.py",
+        "tests/core/test_holdings_private.py",
+        "tests/deploy/test_stock_volatility_migration.py"
+      ]
     }
   }
 }

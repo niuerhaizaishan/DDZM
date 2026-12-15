@@ -26,7 +26,7 @@ def pilot():
         session.add(GroupChatRecord(id=gid, name="试点", chatroom_id="group-1", listening_enabled=True, games_enabled=True, random_events_enabled=False, announcements_enabled=True, created_at=now, updated_at=now))
         session.add(UserRecord(id=uid, platform_id="player", display_name="小明", employee_number=1, balance=500, joined_at=now))
     repo = CoreRepository(factory)
-    config = StockSettings(enabled=True, group_ids=[gid], report_group_ids=[gid], employee_ids=[uid]).model_dump(mode="json")
+    config = StockSettings(volatility_multiplier=1, enabled=True, group_ids=[gid], report_group_ids=[gid], employee_ids=[uid]).model_dump(mode="json")
     with factory.begin() as session:
         session.add(StockExchangeRecord(id=1, settings=config, state={"pool": 0, "orders": {}, "positions": {}, "reports": {}}))
     repo.set_stock_settings(config)
@@ -671,12 +671,12 @@ def test_volatility_multiplier_validation(invalid):
         StockSettings(volatility_multiplier=invalid)
 
 
-def test_old_settings_default_to_original_volatility(pilot):
+def test_old_settings_default_to_triple_volatility(pilot):
     repo, factory, now, uid, gid = pilot
     with factory.begin() as session:
         row = session.get(StockExchangeRecord, 1)
         row.settings = {key: value for key, value in row.settings.items() if key != "volatility_multiplier"}
-    assert repo.get_stock_settings()["volatility_multiplier"] == 1
+    assert repo.get_stock_settings()["volatility_multiplier"] == 3
     assert set_multiplier(repo, 0)["volatility_multiplier"] == 0
     assert set_multiplier(repo, 10)["volatility_multiplier"] == 10
 
