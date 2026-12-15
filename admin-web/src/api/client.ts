@@ -33,7 +33,13 @@ export function hasCredentials() {
 }
 
 function extractMessage(detail: unknown): string {
-  if (typeof detail === 'string') return detail;
+  if (typeof detail === 'string') {
+    // Core errors can cross the admin proxy as a JSON-encoded detail string.
+    if (detail.trim().startsWith('{') || detail.trim().startsWith('[')) {
+      try { return extractMessage(JSON.parse(detail)); } catch { /* Keep plain text. */ }
+    }
+    return detail;
+  }
   if (Array.isArray(detail)) return detail.map(extractMessage).join('；');
   if (detail && typeof detail === 'object') {
     const item = detail as Record<string, unknown>;
@@ -69,14 +75,21 @@ export async function api<T>(path: string, options: RequestOptions = {}): Promis
     const raw = await response.text();
     let detail: unknown = raw;
     try { detail = JSON.parse(raw); } catch { /* Plain-text proxy errors are supported. */ }
-    const message = response.status === 409
-      ? `版本冲突：配置已更新，请刷新后重试。${extractMessage(detail)}`
-      : extractMessage(detail);
+    const payload = detail && typeof detail === 'object' ? (detail as Record<string, unknown>).detail : undefined;
+    const versionConflict = response.status === 409 && payload && typeof payload === 'object' && 'version' in payload;
+    const reason = extractMessage(detail);
+    const conflicts: Record<string, string> = {
+      active_gameplay: '本群有进行中的玩法或活动，暂不能停止监听或删除；请等待结束，或在对应玩法页面结束后重试。',
+      last_enabled_group: '至少保留一个启用监听的群聊。',
+      duplicate_name: '群聊名称已存在，请使用其他名称。',
+      duplicate_chatroom: '该群聊已配置，请勿重复添加。',
+    };
+    const message = versionConflict ? '版本冲突：配置已更新，请刷新后重试。' : conflicts[reason] ?? reason;
     if (response.status === 401 && !anonymous && explicitToken === undefined) {
       clearCredentials();
       window.dispatchEvent(new Event('admin:unauthorized'));
     }
-    if (response.status === 409) window.dispatchEvent(new CustomEvent('admin:conflict', { detail: message }));
+    if (versionConflict) window.dispatchEvent(new CustomEvent('admin:conflict', { detail: message }));
     throw new ApiError(response.status, message, detail);
   }
   if (response.status === 204) return undefined as T;

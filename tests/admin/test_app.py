@@ -4860,7 +4860,7 @@ def test_admin_brawl_settings_update_and_legacy_patch_preserve_current_values(cl
     ("brawl", 20, "乱斗（第 6/20 手）"),
     ("brawl", 0, "乱斗（第 6/不限 手）"),
     ("deathmatch", 0, "赌命（第 6 手）"),
-    ("cash", 20, "现金桌"),
+    ("cash", 20, "标准模式"),
 ])
 def test_admin_brawl_actual_public_card_rendering(mode, max_hands, expected_mode):
     root = Path(__file__).resolve().parents[2]

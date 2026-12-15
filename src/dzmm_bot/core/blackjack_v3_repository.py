@@ -338,6 +338,8 @@ class BlackjackRepositoryMixin(PreviousBlackjackRepositoryMixin):
             game.current_seat = d["hands"][pending[0]]["seat"]
             d["phase"] = "players"
         else:
+            if d["hands"] and all(h["state"] in {"bust", "forfeited"} for h in d["hands"]):
+                return "全部闲家手牌已爆牌或退赛，庄家自动获胜。\n" + self._bj3_prepare_settlement(session, game, now)
             d["phase"], game.current_seat = "dealer", 0
         game.deadline = now + timedelta(seconds=d["rules"]["action_seconds"])
         prompt = self._bj3_prompt(game)
@@ -405,8 +407,8 @@ class BlackjackRepositoryMixin(PreviousBlackjackRepositoryMixin):
             else:
                 h["cards"] = cards
         points = _points(cards)
-        done = command in {"/停牌", "/加倍"} or points >= 21
-        status = "爆牌待结算" if points > 21 else "21点自动停牌" if points == 21 else "停牌" if done else ""
+        done = command in {"/停牌", "/加倍"} or points > 21 or (dealer and points == 21)
+        status = "爆牌待结算" if points > 21 else "21点自动停牌" if dealer and points == 21 else "停牌" if done else ""
         action = f"加倍至 {h['amount']}，" if command == "/加倍" else ""
         text = (f"{label} {action}" + (f"补到 {_hand([drawn])}：\n" if drawn else "")
                 + f"牌型：{_hand(cards)}" + (f"，{status}" if status else ""))

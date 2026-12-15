@@ -29,6 +29,15 @@ STOCK_QUOTE_PAGE_SIZE = 10
 STOCK_REPORT_RETRY_SECONDS = 60
 
 
+class HoldingsReply(str):
+    """Personal detail plus a separate public-safe portfolio summary."""
+
+    def __new__(cls, detail, summary):
+        result = super().__new__(cls, detail)
+        result.summary = summary
+        return result
+
+
 class PublicStockReply(str):
     """A successful public query, eligible for configured group delivery."""
 
@@ -628,7 +637,8 @@ class StockExchangeMixin:
                     if not position.get("sold"):
                         holdings.setdefault(position["symbol"], []).append(position)
                 if not holdings:
-                    return f"{user.display_name}，你还没有在持股票。"
+                    return HoldingsReply(f"{user.display_name}，你还没有在持股票。",
+                        f"{user.display_name}，你的摸鱼持仓如下：\n-总持仓: 0.00{currency}\n-持仓盈亏: +0.00{currency}（+0.00%）")
                 lines = []
                 total, principal = 0, 0
                 complete = True
@@ -659,7 +669,7 @@ class StockExchangeMixin:
                     f"-持仓盈亏: {total - principal:+.2f}{currency}（{Decimal(total - principal) / principal * 100:+.2f}%）" if complete and principal else "-持仓盈亏: 待补齐",
                     "-持有股票:",
                 ]
-                return "\n".join(summary + lines + [f"现值为扣除卖出手续费前的金额，卖出收取 {fee_percent_text(settings.sell_fee_percent)}% 手续费，扣费后到账向下取整。"])
+                return HoldingsReply("\n".join(summary + lines + [f"现值为扣除卖出手续费前的金额，卖出收取 {fee_percent_text(settings.sell_fee_percent)}% 手续费，扣费后到账向下取整。"]), "\n".join(summary[:3]))
             if action == "战报":
                 day = args[1] if len(args) > 1 else max(state["reports"], default="")
                 report = state["reports"].get(day)

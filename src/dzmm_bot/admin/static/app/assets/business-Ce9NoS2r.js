@@ -1,1 +1,0 @@
-import{G as s,O as a}from"./index-Doz5wnxs.js";function f(t,i){let e,u=!1;function n(){if(u||t.value||!e)return;const o=e;e=void 0,i(o)}const r=s(t,o=>{o||n()});return a(()=>{u=!0,e=void 0,r()}),o=>{e=o,n()}}export{f as u};

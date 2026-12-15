@@ -855,7 +855,7 @@ def test_texas_holdem_hand_starts_only_after_all_private_cards_are_delivered(
                 )
             )
         )
-    assert len(announcements) == 1
+    assert len(announcements) == 2
     assert "底牌已全部送达" in announcements[0]
     assert f"下一位：{summary.current_seat}号" in announcements[0]
     assert all(text.count("\n") <= 10 and len(text) <= 1000 for text in announcements)
@@ -887,14 +887,15 @@ def test_texas_holdem_initial_notice_explains_current_legal_actions(
             )
         ).all()
 
-    assert len(notices) == 1
-    assert notices[-1].splitlines()[-8:] == [
+    assert len(notices) == 2
+    assert "\n".join(notices).splitlines()[-9:] == [
         f"下一位：{actor.seat_number}号 {actor.display_name}",
         "底池：3摸鱼币",
         "已投入：1 | 需补齐：1",
         "/跟注 —— 投入1",
         "/加注 4 —— 最低加到本轮总额4",
         "/全下 —— 投入剩余19",
+        "/弃牌 —— 放弃本手，已投入筹码不退",
         "/退出 —— 放弃本手，已投入筹码不退",
         "请在120秒内行动；超时将自动弃牌。",
     ]
@@ -1665,7 +1666,7 @@ def test_group_chat_with_active_gameplay_cannot_be_disabled(repository, now):
         )
 
 
-def test_group_chat_cannot_disable_an_active_specific_game(repository, now):
+def test_group_chat_can_disable_new_games_without_interrupting_active_game(repository, now):
     from dzmm_bot.core.group_games import GROUP_GAME_TYPES
     from dzmm_bot.core.repository import GroupChatConflict
 
@@ -1694,22 +1695,13 @@ def test_group_chat_cannot_disable_an_active_specific_game(repository, now):
         "texas-owner", 20, now, texas_group.id
     ).status == "created"
 
-    with pytest.raises(GroupChatConflict, match="active_gameplay"):
-        repository.update_group_chat(
-            number_group.id,
-            enabled_game_types=tuple(
-                item for item in GROUP_GAME_TYPES if item != "number_bomb"
-            ),
-            now=now + timedelta(minutes=1),
-        )
-    with pytest.raises(GroupChatConflict, match="active_gameplay"):
-        repository.update_group_chat(
-            texas_group.id,
-            enabled_game_types=tuple(
-                item for item in GROUP_GAME_TYPES if item != "texas_holdem"
-            ),
-            now=now + timedelta(minutes=1),
-        )
+    for group, game_type in ((number_group, 'number_bomb'), (texas_group, 'texas_holdem')):
+        updated = repository.update_group_chat(group.id, games_enabled=False,
+            enabled_game_types=tuple(item for item in GROUP_GAME_TYPES if item != game_type),
+            now=now + timedelta(minutes=1))
+        assert not updated.games_enabled
+        assert game_type not in updated.enabled_game_types
+        assert repository.active_gameplay_summary('', now, group.id).game_type == game_type
 
 
 def test_red_packets_are_isolated_by_group_while_daily_starts_are_global(

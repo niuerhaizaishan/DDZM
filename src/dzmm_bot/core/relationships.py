@@ -4,7 +4,7 @@ from uuid import UUID
 import random
 import unicodedata
 
-from pydantic import BaseModel, ConfigDict, Field, StrictBool
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator
 from sqlalchemy import select, or_, and_, func
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
@@ -38,10 +38,11 @@ class RelationshipSettings(BaseModel):
     break_decay_step: int = Field(default=5, ge=0, le=100, strict=True)
     auto_end_threshold: int = Field(default=60, ge=0, le=100, strict=True)
     daily_restock_quantity: int = Field(default=20, ge=0, le=999999, strict=True)
-    spring_daily_restock_quantity: int = Field(default=20, ge=0, le=999999, strict=True)
-    viagra_daily_restock_quantity: int = Field(default=20, ge=0, le=999999, strict=True)
+    spring_daily_restock_quantity: int = Field(default=10, ge=0, le=999999, strict=True)
+    viagra_daily_restock_quantity: int = Field(default=10, ge=0, le=999999, strict=True)
     stock_naming_daily_restock_quantity: int = Field(default=20, ge=0, le=999999, strict=True)
-    restock_time: str = Field(default='08:00', pattern=r'^([01]\d|2[0-3]):[0-5]\d$')
+    restock_time: str = Field(default='09:00', pattern=r'^([01]\d|2[0-3]):[0-5]\d$')
+    restock_times: list[str] = Field(default_factory=lambda: ['09:00', '14:00'], min_length=1, max_length=24)
     stock_naming_restock_time: str = Field(default='08:00', pattern=r'^([01]\d|2[0-3]):[0-5]\d$')
     threshold: int = Field(default=100, ge=1, le=100, strict=True)
     fee: int = Field(default=500, ge=0, le=999999, strict=True)
@@ -49,6 +50,16 @@ class RelationshipSettings(BaseModel):
     relationship_limit: int | None = Field(default=None, ge=1, le=10000, strict=True)
     pending_limit: int = Field(default=10, ge=1, le=100, strict=True)
     rebind_cooldown_hours: int = Field(default=24, ge=0, le=720, strict=True)
+
+    @field_validator('restock_times')
+    @classmethod
+    def validate_restock_times(cls, values):
+        import re
+        if any(not re.fullmatch(r'([01]\d|2[0-3]):[0-5]\d', value) for value in values):
+            raise ValueError('补货时间须为 HH:MM')
+        if len(values) != len(set(values)):
+            raise ValueError('补货时间不能重复')
+        return sorted(values)
 
 
 def pair_key(a, b):
@@ -98,6 +109,7 @@ class RelationshipsMixin:
         for key in ('spring_daily_restock_quantity', 'viagra_daily_restock_quantity'):
             saved.setdefault(key, saved.get('daily_restock_quantity', 20))
         saved.setdefault('stock_naming_restock_time', saved.get('restock_time', '08:00'))
+        saved.setdefault('restock_times', [saved['restock_time']] if 'restock_time' in saved else ['09:00', '14:00'])
         normalized = RelationshipSettings(**saved).model_dump()
         if existing.settings != normalized:
             existing.settings = normalized
@@ -118,6 +130,13 @@ class RelationshipsMixin:
             row = self._relationship_control(session, lock=True)
             before = dict(row.settings)
             changes = dict(changes)
+            if 'restock_times' in changes:
+                validated = RelationshipSettings(**{**before, **changes})
+                changes['restock_times'] = validated.restock_times
+                changes['restock_time'] = validated.restock_times[0]
+            elif 'restock_time' in changes and changes['restock_time'] != before['restock_time']:
+                # Compatibility for the original single-time admin clients.
+                changes['restock_times'] = [changes['restock_time']]
             if 'daily_restock_quantity' in changes and changes['daily_restock_quantity'] != before['daily_restock_quantity']:
                 for key in ('spring_daily_restock_quantity', 'viagra_daily_restock_quantity'):
                     changes.setdefault(key, changes['daily_restock_quantity'])
@@ -632,30 +651,42 @@ class RelationshipsMixin:
                 active = active_rows.get(pair)
                 if active is not None and intimacy.value < int(settings.get('auto_end_threshold', 60)):
                     self._relationship_end(session, active, '亲密度衰减低于自动解除阈值', now)
-            # Each schedule runs once per day. Respect the old shared receipt
-            # so deploying after today's restock cannot refill sold stock.
+            # A receipt belongs to an exact local date and schedule slot.
+            # After downtime only the latest due slot restores stock.
             restock_key = decay_date.isoformat()
-            legacy_restock = session.scalar(select(RelationshipIntimacyEventRecord.id).where(
+            legacy_restock = session.scalar(select(RelationshipIntimacyEventRecord).where(
                 RelationshipIntimacyEventRecord.source == 'shop_restock',
                 RelationshipIntimacyEventRecord.source_key == restock_key,
                 RelationshipIntimacyEventRecord.pair == 'shop',
             ))
             schedules = (
-                ('relationship_potions', 'restock_time', (
+                ('relationship_potions', settings['restock_times'], (
                     ('relationship_spring', 'spring_daily_restock_quantity'),
                     ('relationship_viagra', 'viagra_daily_restock_quantity'),
                 )),
-                ('stock_naming', 'stock_naming_restock_time', (
+                ('stock_naming', [settings['stock_naming_restock_time']], (
                     ('stock_naming', 'stock_naming_daily_restock_quantity'),
                 )),
             )
-            for marker, time_key, products in schedules:
-                hour, minute = (int(v) for v in settings[time_key].split(':', 1))
-                if legacy_restock is not None or (now.hour, now.minute) < (hour, minute):
+            for marker, times, products in schedules:
+                due = [value for value in times if value <= now.strftime('%H:%M')]
+                if not due:
                     continue
-                if session.scalar(select(RelationshipIntimacyEventRecord.id).where(
+                slot = max(due)
+                hour, minute = map(int, slot.split(':'))
+                scheduled_at = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+                old_receipt = session.scalar(select(RelationshipIntimacyEventRecord).where(
                     RelationshipIntimacyEventRecord.source == 'shop_restock',
                     RelationshipIntimacyEventRecord.source_key == restock_key,
+                    RelationshipIntimacyEventRecord.pair == marker,
+                ))
+                if legacy_restock is not None or any(receipt is not None and (marker == 'stock_naming' or receipt.created_at.astimezone(BEIJING) >= scheduled_at)
+                       for receipt in (legacy_restock, old_receipt)):
+                    continue
+                receipt_key = restock_key if marker == 'stock_naming' else f'{restock_key}:{slot}'
+                if session.scalar(select(RelationshipIntimacyEventRecord.id).where(
+                    RelationshipIntimacyEventRecord.source == 'shop_restock',
+                    RelationshipIntimacyEventRecord.source_key == receipt_key,
                     RelationshipIntimacyEventRecord.pair == marker,
                 )) is None:
                     self._ensure_shop_catalog(session)
@@ -664,7 +695,7 @@ class RelationshipsMixin:
                         if item is not None:
                             item.stock = int(settings.get(quantity_key, 20))
                             item.unlimited_stock = False
-                    session.add(RelationshipIntimacyEventRecord(pair=marker, source='shop_restock', source_key=restock_key, gain=0, created_at=now))
+                    session.add(RelationshipIntimacyEventRecord(pair=marker, source='shop_restock', source_key=receipt_key, gain=0, created_at=now))
 
 
     def _chop_bonus_remaining(self, session, user, now):

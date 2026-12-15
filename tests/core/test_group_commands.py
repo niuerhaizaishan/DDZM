@@ -2988,7 +2988,8 @@ def test_me_alias_shows_balance_level_and_today_income_without_count():
     assert "今日收益：-2 摸鱼币" in _latest_reply(factory)
 
 
-def test_undercover_group_commands_signup_deal_vote_and_settle():
+@pytest.mark.parametrize('disable_mid_game', [False, True])
+def test_undercover_group_commands_signup_deal_vote_and_settle(disable_mid_game):
     from dzmm_bot.core.schema import (
         UndercoverGamePlayerRecord,
         UndercoverGameRecord,
@@ -2998,9 +2999,13 @@ def test_undercover_group_commands_signup_deal_vote_and_settle():
 
     service, repository, factory = _service()
     now = datetime(2026, 8, 5, 2, 0, tzinfo=UTC)
+    receive = _receive
+    if disable_mid_game:
+        group = repository.bootstrap_primary_group('https://www.aikda.com/chat?c=undercover-switch', now)
+        receive = lambda *args: _group_receive(*args, group.chatroom_id)
     platform_ids = ["undercover-1", "undercover-2", "undercover-3", "undercover-4"]
     for number, platform_id in enumerate(platform_ids, start=1):
-        _receive(service, f"join-{number}", platform_id, f"/入职 员工{number}", now)
+        receive(service, f"join-{number}", platform_id, f"/入职 员工{number}", now)
     with factory.begin() as session:
         session.add(
             UndercoverWordSetRecord(
@@ -3015,10 +3020,10 @@ def test_undercover_group_commands_signup_deal_vote_and_settle():
         [(platform_id, f"direct-{platform_id}") for platform_id in platform_ids], now
     )
 
-    _receive(service, "undercover-start", platform_ids[0], "/谁是卧底 4", now)
+    receive(service, "undercover-start", platform_ids[0], "/谁是卧底 4", now)
     assert "报名开启" in _latest_reply(factory)
     for index, platform_id in enumerate(platform_ids[1:], start=2):
-        _receive(service, f"undercover-join-{index}", platform_id, "/加入", now)
+        receive(service, f"undercover-join-{index}", platform_id, "/加入", now)
     assert "正在私聊发放身份" in _latest_reply(factory)
 
     with factory() as session:
@@ -3040,15 +3045,21 @@ def test_undercover_group_commands_signup_deal_vote_and_settle():
     undercover_seat = next(seat for _, role, seat in players if role == "undercover")
     seat_by_platform_id = {platform_id: seat for platform_id, _, seat in players}
 
-    _receive(service, "undercover-exit-next", platform_ids[0], "/退出", now)
+    receive(service, "undercover-exit-next", platform_ids[0], "/退出", now)
     exit_reply = _latest_reply(factory)
     assert "下一轮退出" in exit_reply
     assert "员工1" in exit_reply
     assert repository.undercover_session_summary().state == "speaking"
 
-    _receive(service, "undercover-vote", platform_ids[0], "/开始投票", now)
+    if disable_mid_game:
+        from dzmm_bot.core.schema import PRIMARY_GROUP_CHAT_ID
+        from dzmm_bot.core.group_games import GROUP_GAME_TYPES
+        repository.update_group_chat(PRIMARY_GROUP_CHAT_ID, games_enabled=False,
+            enabled_game_types=[key for key in GROUP_GAME_TYPES if key != 'undercover'], now=now)
+
+    receive(service, "undercover-vote", platform_ids[0], "/开始投票", now)
     assert "投票开始" in _latest_reply(factory)
-    _receive(
+    receive(
         service,
         "undercover-ballot-1",
         platform_ids[0],
@@ -3059,7 +3070,7 @@ def test_undercover_group_commands_signup_deal_vote_and_settle():
         f"{seat_by_platform_id[platform_ids[0]]}号 员工1 已投票（1/4）"
         in _latest_reply(factory)
     )
-    _receive(
+    receive(
         service,
         "undercover-skip-3",
         platform_ids[1],
@@ -3072,7 +3083,7 @@ def test_undercover_group_commands_signup_deal_vote_and_settle():
         in skip_reply
     )
     assert "已投票 1 人、弃票 1 人" in skip_reply
-    _receive(
+    receive(
         service,
         "undercover-abstained-ballot",
         platform_ids[2],
@@ -3081,7 +3092,7 @@ def test_undercover_group_commands_signup_deal_vote_and_settle():
     )
     assert "本轮已经弃票" in _latest_reply(factory)
     for index, platform_id in ((2, platform_ids[1]), (4, platform_ids[3])):
-        _receive(
+        receive(
             service,
             f"undercover-ballot-{index}",
             platform_id,

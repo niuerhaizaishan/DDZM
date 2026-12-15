@@ -189,7 +189,7 @@ def test_first_card_double_and_dealer_can_stand_below_seventeen(table, monkeypat
     conserved(table)
 
 
-def test_both_bust_push_and_all_bust_still_require_dealer_action(table, monkeypatch):
+def test_all_bust_immediately_settles_dealer_win_and_side_bet_loss(table, monkeypatch):
     rig(monkeypatch, ("spades", 10), ("hearts", 10), ("clubs", 10),
         ("hearts", 5), ("diamonds", 10), ("clubs", 5))
     start(table)
@@ -197,12 +197,78 @@ def test_both_bust_push_and_all_bust_still_require_dealer_action(table, monkeypa
     send(table, "p2", "/边注 闲家1 20", 30)
     close(table)
     send(table, "p1", "/要牌", 56)
-    assert "轮到庄家" in send(table, "p1", "/要牌", 57)
-    assert game(table).state == "playing"
-    send(table, "dealer", "/要牌", 58)
-    assert "流水校验" in send(table, "dealer", "/要牌", 59)
-    assert all(v == 5000 for v in balances(table).values())
-    assert game(table).runtime["hands"][0]["result"] == "push"
+    result = send(table, "p1", "/要牌", 57, 'last-bust')
+    assert "庄家自动获胜" in result and "流水校验" in result
+    assert game(table).state == "finished"
+    assert len(game(table).dealer_cards) == 1
+    assert balances(table)['dealer'] == 5035
+    assert balances(table)['p1'] == balances(table)['p2'] == 4980
+    assert game(table).runtime["hands"][0]["result"] == "loss"
+    previous = balances(table)
+    send(table, 'p1', '/要牌', 57, 'last-bust')
+    table[0].run_blackjack_jobs(NOW + timedelta(seconds=200), table[2].id)
+    assert balances(table) == previous
+    conserved(table)
+
+
+def test_player_twenty_one_keeps_turn_and_can_split_any_two_cards(table, monkeypatch):
+    rig(monkeypatch, ('spades', 9), ('hearts', 14), ('clubs', 10))
+    send(table, 'dealer', '/21点 1000')
+    send(table, 'p1', '/加入 20', 1)
+    send(table, 'dealer', '/开始', 2)
+    table[0].run_blackjack_jobs(NOW + timedelta(seconds=62), table[2].id)
+    table[0].run_blackjack_jobs(NOW + timedelta(seconds=122), table[2].id)
+    reply = send(table, 'p1', '/要牌', 123)
+    assert '21点自动停牌' not in reply
+    assert game(table).runtime['phase'] == 'players'
+    assert game(table).runtime['hands'][0]['state'] == 'active'
+    assert '分牌 +20' in send(table, 'p1', '/分牌', 124)
+    assert len(game(table).runtime['hands']) == 2
+    send(table, 'p1', '/停牌', 125)
+    send(table, 'p1', '/停牌', 126)
+    send(table, 'dealer', '/停牌', 127)
+    conserved(table)
+
+
+def test_busted_hand_does_not_end_other_seats_and_mixed_double_bust_still_pushes(table, monkeypatch):
+    rig(monkeypatch, ('spades', 10), ('hearts', 10), ('clubs', 7),
+        ('diamonds', 10), ('hearts', 5), ('clubs', 10), ('clubs', 5))
+    start(table, players=2)
+    first(table)
+    close(table)
+    send(table, 'p1', '/要牌', 56)
+    send(table, 'p1', '/要牌', 57)
+    assert game(table).runtime['phase'] == 'players' and game(table).current_seat == 2
+    send(table, 'p2', '/停牌', 58)
+    send(table, 'dealer', '/要牌', 59)
+    send(table, 'dealer', '/要牌', 60)
+    results = [h['result'] for h in game(table).runtime['hands']]
+    assert results == ['push', 'win']
+    assert balances(table)['p1'] == 5000 and balances(table)['p2'] == 5018
+    conserved(table)
+
+
+def test_all_split_hands_must_bust_before_automatic_settlement(table, monkeypatch):
+    rig(monkeypatch, ('spades', 9), ('hearts', 10), ('clubs', 8),
+        ('diamonds', 10), ('hearts', 5), ('spades', 10), ('clubs', 5))
+    send(table, 'dealer', '/21点 1000')
+    send(table, 'p1', '/加入 20', 1)
+    send(table, 'p2', '/边注 闲家1 10', 3)  # Signup rejects side bets.
+    send(table, 'dealer', '/开始', 4)
+    send(table, 'p2', '/边注 闲家1 10', 5)
+    table[0].run_blackjack_jobs(NOW + timedelta(seconds=64), table[2].id)
+    table[0].run_blackjack_jobs(NOW + timedelta(seconds=124), table[2].id)
+    send(table, 'p1', '/要牌', 125)
+    send(table, 'p1', '/分牌', 126)
+    send(table, 'p1', '/要牌', 127)
+    send(table, 'p1', '/要牌', 128)
+    assert game(table).state == 'playing'
+    send(table, 'p1', '/要牌', 129)
+    result = send(table, 'p1', '/要牌', 130)
+    assert '庄家自动获胜' in result
+    assert len(game(table).dealer_cards) == 1
+    assert all(h['result'] == 'loss' for h in game(table).runtime['hands'])
+    assert game(table).runtime['bets'][0]['result'] == 'loss'
     conserved(table)
 
 

@@ -58,3 +58,31 @@ test('stock times normalize pasted hours and separators before saving', () => {
   assert.equal(stockPushTimesError(normalized), '');
   assert.notEqual(stockPushTimesError(normalizeStockPushTimes(['9:30', '09:30'])), '');
 });
+
+
+test('potion restock validates multiple distinct daily slots', () => {
+  const { restockTimesError } = load('src/components/business/phase4Schema.ts');
+  assert.equal(restockTimesError(['09:00', '14:00']), '');
+  for (const value of [[], ['09:00', '09:00'], ['24:00'], ['9:00']]) assert.notEqual(restockTimesError(value), '');
+});
+
+test('API distinguishes activity rejection from version conflict, including proxied JSON', async () => {
+  const file = path.resolve(__dirname, '../src/api/client.ts');
+  const code = ts.transpileModule(fs.readFileSync(file, 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
+  for (const [detail, isVersion] of [[{ detail: 'active_gameplay' }, false], [{ detail: JSON.stringify({ detail: 'active_gameplay' }) }, false], [{ detail: { message: 'configuration version conflict', version: 4 } }, true]]) {
+    const module = { exports: {} }, events = [];
+    vm.runInNewContext(code, { module, exports: module.exports, Headers, FormData, Blob,
+      sessionStorage: { getItem: () => null },
+      window: { dispatchEvent: event => events.push(event) },
+      CustomEvent: class { constructor(type, options) { this.type = type; this.detail = options.detail; } },
+      fetch: async () => ({ ok: false, status: 409, text: async () => JSON.stringify(detail) })
+    });
+    await assert.rejects(module.exports.api('/api/group-chats/g', { method: 'PATCH', body: {} }), error => {
+      assert.equal(error.status, 409);
+      assert.equal(error.message.includes('版本冲突'), isVersion);
+      if (!isVersion) assert.match(error.message, /进行中的玩法/);
+      return true;
+    });
+    assert.equal(events.length, Number(isVersion));
+  }
+});

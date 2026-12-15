@@ -191,13 +191,32 @@
         "tests/core/test_blackjack.py",
         "tests/core/test_blackjack_v2.py",
         "tests/core/test_blackjack_v3.py",
-          "tests/core/test_blackjack_variable_stakes.py",
+        "tests/core/test_blackjack_variable_stakes.py",
         "tests/core/test_newcomer_games.py",
         "tests/core/test_group_games.py",
         "tests/core/test_app.py::test_blackjack_settings_history_auth_and_validation",
         "tests/admin/test_app.py::test_blackjack_admin_relay_requires_version_and_idempotency",
         "tests/deploy/test_blackjack_migration.py",
         "tests/deploy/test_blackjack_public_migration.py"
+      ],
+      "requires_postgres": true
+    },
+    "gameplay-shop-holdings": {
+      "description": "21点、补货、持仓私聊及群配置行为回归",
+      "type": "pytest",
+      "paths": [
+        "tests/core/test_blackjack_v3.py",
+        "tests/core/test_blackjack.py",
+        "tests/core/test_blackjack_v2.py",
+        "tests/core/test_stocks.py",
+        "tests/core/test_holdings_private.py",
+        "tests/core/test_group_commands.py",
+        "tests/core/test_market_push_intimacy_api.py",
+        "tests/core/test_potion_restock_slots.py",
+        "tests/core/test_repository.py",
+        "tests/core/test_query_push.py",
+        "tests/admin/test_app.py",
+        "tests/deploy/test_potion_restock_slots_migration.py"
       ],
       "requires_postgres": true
     }

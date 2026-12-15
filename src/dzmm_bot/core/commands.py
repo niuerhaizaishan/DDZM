@@ -299,6 +299,16 @@ class GroupCommandHandler:
                 message_id=message.platform_message_id,
             )
             reply = self._reply("/股市", "result", received_at, {"{股市内容}": result})
+            from .stocks import HoldingsReply
+            if message.source_type == "group" and isinstance(result, HoldingsReply):
+                destination = self._repository.direct_chat_destination(message.sender_platform_id)
+                summary = result.summary
+                if destination is None:
+                    return summary + "\n请先私聊总监事发送任意消息，再查询持仓明细。"
+                return [CommandReply(summary), CommandReply(
+                    reply, destination_chatroom_id=destination,
+                    delivery_kind="direct", reference_inbound=False,
+                )]
             if command == "/股市" and isinstance(result, PublicStockReply):
                 return route_query_reply(self._repository, message, command, reply)
             return reply
@@ -668,7 +678,11 @@ class GroupCommandHandler:
             group is not None
             and game_type is not None
             and game_type not in group.enabled_game_types
-            and (game_type != "blackjack" or command == "/21点")
+            and (command in {
+                "/发红包", "/摸鱼躲猫猫", "/记忆考核", "/谁是卧底",
+                "/甩锅游戏", "/蹦蹦数字炸弹", "/德州扑克", "/21点",
+                "/我有你没有", "/国王游戏", "/色色星盘", "/大话骰子", "/真心换真心",
+            } or not self._repository.group_game_is_active(group_chat_id, game_type))
         ):
             return f"本群未开启「{GROUP_GAME_LABELS[game_type]}」。"
         if command == "/发红包":

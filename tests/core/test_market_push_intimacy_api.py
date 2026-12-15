@@ -265,7 +265,7 @@ def test_number_conflicts_preserve_old_goods_and_all_prices_come_from_shop(conte
     with pytest.raises(ValidationError):
         repo.set_relationship_settings({'spring_price': 999, 'viagra_price': 999})
     repo.list_active_items()
-    repo.run_relationship_daily_jobs(NOW + timedelta(hours=1))
+    repo.run_relationship_daily_jobs(NOW + timedelta(hours=3))
     with factory() as session:
         for number, item_id in old_ids.items():
             item = session.get(ItemRecord, item_id)
@@ -273,7 +273,7 @@ def test_number_conflicts_preserve_old_goods_and_all_prices_come_from_shop(conte
         for item_id, price in prices.items():
             item = session.get(ItemRecord, item_id)
             assert item.price == price
-            assert item.stock == (9 if item.system_key == 'intimacy_reset' else 20)
+            assert item.stock == (9 if item.system_key == 'intimacy_reset' else 20 if item.system_key == 'stock_naming' else 10)
     bag = repo.list_user_shop_items(users[0].id)
     assert [(item.public_number, item.quantity) for item in bag] == [(3, 2)]
 

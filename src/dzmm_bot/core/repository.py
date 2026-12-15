@@ -3444,18 +3444,9 @@ class CoreRepository(BlackjackRepositoryMixin, RelationshipsMixin, ClubRepositor
                 if enabled_game_types is None
                 else normalized_group_game_types(enabled_game_types)
             )
-            removed_game_types = set(record.enabled_game_types) - set(
-                next_game_types
-            )
-            if (
-                record.games_enabled
-                and games_enabled is False
-                and self._group_has_active_group_game(session, group_id)
-            ) or any(
-                self._group_has_active_game_type(session, group_id, game_type)
-                for game_type in removed_game_types
-            ):
-                raise GroupChatConflict("active_gameplay")
+            # These switches gate new games. Existing games keep their state
+            # and must remain playable until completion; stopping listening is
+            # guarded separately above.
 
             record.name = next_name
             record.chat_url = next_url
@@ -3895,6 +3886,10 @@ class CoreRepository(BlackjackRepositoryMixin, RelationshipsMixin, ClubRepositor
             cls._group_has_active_game_type(session, group_id, game_type)
             for game_type in GROUP_GAME_TYPES
         )
+
+    def group_game_is_active(self, group_id: UUID, game_type: str) -> bool:
+        with self._session() as session:
+            return self._group_has_active_game_type(session, group_id, game_type)
 
     @staticmethod
     def _group_has_active_game_type(
