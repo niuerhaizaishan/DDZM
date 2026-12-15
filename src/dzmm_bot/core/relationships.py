@@ -147,13 +147,13 @@ class RelationshipsMixin:
 
     def _relationship_intimacy(self, session, a, b):
         key = pair_key(a, b)
-        row = session.get(IntimacyRecord, key)
-        if row is None:
-            a, b = sorted((a, b), key=str)
-            row = IntimacyRecord(pair=key, user_a=a, user_b=b, value=0)
-            session.add(row)
-            session.flush()
-        return row
+        a, b = sorted((a, b), key=str)
+        insert = pg_insert if session.bind.dialect.name == 'postgresql' else sqlite_insert
+        session.execute(insert(IntimacyRecord).values(
+            pair=key, user_a=a, user_b=b, value=0,
+        ).on_conflict_do_nothing(index_elements=['pair']))
+        return session.scalar(select(IntimacyRecord).where(IntimacyRecord.pair == key)
+                              .with_for_update().execution_options(populate_existing=True))
 
     def _relationship_growth(self, session, a, b, *, amount=None, source='chop', source_key=None, now=None):
         """Apply one idempotent intimacy event and return (applied, current)."""
@@ -603,7 +603,8 @@ class RelationshipsMixin:
                 row.pair: row
                 for row in session.scalars(select(IntimacyRecord).where(
                     IntimacyRecord.value > 0, ~bound_today,
-                ))
+                ).order_by(IntimacyRecord.pair).with_for_update()
+                  .execution_options(populate_existing=True))
             }
             for pair, row in active_rows.items():
                 if pair not in intimacies:

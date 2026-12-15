@@ -246,6 +246,30 @@
         "tests/core/test_blackjack_v3.py",
         "tests/deploy/test_game_rules_migration.py"
       ]
+    },
+    "round-intimacy": {
+      "type": "pytest",
+      "requires_postgres": true,
+      "description": "游戏每轮/德扑每手亲密度、并发去重、资金和参与统计回归",
+      "paths": [
+        "tests/core/test_round_intimacy.py",
+        "tests/core/test_relationships.py",
+        "tests/core/test_market_push_intimacy_api.py",
+        "tests/core/test_department_allowance.py",
+        "tests/core/test_liar_dice.py",
+        "tests/core/test_truth_trade.py",
+        "tests/core/test_number_bomb.py",
+        "tests/core/test_group_commands.py::test_never_have_i_ever_group_command_flow",
+        "tests/core/test_group_commands.py::test_king_game_join_during_a_round_takes_effect_next_round",
+        "tests/core/test_texas_holdem.py::test_percent_blinds_no_ante_across_hands_and_frozen_settings",
+        "tests/core/test_texas_holdem.py::test_brawl_cash_quotas_independent_bonus_and_abort_refunds_mode",
+        "tests/core/test_texas_holdem.py::test_brawl_restart_preserves_next_hand_and_expired_actions",
+        "tests/core/test_texas_holdem.py::test_brawl_entire_tournament_eliminates_to_one_and_preserves_escrow",
+        "tests/core/test_texas_holdem.py::test_brawl_exit_and_champion_payment_roll_back_together_on_failure",
+        "tests/core/test_texas_holdem.py::test_brawl_short_blind_runs_out_without_calling_a_nominal_blind",
+        "tests/core/test_texas_holdem.py::test_texas_delivery_callbacks_use_one_connection",
+        "tests/core/test_texas_holdem.py::test_texas_abort_refunds_beijing_start_date_when_loaded_as_utc"
+      ]
     }
   }
 }

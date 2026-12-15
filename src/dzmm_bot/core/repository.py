@@ -65,6 +65,7 @@ from .ai_mentions import normalize_ai_mention
 from .bot_accounts import BOT_PLATFORM_IDS, is_bot_platform_id
 from .chinese_input import canonicalize_command_name
 from .club_economy import ClubEconomyMixin
+from .game_round_intimacy import record_round_intimacy
 from .game_statistics import (
     other_game_users, record_game_participations, resolved_game_users, truth_trade_game_users,
 )
@@ -12389,6 +12390,8 @@ class CoreRepository(BlackjackRepositoryMixin, RelationshipsMixin, ClubRepositor
         if game.settlement_complete:
             return TexasHoldemResult("settled", game.id)
         rows = self._texas_hand_players(session, game, lock=True)
+        record_round_intimacy(session, "texas_holdem", game.id, game.hand_number,
+                              [player.user_id for player, _ in rows if player.hole_cards], now)
         contributions = {
             player.seat_number or 0: player.total_contribution for player, _ in rows
         }
@@ -14714,6 +14717,7 @@ class CoreRepository(BlackjackRepositoryMixin, RelationshipsMixin, ClubRepositor
                     [UUID(user_id) for user_id in round_record.number_map],
                     now,
                     group_chat_id=game.group_chat_id,
+                    round_event=("king_game", game.id, round_record.id),
                 )
                 game.state = "revealed"
                 game.king_phase_deadline = None
@@ -15711,6 +15715,7 @@ class CoreRepository(BlackjackRepositoryMixin, RelationshipsMixin, ClubRepositor
                     [player.user_id for player, _ in players],
                     now,
                     group_chat_id=game.group_chat_id,
+                    round_event=("liar_dice", game.id, round_record.id),
                 )
                 game.state = "round_end"
                 game.turn_deadline = None
@@ -17327,6 +17332,7 @@ class CoreRepository(BlackjackRepositoryMixin, RelationshipsMixin, ClubRepositor
             [player.user_id for player, _ in players],
             now,
             group_chat_id=game.group_chat_id,
+            round_event=("truth_trade", game.id, game.settled_rounds),
         )
         # 顺序发言下每人每轮固定一问一答，排行无意义，不再展示
         return (
@@ -19071,6 +19077,7 @@ class CoreRepository(BlackjackRepositoryMixin, RelationshipsMixin, ClubRepositor
             eligible_user_ids,
             now,
             group_chat_id=game.group_chat_id,
+            round_event=("never_have_i_ever", game.id, round_record.id),
         )
         game.response_deadline = None
         if self._never_have_i_ever_reached_threshold(session, game):
@@ -20193,6 +20200,7 @@ class CoreRepository(BlackjackRepositoryMixin, RelationshipsMixin, ClubRepositor
             ],
             now,
             group_chat_id=game.group_chat_id,
+            round_event=("number_bomb", game.id, round_record.id),
         )
         game.state = "waiting_continue"
         game.next_reminder_at = None
@@ -20329,6 +20337,7 @@ class CoreRepository(BlackjackRepositoryMixin, RelationshipsMixin, ClubRepositor
             [player.user_id for player, _, _ in reported],
             now,
             group_chat_id=game.group_chat_id,
+            round_event=("number_bomb", game.id, round_record.id),
         )
         game.last_activity_at = now
         game.next_reminder_at = None
@@ -31776,6 +31785,8 @@ class CoreRepository(BlackjackRepositoryMixin, RelationshipsMixin, ClubRepositor
         user_ids: Sequence[UUID],
         now: datetime,
         group_chat_id: UUID | None = None,
+        *,
+        round_event: tuple[str, UUID, object] | None = None,
     ) -> dict[UUID, int]:
         """已完成的有效轮次立即累计；调用方必须处在唯一的轮次结算状态迁移中。"""
         granted: dict[UUID, int] = {}
@@ -31817,6 +31828,9 @@ class CoreRepository(BlackjackRepositoryMixin, RelationshipsMixin, ClubRepositor
                         now,
                         group_chat_id=group_chat_id,
                     )
+        if round_event is not None:
+            game_type, game_id, round_id = round_event
+            record_round_intimacy(session, game_type, game_id, round_id, user_ids, now)
         return granted
 
     def grant_chat_drop_allowance(

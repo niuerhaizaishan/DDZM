@@ -32,7 +32,7 @@ def error(status, code, message):
 def people(session, left, right, *, lock=False):
     query = select(UserRecord).where(UserRecord.platform_id.in_((left, right))).order_by(UserRecord.id)
     if lock:
-        query = query.with_for_update()
+        query = query.with_for_update(read=True, key_share=True)
     return {row.platform_id: row for row in session.scalars(query)}
 
 

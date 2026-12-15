@@ -48,7 +48,7 @@ def test_completed_game_respects_growth_switch_and_preserves_participation():
         assert len(session.scalars(select(GameParticipationRecord).where(
             GameParticipationRecord.game_id == disabled_game)).all()) == 3
         assert not session.scalars(select(RelationshipIntimacyEventRecord).where(
-            RelationshipIntimacyEventRecord.source == 'game')).all()
+            RelationshipIntimacyEventRecord.source == 'game', RelationshipIntimacyEventRecord.gain > 0)).all()
         assert len(session.scalars(select(IntimacyRecord)).all()) == 2
 
     repo.set_relationship_settings({'growth_enabled': True})
@@ -57,7 +57,7 @@ def test_completed_game_respects_growth_switch_and_preserves_participation():
         sync_game_participations(session, NOW, NOW + timedelta(minutes=1), [group_id])
         assert session.get(IntimacyRecord, pair_key).value == 12
         assert not session.scalars(select(RelationshipIntimacyEventRecord).where(
-            RelationshipIntimacyEventRecord.source == 'game')).all()
+            RelationshipIntimacyEventRecord.source == 'game', RelationshipIntimacyEventRecord.gain > 0)).all()
 
     enabled_game = complete_game('enabled-growth')
     with factory() as session:
@@ -65,7 +65,7 @@ def test_completed_game_respects_growth_switch_and_preserves_participation():
         assert len(session.scalars(select(GameParticipationRecord).where(
             GameParticipationRecord.game_id == enabled_game)).all()) == 3
         assert len(session.scalars(select(RelationshipIntimacyEventRecord).where(
-            RelationshipIntimacyEventRecord.source == 'game')).all()) == 3
+            RelationshipIntimacyEventRecord.source == 'game')).all()) == 6
 
 
 def setup_people():

@@ -7,6 +7,8 @@ from sqlalchemy.dialects.postgresql import insert as postgres_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session
 
+from .game_round_intimacy import ROUND_GAME_TYPES, _award_pending
+
 from .schema import (
     BlameGamePlayerRecord, BlameGameRecord, GameParticipationRecord,
     HideAndSeekGameRecord, KingGameRecord, KingGameRoundRecord,
@@ -30,27 +32,8 @@ def _add_game_intimacy(session: Session, game_type: str, game_id: UUID, user_ids
     settings = (control.settings if control is not None else {})
     if not settings.get('growth_enabled', True):
         return
-    amount = int(settings.get('game_intimacy_gain', 1))
     ids = sorted(set(user_ids), key=str)
-    for index, left in enumerate(ids):
-        for right in ids[index + 1:]:
-            pair = _pair_key(left, right)
-            source_key = f'{game_type}:{game_id}'
-            if session.scalar(select(RelationshipIntimacyEventRecord.id).where(
-                RelationshipIntimacyEventRecord.source == 'game',
-                RelationshipIntimacyEventRecord.source_key == source_key,
-                RelationshipIntimacyEventRecord.pair == pair,
-            )) is not None:
-                continue
-            row = session.get(IntimacyRecord, pair)
-            if row is None:
-                row = IntimacyRecord(pair=pair, user_a=left, user_b=right, value=0)
-                session.add(row)
-                session.flush()
-            gain = min(amount, max(0, 100 - int(row.value)))
-            row.value += gain
-            row.last_growth_at = completed_at
-            session.add(RelationshipIntimacyEventRecord(pair=pair, source='game', source_key=source_key, gain=gain, created_at=completed_at))
+    _award_pending(session, [(session.get_transaction(), ids, f'{game_type}:{game_id}', completed_at)])
 
 
 def record_game_participations(
@@ -71,7 +54,7 @@ def record_game_participations(
         ))
         if inserted is not None:
             added.append(inserted)
-    if award_intimacy and added:
+    if award_intimacy and added and game_type not in ROUND_GAME_TYPES:
         all_users = list(session.scalars(select(GameParticipationRecord.user_id).where(
             GameParticipationRecord.game_type == game_type,
             GameParticipationRecord.game_id == game_id,

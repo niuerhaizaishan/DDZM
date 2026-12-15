@@ -7,7 +7,7 @@ export async function mountRelationships(root) {
     chop_intimacy_gain: {label:'普通凿', unit:'点', max:100},
     critical_intimacy_gain: {label:'暴击', unit:'点', max:100},
     climax_intimacy_gain: {label:'高潮额外增长', unit:'点', max:100},
-    game_intimacy_gain: {label:'小游戏', unit:'点', max:100},
+    game_intimacy_gain: {label:'游戏每轮 / 手', unit:'点', max:100},
     random_event_intimacy_gain: {label:'随机事件达标奖励', unit:'点', max:100},
     bound_daily_decay: {label:'绑定后每日衰减', unit:'点', max:100},
     daily_decay: {label:'绑定前每日衰减', unit:'点', max:100},
