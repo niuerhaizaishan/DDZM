@@ -1683,7 +1683,8 @@ class GroupCommandHandler:
         }.get(summary.state, "进行中")
         if summary.game_type == "texas_holdem":
             texas = self._repository.texas_holdem_summary(received_at, **({} if group_chat_id is None else {"group_chat_id": group_chat_id}))
-            state_name += "\n公共牌：" + (" ".join(texas.board) or "尚未翻牌")
+            if texas.board or texas.mode != "cash":
+                state_name += "\n公共牌：" + (" ".join(texas.board) or "尚未翻牌")
             state_name += f"\n底池：{texas.total_pot}"
             for player in texas.players:
                 if player.state == "all_in":
@@ -4189,24 +4190,20 @@ class GroupCommandHandler:
         )
         if result.status in {"acted", "street_advanced", "settled", "dealing"}:
             user = self._repository.find_user(platform_id)
-            acknowledgement = self._reply(
-                command,
-                "acted",
-                received_at,
-                {
-                    "{昵称}": "玩家" if user is None else user.display_name,
-                    "{座位}": result.actor_seat or "—",
-                    "{投入}": result.committed_amount,
-                    "{底池}": result.total_pot,
-                    "{剩余筹码}": result.remaining_stack,
-                    "{下一位}": (
-                        f"{result.next_seat}号"
-                        if result.next_seat is not None
-                        else "本轮已结束"
-                    ),
-                },
-            )
+            values = {
+                "{昵称}": "玩家" if user is None else user.display_name,
+                "{座位}": result.actor_seat or "—",
+                "{投入}": result.committed_amount,
+                "{底池}": result.total_pot,
+                "{剩余筹码}": result.remaining_stack,
+                "{下一位}": f"{result.next_seat}号" if result.next_seat is not None else "本轮已结束",
+            }
+            acknowledgement = self._reply(command, "acted", received_at, values)
             if result.public_message:
+                if command == "/全下" and result.all_in_announced:
+                    definition = template_definition(command, "acted")
+                    if acknowledgement == render_template(definition, definition.default, values):
+                        return result.public_message
                 return acknowledgement + "\n" + result.public_message
             return acknowledgement
         reasons = {

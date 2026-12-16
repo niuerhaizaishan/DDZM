@@ -1920,6 +1920,7 @@ class TexasHoldemResult:
     total_pot: int = 0
     mode: str = "cash"
     brawl_max_hands: int | None = None
+    all_in_announced: bool = False
 
 
 @dataclass(frozen=True)
@@ -12296,6 +12297,9 @@ class CoreRepository(BlackjackRepositoryMixin, RelationshipsMixin, ClubRepositor
         session: Session,
         game: TexasHoldemGameRecord,
         rows: list[tuple[TexasHoldemPlayerRecord, UserRecord]],
+        *,
+        street_advanced: bool = False,
+        all_in_line: str = "",
     ) -> str:
         if game.current_seat is None or game.state not in {
             "preflop", "flop", "turn", "river"
@@ -12337,30 +12341,32 @@ class CoreRepository(BlackjackRepositoryMixin, RelationshipsMixin, ClubRepositor
         ):
             actions.append(f"/全下 —— 投入剩余{player.stack}")
         timeout_action = "自动弃牌" if to_call else "自动过牌"
-        board_line = "公共牌：" + (" ".join(format_card(self._texas_card_from_payload(card)) for card in game.board) or "尚未翻牌")
-        all_in_lines = [f"{record.seat_number}号 {person.display_name} 已全下，本手累计投入{record.total_contribution}，跳过后续行动，保留对应底池争夺资格。"
-                        for record, person in rows if record.state == "all_in"]
-        if game.mode == "cash":
-            actions.append("/弃牌 —— 放弃本手，已投入筹码不退")
-            actions.append("/退出 —— 放弃本手，已投入筹码不退")
-            return "\n".join(
-                [
-                    f"【标准模式｜{dict(preflop='翻牌前', flop='翻牌', turn='转牌', river='河牌')[game.state]}】",
-                    board_line,
-                    *all_in_lines,
-                    f"下一位：{player.seat_number}号 {user.display_name}",
-                    f"底池：{sum(record.total_contribution for record, _ in rows)}{currency}",
-                    f"已投入：{player.street_contribution} | 需补齐：{to_call}",
-                    *actions,
-                    f"请在{game.action_timeout_seconds_snapshot}秒内行动；超时将{timeout_action}。",
-                ]
-            )
+        board = " ".join(format_card(self._texas_card_from_payload(card)) for card in game.board)
         street_name = {
             "preflop": "翻牌前",
             "flop": "翻牌",
             "turn": "转牌",
             "river": "河牌",
         }[game.state]
+        if game.mode == "cash":
+            actions.extend(("/弃牌 —— 放弃本手", "/退出 —— 退出本局"))
+            title = "进入" + street_name if street_advanced else street_name
+            lines = [f"【标准模式｜{title}】"]
+            if board:
+                lines.append(f"公共牌：{board}")
+            if all_in_line:
+                lines.append(all_in_line)
+            lines.extend([
+                f"【轮到行动：{player.seat_number}号 {user.display_name}】",
+                f"底池：{sum(record.total_contribution for record, _ in rows)}{currency}",
+                f"已投入：{player.street_contribution} | 需补齐：{to_call}",
+                *actions,
+                f"请在{game.action_timeout_seconds_snapshot}秒内行动；超时将{timeout_action}。",
+            ])
+            return "\n".join(lines)
+        board_line = "公共牌：" + (board or "尚未翻牌")
+        all_in_lines = [f"{record.seat_number}号 {person.display_name} 已全下，本手累计投入{record.total_contribution}，跳过后续行动，保留对应底池争夺资格。"
+                        for record, person in rows if record.state == "all_in"]
         actions.extend(
             (
                 "/弃牌 —— 放弃本手，已投入筹码不退",
@@ -12699,6 +12705,8 @@ class CoreRepository(BlackjackRepositoryMixin, RelationshipsMixin, ClubRepositor
         game: TexasHoldemGameRecord,
         rows: list[tuple[TexasHoldemPlayerRecord, UserRecord]],
         now: datetime,
+        *,
+        all_in_line: str = "",
     ) -> TexasHoldemResult:
         streets = ("preflop", "flop", "turn", "river")
         current_index = streets.index(game.state)
@@ -12724,7 +12732,7 @@ class CoreRepository(BlackjackRepositoryMixin, RelationshipsMixin, ClubRepositor
             if player.state == "active" and player.stack > 0 and player.seat_number is not None
         )
         if len(actionable) <= 1:
-            return self._advance_texas_street(session, game, rows, now)
+            return self._advance_texas_street(session, game, rows, now, all_in_line=all_in_line)
         active_seats = tuple(
             player.seat_number
             for player, _ in rows
@@ -12742,10 +12750,8 @@ class CoreRepository(BlackjackRepositoryMixin, RelationshipsMixin, ClubRepositor
             "street_advanced",
             game.id,
             len(rows),
-            public_message=(
-                (f"进入{ {'flop': '翻牌', 'turn': '转牌', 'river': '河牌'}[next_street] }："
-                 + " ".join(format_card(card) for card in layout.board[:reveal_count]) + "\n" if game.mode == "cash" else "")
-                + self._texas_action_prompt(session, game, rows)
+            public_message=self._texas_action_prompt(
+                session, game, rows, street_advanced=True, all_in_line=all_in_line,
             ),
         )
 
@@ -12819,6 +12825,9 @@ class CoreRepository(BlackjackRepositoryMixin, RelationshipsMixin, ClubRepositor
                 created_at=now,
             )
         )
+        all_in_line = ""
+        if game.mode == "cash" and player.state == "all_in":
+            all_in_line = f"{player.seat_number}号 {user.display_name} 已全下。"
         action_values = {
             "actor_seat": player.seat_number,
             "committed_amount": result.committed,
@@ -12832,8 +12841,9 @@ class CoreRepository(BlackjackRepositoryMixin, RelationshipsMixin, ClubRepositor
             )
             return replace(settled, **action_values)
         if result.round_complete:
-            advanced = self._advance_texas_street(session, game, rows, now)
-            return replace(advanced, next_seat=game.current_seat, **action_values)
+            advanced = self._advance_texas_street(session, game, rows, now, all_in_line=all_in_line)
+            return replace(advanced, next_seat=game.current_seat,
+                           all_in_announced=bool(all_in_line) and advanced.status == "street_advanced", **action_values)
         game.action_deadline = now + timedelta(
             seconds=self._texas_action_timeout(game)
         )
@@ -12846,7 +12856,8 @@ class CoreRepository(BlackjackRepositoryMixin, RelationshipsMixin, ClubRepositor
             remaining_stack=player.stack,
             next_seat=game.current_seat,
             total_pot=action_values["total_pot"],
-            public_message=self._texas_action_prompt(session, game, rows),
+            public_message=self._texas_action_prompt(session, game, rows, all_in_line=all_in_line),
+            all_in_announced=bool(all_in_line),
         )
 
     def act_texas_holdem(

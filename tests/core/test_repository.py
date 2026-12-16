@@ -857,7 +857,8 @@ def test_texas_holdem_hand_starts_only_after_all_private_cards_are_delivered(
         )
     assert len(announcements) == 2
     assert "底牌已全部送达" in announcements[0]
-    assert f"下一位：{summary.current_seat}号" in announcements[0]
+    assert f"【轮到行动：{summary.current_seat}号" in announcements[0]
+    assert "公共牌：" not in announcements[0]
     assert all(text.count("\n") <= 10 and len(text) <= 1000 for text in announcements)
 
 
@@ -889,14 +890,14 @@ def test_texas_holdem_initial_notice_explains_current_legal_actions(
 
     assert len(notices) == 2
     assert "\n".join(notices).splitlines()[-9:] == [
-        f"下一位：{actor.seat_number}号 {actor.display_name}",
+        f"【轮到行动：{actor.seat_number}号 {actor.display_name}】",
         "底池：3摸鱼币",
         "已投入：1 | 需补齐：1",
         "/跟注 —— 投入1",
         "/加注 4 —— 最低加到本轮总额4",
         "/全下 —— 投入剩余19",
-        "/弃牌 —— 放弃本手，已投入筹码不退",
-        "/退出 —— 放弃本手，已投入筹码不退",
+        "/弃牌 —— 放弃本手",
+        "/退出 —— 退出本局",
         "请在120秒内行动；超时将自动弃牌。",
     ]
 
@@ -1098,7 +1099,7 @@ def test_texas_holdem_action_and_street_transition_include_next_player_guidance(
         player for player in summary.players
         if player.seat_number == summary.current_seat
     )
-    assert f"下一位：{second.seat_number}号 {second.display_name}" in called.public_message
+    assert f"【轮到行动：{second.seat_number}号 {second.display_name}】" in called.public_message
     assert "已投入：2 | 需补齐：0" in called.public_message
     assert "/过牌 —— 不投入筹码" in called.public_message
     assert "/加注 4 —— 最低加到本轮总额4" in called.public_message
@@ -1112,9 +1113,25 @@ def test_texas_holdem_action_and_street_transition_include_next_player_guidance(
         player for player in flop.players
         if player.seat_number == flop.current_seat
     )
-    assert "进入翻牌：" in advanced.public_message
-    assert f"下一位：{flop_actor.seat_number}号 {flop_actor.display_name}" in advanced.public_message
+    assert advanced.public_message.splitlines()[:3] == [
+        "【标准模式｜进入翻牌】",
+        "公共牌：" + " ".join(flop.board),
+        f"【轮到行动：{flop_actor.seat_number}号 {flop_actor.display_name}】",
+    ]
+    assert advanced.public_message.count("公共牌：") == 1
     assert "/加注 2 —— 最低加到本轮总额2" in advanced.public_message
+
+    for street in ("转牌", "河牌"):
+        actor = _texas_current_player(texas_repository, now)
+        assert _texas_act(texas_repository, actor.platform_id, "check", now).status == "acted"
+        actor = _texas_current_player(texas_repository, now)
+        result = _texas_act(texas_repository, actor.platform_id, "check", now)
+        view = texas_repository.texas_holdem_summary(now, PRIMARY_GROUP_CHAT_ID)
+        assert result.public_message.splitlines()[:2] == [
+            f"【标准模式｜进入{street}】",
+            "公共牌：" + " ".join(view.board),
+        ]
+        assert result.public_message.count("公共牌：") == 1
 
 
 def test_texas_holdem_last_unfolded_player_wins_without_public_hole_cards(

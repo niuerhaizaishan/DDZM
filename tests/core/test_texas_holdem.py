@@ -979,7 +979,7 @@ def test_cash_leave_command_keeps_fold_acknowledgement(brawl_table, ending):
         assert "结算" in text and t.repo.texas_holdem_summary(t.now).state is None
     else:
         assert t.repo.texas_holdem_summary(t.now).state == "flop"
-        assert "进入翻牌：" in text
+        assert "【标准模式｜进入翻牌】" in text
 
 
 def test_brawl_commands_create_fold_next_hand_and_withdraw(brawl_table):
@@ -1874,22 +1874,32 @@ def test_join_amount_command_validates_table_cap_and_refunds_own_amount(brawl_ta
     assert t.repo.find_user("brawl-3").balance == 1000
 
 
-def test_cash_public_cards_and_all_in_skip_remain_in_every_prompt(brawl_table):
-    t=brawl_table
-    game_id=_brawl_start(t,count=3,mode="cash")
-    for _ in range(3):
-        current=_brawl_current(t)
-        result=_brawl_act(t,"call" if t.repo.texas_holdem_summary(t.now).to_call else "check")
-    summary=t.repo.texas_holdem_summary(t.now)
-    assert summary.state == "flop" and len(summary.board)==3
-    current=_brawl_current(t)
-    reply=_texas_command_service(t)(current.platform_id,"/当前游戏")
-    assert "公共牌：" in reply and all(card in reply for card in summary.board)
-    result=_brawl_act(t,"all_in")
-    assert "已全下" in result.public_message and "跳过后续行动" in result.public_message
-    assert all(card in result.public_message for card in summary.board)
-    assert "/弃牌" in result.public_message
-    assert _brawl_current(t).platform_id != current.platform_id
+def test_cash_public_cards_and_only_latest_all_in_appear_in_action_prompt(brawl_table):
+    t = brawl_table
+    _brawl_start(t, count=4, mode="cash")
+    for _ in range(4):
+        _brawl_act(t, "call" if t.repo.texas_holdem_summary(t.now).to_call else "check")
+    summary = t.repo.texas_holdem_summary(t.now)
+    assert summary.state == "flop" and len(summary.board) == 3
+    board_line = "公共牌：" + " ".join(summary.board)
+    first = _brawl_current(t)
+    command = _texas_command_service(t)
+    assert board_line in command(first.platform_id, "/当前游戏")
+    reply = command(first.platform_id, "/全下")
+    first_line = f"{first.seat_number}号 {first.display_name} 已全下。"
+    assert reply.splitlines()[:3] == ["【标准模式｜翻牌】", board_line, first_line]
+
+    second = _brawl_current(t)
+    reply = command(second.platform_id, "/跟注")
+    second_line = f"{second.seat_number}号 {second.display_name} 已全下。"
+    assert reply.splitlines()[1:4] == ["【标准模式｜翻牌】", board_line, second_line]
+    assert first_line not in reply and reply.count("已全下。") == 1
+
+    third = _brawl_current(t)
+    reply = command(third.platform_id, "/弃牌")
+    assert "已全下。" not in reply
+    assert board_line in reply
+    assert "【轮到行动：" in reply
 
 
 def test_new_brawl_short_all_in_does_not_reopen_raise_rights():

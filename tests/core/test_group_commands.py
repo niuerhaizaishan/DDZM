@@ -1619,6 +1619,7 @@ def test_texas_holdem_group_commands_create_join_start_and_deal_privately():
     assert f"座位 {actor.seat_number}号" in current_reply
     assert "筹码 19" in current_reply
     assert "当前需跟 1" in current_reply
+    assert "公共牌：" not in current_reply
     acted = _group_receive(
         service, "texas-call", actor.platform_id, "/跟注", now, group.chatroom_id
     )
@@ -1632,15 +1633,14 @@ def test_texas_holdem_group_commands_create_join_start_and_deal_privately():
     assert action_replies[0].splitlines() == [
         f"{actor.seat_number}号 {actor.display_name} 跟注 1，剩余筹码 18。",
         "【标准模式｜翻牌前】",
-        "公共牌：尚未翻牌",
-        f"下一位：{next_player.seat_number}号 {next_player.display_name}",
+        f"【轮到行动：{next_player.seat_number}号 {next_player.display_name}】",
         "底池：4摸鱼币",
         "已投入：2 | 需补齐：0",
         "/过牌 —— 不投入筹码",
         "/加注 4 —— 最低加到本轮总额4",
         "/全下 —— 投入剩余18",
-        "/弃牌 —— 放弃本手，已投入筹码不退",
-        "/退出 —— 放弃本手，已投入筹码不退",
+        "/弃牌 —— 放弃本手",
+        "/退出 —— 退出本局",
         "请在120秒内行动；超时将自动过牌。",
     ]
 
@@ -1650,17 +1650,15 @@ def test_texas_holdem_group_commands_create_join_start_and_deal_privately():
     all_in_replies = _replies_for(factory, all_in.message_id)
     assert len(all_in_replies) == 1
     assert all_in_replies[0].splitlines() == [
-        f"{next_player.seat_number}号 {next_player.display_name} 全下并投入 18，剩余筹码 0。",
         "【标准模式｜翻牌前】",
-        "公共牌：尚未翻牌",
-        f"{next_player.seat_number}号 {next_player.display_name} 已全下，本手累计投入20，跳过后续行动，保留对应底池争夺资格。",
-        f"下一位：{actor.seat_number}号 {actor.display_name}",
+        f"{next_player.seat_number}号 {next_player.display_name} 已全下。",
+        f"【轮到行动：{actor.seat_number}号 {actor.display_name}】",
         "底池：22摸鱼币",
         "已投入：2 | 需补齐：18",
         "/跟注 —— 投入18并全下",
         "/全下 —— 投入剩余18",
-        "/弃牌 —— 放弃本手，已投入筹码不退",
-        "/退出 —— 放弃本手，已投入筹码不退",
+        "/弃牌 —— 放弃本手",
+        "/退出 —— 退出本局",
         "请在120秒内行动；超时将自动弃牌。",
     ]
 
