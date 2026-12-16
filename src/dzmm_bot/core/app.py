@@ -1,4 +1,5 @@
 from datetime import date, datetime
+import os
 from secrets import compare_digest
 from typing import Annotated, Callable, Literal
 from zoneinfo import ZoneInfo
@@ -254,6 +255,7 @@ from .api_models import SetCommandPushGroupsRequest
 from .query_push import QUERY_PUSH_LABELS, set_query_push_groups
 from .company_lottery import PrizeTier
 from .operations_reports import build_operations_report
+from .qq_bridge import QQBridge
 from .repository import (
     ActivityLevelRule,
     CoreRepository,
@@ -270,7 +272,7 @@ from .reply_templates import definitions_for_command, template_definition
 from .performance import HttpCoverImageValidator
 from .shop_management import ShopChangesConfirmRequest, ShopChangesPreviewRequest
 from .schema import WorkerCommandRecord, WorkerInstanceRecord, beijing_now
-from .service import CoreService
+from .service import CommandReply, CoreService
 from .chess_api import chess_router
 from .doudizhu_api import doudizhu_router
 from .drawguess_api import drawguess_router
@@ -403,6 +405,7 @@ def create_app_from_environment() -> FastAPI:
         workstation_public_url=settings.workstation_public_url,
         workstation_game_url=settings.workstation_game_url,
         gamefy_game_id=settings.gamefy_game_id,
+        qq_app_id=os.environ.get("DZMM_QQ_APP_ID"),
     )
 
 
@@ -467,6 +470,7 @@ def create_app(
     workstation_public_url: str | None = None,
     workstation_game_url: str | None = None,
     gamefy_game_id: str | None = None,
+    qq_app_id: str | None = None,
 ) -> FastAPI:
     app = FastAPI()
     workstation_links = WorkstationLinks(core_token, workstation_public_url, game_url=workstation_game_url)
@@ -515,26 +519,41 @@ def create_app(
             return response
     if cover_image_validator is None:
         cover_image_validator = HttpCoverImageValidator(httpx.Client(timeout=5))
-    service = CoreService(
-        repository,
-        GroupCommandHandler(
-            repository, workstation_links=workstation_links, chess_game_id=chess_game_id,
-            chess_game_url=chess_game_url, chess_public_api_url=chess_public_api_url,
-            chess_test_chatroom_id=chess_test_chatroom_id,
-            doudizhu_game_id=doudizhu_game_id, doudizhu_game_url=doudizhu_game_url,
-            doudizhu_public_api_url=doudizhu_public_api_url, doudizhu_chatroom_id=doudizhu_chatroom_id,
-            drawguess_game_id=drawguess_game_id, drawguess_game_url=drawguess_game_url,
-            drawguess_public_api_url=drawguess_public_api_url, drawguess_chatroom_id=drawguess_chatroom_id,
-            club_game_id=club_game_id, club_game_url=club_game_url,
-            club_public_api_url=club_public_api_url, club_chatroom_id=club_chatroom_id,
-        ),
-        cover_image_validator=cover_image_validator,
+    command_handler = GroupCommandHandler(
+        repository, workstation_links=workstation_links, chess_game_id=chess_game_id,
+        chess_game_url=chess_game_url, chess_public_api_url=chess_public_api_url,
+        chess_test_chatroom_id=chess_test_chatroom_id,
+        doudizhu_game_id=doudizhu_game_id, doudizhu_game_url=doudizhu_game_url,
+        doudizhu_public_api_url=doudizhu_public_api_url, doudizhu_chatroom_id=doudizhu_chatroom_id,
+        drawguess_game_id=drawguess_game_id, drawguess_game_url=drawguess_game_url,
+        drawguess_public_api_url=drawguess_public_api_url, drawguess_chatroom_id=drawguess_chatroom_id,
+        club_game_id=club_game_id, club_game_url=club_game_url,
+        club_public_api_url=club_public_api_url, club_chatroom_id=club_chatroom_id,
     )
+    def qq_command_text(message: InboundMessage) -> str:
+        result = command_handler.handle(message)
+        replies = result if isinstance(result, list) else [result]
+        return "\n".join(
+            reply if isinstance(reply, str) else reply.text
+            for reply in replies
+            if isinstance(reply, str) or (
+                isinstance(reply, CommandReply)
+                and reply.content_type == "text"
+                and reply.destination_chatroom_id is None
+                and not reply.force_group_destination
+            )
+        )
+
+    bridge = QQBridge(repository, qq_app_id, core_token, clock, qq_command_text) if qq_app_id else None
+    repository.qq_notice = None if bridge is None else bridge.queue_notice
+    service = CoreService(repository, command_handler, cover_image_validator=cover_image_validator, qq_bridge=bridge)
 
     def authorize(x_core_token: Annotated[str | None, Header()] = None) -> None:
         if x_core_token is None or not compare_digest(x_core_token, core_token):
             raise HTTPException(status.HTTP_401_UNAUTHORIZED, "unauthorized")
 
+    if bridge is not None:
+        app.include_router(bridge.router(authorize, service.receive_inbound))
     install_gamefy_routes(app, repository, authorize, gamefy_game_id)
     install_workstation_admin_routes(app, repository, authorize, clock)
     from .newcomer_admin import install_newcomer_admin_routes
@@ -1786,12 +1805,15 @@ def create_app(
         _: Annotated[None, Depends(authorize)],
         page: int = Query(1, ge=1),
         page_size: int = Query(20, ge=1, le=100),
+        query: str = Query("", max_length=128),
+        platform_ids: list[str] | None = Query(None, max_length=100),
     ) -> PaginatedUsersResponse:
-        records, total = repository.list_users_page(page, page_size)
+        now = clock()
+        records, total = repository.list_users_page(page, page_size, query, platform_ids, now=now)
         return PaginatedUsersResponse(
             items=[
                 _user_response(repository.get_user_profile(record.platform_id),
-                               repository.get_equipped_honor(record.platform_id, clock()))
+                               repository.get_equipped_honor(record.platform_id, now))
                 for record in records
             ],
             page=page,

@@ -4,6 +4,7 @@ from io import BytesIO
 from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile
 
+import httpx
 from fastapi.testclient import TestClient
 from openpyxl import load_workbook
 import pytest
@@ -35,10 +36,19 @@ def context(tmp_path):
     repository.list_ranks()
     core_app = create_core_app(repository, "core-secret", clock=lambda: NOW)
     core_client = TestClient(core_app, headers={"X-Core-Token": "core-secret"})
-    core = CoreClient("http://testserver", "core-secret", client=core_client)
-    admin_repository = AdminRepository(factory)
-    client = TestClient(create_admin_app("admin-secret", core, repository=admin_repository, profile_upload_dir=tmp_path / "profiles"))
-    return client, repository, factory, admin_repository
+    def request_core(request):
+        response = core_client.request(
+            request.method, str(request.url), headers=request.headers, content=request.read(),
+        )
+        return httpx.Response(response.status_code, headers=response.headers, content=response.content)
+
+    with httpx.Client(base_url="http://testserver", transport=httpx.MockTransport(request_core)) as transport:
+        core = CoreClient("http://testserver", "core-secret", client=transport)
+        admin_repository = AdminRepository(factory)
+        client = TestClient(create_admin_app(
+            "admin-secret", core, repository=admin_repository, profile_upload_dir=tmp_path / "profiles",
+        ))
+        yield client, repository, factory, admin_repository
 
 
 def rewrite(data, changes):

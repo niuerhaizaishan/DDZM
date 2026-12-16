@@ -42,6 +42,10 @@ class AdminCorePort(Protocol):
 
     def operations_report(self, days: str, group_chat_id: str | None) -> dict: ...
 
+    def qq_bridge_settings(self) -> dict: ...
+
+    def update_qq_bridge_settings(self, settings: dict) -> dict: ...
+
     def list_group_chats(self, include_deleted: bool = False) -> list[dict]: ...
 
     def create_group_chat(self, group: dict) -> dict: ...
@@ -84,7 +88,9 @@ class AdminCorePort(Protocol):
         self, command: str, scenario: str, template: str
     ) -> dict: ...
 
-    def list_game_users(self, page: int, page_size: int) -> dict: ...
+    def list_game_users(
+        self, page: int, page_size: int, query: str = "", platform_ids: list[str] | None = None
+    ) -> dict: ...
 
     def request_platform_nickname_refresh_all(self) -> dict: ...
 
@@ -573,6 +579,18 @@ class CoreClient:
             params["group_chat_id"] = group_chat_id
         return self._get("/internal/reports/operations", params=params)
 
+    def qq_bridge_settings(self) -> dict:
+        response = self._client.get("/internal/qq/settings")
+        if response.status_code == 404:
+            return {"available": False}
+        response.raise_for_status()
+        return response.json()
+
+    def update_qq_bridge_settings(self, settings: dict) -> dict:
+        response = self._client.put("/internal/qq/settings", json=settings)
+        response.raise_for_status()
+        return response.json()
+
     def list_group_chats(self, include_deleted: bool = False) -> list[dict]:
         return self._get(
             "/internal/group-chats",
@@ -682,10 +700,13 @@ class CoreClient:
         response.raise_for_status()
         return response.json()
 
-    def list_game_users(self, page: int, page_size: int) -> dict:
-        return self._get(
-            "/internal/game/users", params={"page": page, "page_size": page_size}
-        )
+    def list_game_users(
+        self, page: int, page_size: int, query: str = "", platform_ids: list[str] | None = None
+    ) -> dict:
+        params = {"page": page, "page_size": page_size, "query": query}
+        if platform_ids is not None:
+            params["platform_ids"] = platform_ids
+        return self._get("/internal/game/users", params=params)
 
     def request_platform_nickname_refresh_all(self) -> dict:
         response = self._client.post("/internal/game/users/platform-nickname-refreshes")

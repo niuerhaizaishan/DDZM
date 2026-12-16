@@ -689,6 +689,9 @@ class RedPacketRecord(Base):
     total_amount: Mapped[int] = mapped_column(Integer, nullable=False)
     state: Mapped[str] = mapped_column(String(16), nullable=False)
     has_empty: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    announce_expiry_in_dz: Mapped[bool] = mapped_column(
+        Boolean, default=True, server_default=text("true"), nullable=False,
+    )
     created_at: Mapped[datetime] = mapped_column(BeijingDateTime, nullable=False)
     expires_at: Mapped[datetime] = mapped_column(BeijingDateTime, nullable=False)
     finished_at: Mapped[datetime | None] = mapped_column(BeijingDateTime)
@@ -4088,6 +4091,69 @@ class IntegrationGameRoundRecord(Base):
     user_id: Mapped[UUID] = mapped_column(ForeignKey("users.id"), primary_key=True)
     allowance_amount: Mapped[int] = mapped_column(Integer, server_default="0", nullable=False)
     completed_at: Mapped[datetime] = mapped_column(BeijingDateTime, nullable=False)
+
+
+class QQBridgeConfigRecord(Base):
+    __tablename__ = "qq_bridge_config"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    relay_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    group_chat_id: Mapped[UUID] = mapped_column(ForeignKey("group_chats.id"), nullable=False)
+    qq_group: Mapped[str] = mapped_column(String(128), nullable=False)
+    relay_scope: Mapped[UUID] = mapped_column(Uuid, default=uuid4, nullable=False)
+    batch_seconds: Mapped[int] = mapped_column(Integer, nullable=False)
+    batch_size: Mapped[int] = mapped_column(Integer, nullable=False)
+    minute_limit: Mapped[int] = mapped_column(Integer, nullable=False)
+    daily_limit: Mapped[int] = mapped_column(Integer, nullable=False)
+    minute_reserve: Mapped[int] = mapped_column(Integer, nullable=False)
+    daily_reserve: Mapped[int] = mapped_column(Integer, nullable=False)
+
+
+class QQBindingRecord(Base):
+    __tablename__ = "qq_bindings"
+
+    app_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    openid: Mapped[str] = mapped_column(String(128), primary_key=True)
+    user_id: Mapped[UUID] = mapped_column(ForeignKey("users.id"), unique=True, nullable=False)
+
+
+class QQBindingRequestRecord(Base):
+    __tablename__ = "qq_binding_requests"
+    __table_args__ = (Index("ix_qq_binding_requests_openid_created", "app_id", "openid", "created_at"),)
+
+    app_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    message_id: Mapped[str] = mapped_column(String(255), primary_key=True)
+    openid: Mapped[str] = mapped_column(String(128), nullable=False)
+    user_id: Mapped[UUID] = mapped_column(ForeignKey("users.id"), nullable=False)
+    digest: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(BeijingDateTime, nullable=False)
+    used_at: Mapped[datetime | None] = mapped_column(BeijingDateTime)
+
+
+class QQRelayBatchRecord(Base):
+    __tablename__ = "qq_relay_batches"
+    __table_args__ = (Index("ix_qq_relay_batches_group_created", "qq_group", "created_at"),)
+
+    id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
+    qq_group: Mapped[str] = mapped_column(String(128), nullable=False)
+    destination: Mapped[str] = mapped_column(String(2), default="qq", server_default="qq", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(BeijingDateTime, nullable=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False)
+
+
+class QQRelayLineRecord(Base):
+    __tablename__ = "qq_relay_lines"
+    __table_args__ = (Index("ix_qq_relay_lines_scope_batch", "relay_scope", "batch_id", "created_at"),)
+
+    ordering: Mapped[int] = mapped_column(Integer, primary_key=True)
+    source_id: Mapped[UUID] = mapped_column(Uuid, unique=True, nullable=False)
+    relay_scope: Mapped[UUID] = mapped_column(Uuid, nullable=False)
+    destination: Mapped[str] = mapped_column(String(2), default="qq", server_default="qq", nullable=False)
+    text: Mapped[str] = mapped_column(Text, nullable=False)
+    priority: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(BeijingDateTime, nullable=False)
+    batch_id: Mapped[UUID | None] = mapped_column(ForeignKey("qq_relay_batches.id"))
 
 
 class EquipmentItemRecord(Base):

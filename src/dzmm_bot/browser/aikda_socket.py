@@ -20,6 +20,7 @@ from dzmm_bot.runtime.contracts import (
 
 
 _LOGGER = logging.getLogger(__name__)
+_AUTH_LOGGER = logging.getLogger("dzmm_bot.browser.auth_diagnostics")
 _SEND_ACK_TIMEOUT_SECONDS = 3
 _DIRECT_JOIN_ACK_TIMEOUT_SECONDS = 2
 _GROUP_JOIN_ACK_TIMEOUT_SECONDS = 2
@@ -57,10 +58,16 @@ class AikdaMemberRemovalRejectedError(RuntimeError):
 
 
 class AikdaAuthenticationError(RuntimeError):
-    pass
+    def __init__(self, message: str, *, status_code: int | None = None) -> None:
+        super().__init__(message)
+        self.status_code = status_code
 
 
 class AikdaTransportError(RuntimeError):
+    pass
+
+
+class AikdaIdentityUnavailable(AikdaTransportError):
     pass
 
 
@@ -536,21 +543,28 @@ class AikdaSocketGateway:
             raise SocketTimeoutError()
         try:
             profile = self._request("user.getMe")
-        except (AikdaAuthenticationError, AikdaTransportError):
+        except AikdaAuthenticationError as error:
+            _AUTH_LOGGER.warning("event=platform_auth_rejected stage=user.getMe status=%s", error.status_code)
+            raise
+        except AikdaTransportError:
             raise
         except Exception as error:
             raise AikdaTransportError(str(error) or type(error).__name__) from error
-        bot_id = profile.get("id")
-        if not bot_id:
-            raise AikdaAuthenticationError("bot identity unavailable")
+        bot_id = profile.get("id") if isinstance(profile, dict) else None
+        if not isinstance(bot_id, str) or not bot_id.strip():
+            raise AikdaIdentityUnavailable("bot identity unavailable in user.getMe")
         self._account_display_name = _profile_display_name(profile)
         try:
             token = self._token_provider()
-        except (AikdaAuthenticationError, AikdaTransportError):
+        except AikdaAuthenticationError as error:
+            _AUTH_LOGGER.warning("event=platform_auth_rejected stage=token status=%s", error.status_code)
+            raise
+        except AikdaTransportError:
             raise
         except Exception as error:
             raise AikdaTransportError(str(error) or type(error).__name__) from error
         if not token:
+            _AUTH_LOGGER.warning("event=platform_auth_rejected stage=token reason=token_missing")
             raise AikdaAuthenticationError("socket token unavailable")
         self._bot_id = bot_id
         if self._socket is None:
@@ -667,6 +681,10 @@ class AikdaSocketGateway:
             ):
                 return
             text_content = "[图片]"
+        elif content_type == "sticker" and chatroom_id in self._group_chatroom_ids:
+            text_content = "[表情]"
+            image_url = image_alt = None
+            image_width = image_height = None
         else:
             return
         if chatroom_id is None:

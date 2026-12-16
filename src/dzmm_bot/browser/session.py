@@ -1,7 +1,10 @@
 import base64
+import logging
+from dataclasses import dataclass
 from datetime import datetime
 import json
 from pathlib import Path
+import re
 from threading import get_ident
 from time import time
 from typing import Callable, Protocol
@@ -27,6 +30,31 @@ from .aikda_socket import (
 
 _TRPC_REQUEST_TIMEOUT_MS = 5_000
 _PLATFORM_METADATA_PROCEDURES = {"user.getChatroomUser", "chatroom.getMembers", "chat.listAll"}
+_NEW_LOGIN_REASONS = {
+    "session_expired": "session_expired",
+    "session_not_found": "session_no_longer_exists",
+    "refresh_token_not_found": "refresh_token_unavailable",
+    "refresh_token_already_used": "refresh_token_already_used",
+    "user_banned": "platform_account_blocked",
+}
+
+
+@dataclass(frozen=True)
+class PlatformSessionObservation:
+    outcome: str
+    status: int | None = None
+    access_seconds_left: int | None = None
+    platform_code: str | None = None
+
+    @property
+    def new_login_reason(self) -> str | None:
+        return _NEW_LOGIN_REASONS.get(self.platform_code or "")
+
+    @property
+    def usable(self) -> bool:
+        return self.outcome == "valid" and (
+            self.access_seconds_left is None or self.access_seconds_left > 0
+        )
 
 
 class ImageUploadRejectedError(RuntimeError):
@@ -108,6 +136,7 @@ class BrowserSession:
         playwright_factory: Callable | None = None,
         socket_factory: Callable | None = None,
         ignored_sender_ids: tuple[str, ...] = (),
+        full_chromium: bool = False,
     ) -> None:
         if cdp_port != 19222:
             raise ValueError("browser CDP port must be the isolated port 19222")
@@ -118,6 +147,7 @@ class BrowserSession:
         self._playwright_factory = playwright_factory or _start_playwright
         self._socket_factory = socket_factory
         self._ignored_sender_ids = ignored_sender_ids
+        self._full_chromium = full_chromium
         self._playwright = None
         self._context = None
         self._gateway = None
@@ -166,6 +196,7 @@ class BrowserSession:
                     f"--remote-debugging-port={self.cdp_port}",
                     "--restore-last-session",
                 ],
+                **({"channel": "chromium"} if self._full_chromium else {}),
             )
             page = next(
                 (
@@ -175,8 +206,15 @@ class BrowserSession:
                 ),
                 self._context.pages[0],
             )
-            if self.login_url and page.url == "about:blank":
-                page.goto(self.login_url)
+            if self.login_url and (
+                page.url == "about:blank" or _location(page.url) == _location(self.login_url)
+            ):
+                landing_url = self.chat_url or f"{_origin(self.login_url)}/chat"
+                origin = _origin(self.login_url)
+                if _origin(landing_url) == origin and self._stored_auth_session(origin) is not None:
+                    page.goto(landing_url)
+                elif page.url == "about:blank":
+                    page.goto(self.login_url)
             self._gateway = self._new_gateway()
             if self._group_targets_configured:
                 self._gateway.configure_group_rooms(self._group_targets)
@@ -208,6 +246,85 @@ class BrowserSession:
         page = self._active_page()
         if page.url != self.chat_url:
             page.goto(self.chat_url)
+
+    def platform_cookie_seconds_left(self) -> int | None:
+        """Inspect the browser cookie without issuing a platform request."""
+        url = self.chat_url or self.login_url
+        if not url:
+            return None
+        saved = self._stored_auth_session(_origin(url))
+        expiry = _access_token_expiry(saved) if saved else None
+        return expiry - int(time()) if expiry is not None else None
+
+    def probe_platform_identity(self) -> PlatformSessionObservation:
+        return self._sample_platform_session(token_endpoint=False)
+
+    def open_login_page(self, *, clear_session: bool = False):
+        if self.login_url is None:
+            raise ValueError("Missing platform login URL")
+        if self._context is None:
+            self.start_headless()
+        page = self._active_page()
+        if clear_session:
+            self._context.clear_cookies(
+                name=re.compile(r"^sb-[a-zA-Z0-9-]+-auth-token(?:\.\d+)?$"),
+                domain=re.compile(r"^\.?(?:www\.)?aikda\.com$"),
+            )
+            self._upload_cookie_header = ""
+        if clear_session or page.url != self.login_url:
+            page.goto(self.login_url, wait_until="domcontentloaded", timeout=8000)
+        return page
+
+    def renew_platform_session(self) -> PlatformSessionObservation:
+        # Use the site's normal browser flow, leaving refresh-token ownership in the page.
+        token = self._sample_platform_session(token_endpoint=True)
+        logging.getLogger("dzmm_bot.browser.auth_diagnostics").info(
+            "event=platform_token_response outcome=%s status=%s access_seconds_left=%s platform_code=%s",
+            token.outcome, token.status, token.access_seconds_left, token.platform_code,
+        )
+        if token.new_login_reason is not None:
+            return token
+        identity = self.probe_platform_identity()
+        if identity.usable or identity.new_login_reason is not None:
+            return identity
+        if identity.outcome == "auth_rejected" and identity.access_seconds_left is not None:
+            platform_url = self.chat_url or self.login_url
+            if platform_url is not None:
+                page = self._active_page()
+                origin = _origin(platform_url)
+                if _origin(page.url) == origin:
+                    landing_url = self.chat_url or f"{origin}/chat"
+                    page.goto(landing_url, wait_until="domcontentloaded", timeout=8000)
+                    return self.probe_platform_identity()
+        return identity
+
+    def _sample_platform_session(self, *, token_endpoint: bool) -> PlatformSessionObservation:
+        platform_url = self.chat_url or self.login_url
+        if platform_url is None or self._context is None or not self._context.pages:
+            return PlatformSessionObservation("browser_unavailable")
+        page = self._active_page()
+        expected_origin = _origin(platform_url)
+        if _origin(page.url) != expected_origin:
+            return PlatformSessionObservation("unexpected_origin")
+        result = page.evaluate(
+            _IDENTITY_PROBE_SCRIPT, {"expectedOrigin": expected_origin, "tokenEndpoint": token_endpoint}
+        )
+        saved = self._stored_auth_session(expected_origin)
+        expires_at = _access_token_expiry(saved) if saved else None
+        seconds_left = expires_at - int(time()) if expires_at is not None else None
+        outcome = result["outcome"]
+        if (
+            not token_endpoint
+            and self.login_url is not None
+            and _location(page.url) == _location(self.login_url)
+            and outcome in {"auth_rejected", "identity_missing"}
+            and not result.get("code")
+        ):
+            outcome = "sign_in_required"
+        observation = PlatformSessionObservation(outcome, result["status"], seconds_left, result.get("code"))
+        if observation.usable and self.chat_url is not None:
+            self._cookies()
+        return observation
 
     def _new_gateway(self) -> ChatGateway:
         if self.chat_url is None:
@@ -284,10 +401,11 @@ class BrowserSession:
             raise _platform_request_error(error) from error
         return body.get("result", {}).get("data", {}).get("json", body)
 
-    def _stored_auth_session(self) -> dict | None:
+    def _stored_auth_session(self, origin: str | None = None) -> dict | None:
         if self._context is None:
             return None
-        for cookie in self._context.cookies():
+        cookies = self._context.cookies([origin]) if origin else self._context.cookies()
+        for cookie in cookies:
             name = cookie.get("name", "")
             value = cookie.get("value", "")
             if not (
@@ -298,7 +416,7 @@ class BrowserSession:
                 continue
             try:
                 encoded = value.removeprefix("base64-")
-                decoded = base64.b64decode(encoded + "=" * (-len(encoded) % 4))
+                decoded = base64.urlsafe_b64decode(encoded + "=" * (-len(encoded) % 4))
                 session = json.loads(decoded)
             except (ValueError, TypeError, json.JSONDecodeError):
                 continue
@@ -492,15 +610,69 @@ def _origin(url: str | None) -> str:
 
 def _platform_request_error(error: Exception) -> RuntimeError:
     detail = str(error)
-    if "status=401" in detail or "status=403" in detail:
-        return AikdaAuthenticationError(detail)
+    for status in (401, 403):
+        if f"status={status}" in detail:
+            return AikdaAuthenticationError(detail, status_code=status)
     return AikdaTransportError(detail or type(error).__name__)
+
+
+def _access_token_expiry(session: dict) -> int | None:
+    expiry = session.get("expires_at")
+    if type(expiry) is int:
+        return expiry
+    token = session.get("access_token")
+    if not isinstance(token, str) or token.count(".") != 2:
+        return None
+    try:
+        claims = token.split(".")[1]
+        decoded = base64.urlsafe_b64decode(claims + "=" * (-len(claims) % 4))
+        payload = json.loads(decoded)
+    except (ValueError, TypeError):
+        return None
+    # This timestamp is a scheduling hint. Only the platform can validate the session.
+    expiry = payload.get("exp") if isinstance(payload, dict) else None
+    return expiry if type(expiry) is int else None
 
 
 def _start_playwright():
     from playwright.sync_api import sync_playwright
 
     return sync_playwright().start()
+
+
+_IDENTITY_PROBE_SCRIPT = """async ({expectedOrigin, tokenEndpoint}) => {
+  if (location.origin !== expectedOrigin) {
+    return {outcome: 'unexpected_origin', status: null};
+  }
+  let response;
+  try {
+    const path = tokenEndpoint ? '/api/auth/token' : '/api/trpc/user.getMe?input=%7B%22json%22%3Anull%7D';
+    response = await fetch(path, {
+      cache: 'no-store', redirect: 'manual', signal: AbortSignal.timeout(2500),
+    });
+    const status = response.status;
+    if (response.type === 'opaqueredirect') return {outcome: 'redirected', status: null};
+    const body = await response.json().catch(() => null);
+    const envelope = Array.isArray(body) ? body[0] : body;
+    const code = envelope?.error_code ?? envelope?.code ?? envelope?.error?.json?.data?.code ?? envelope?.error?.data?.code;
+    const sessionCodes = ['session_expired', 'session_not_found', 'refresh_token_not_found',
+                          'refresh_token_already_used', 'user_banned'];
+    if (sessionCodes.includes(code)) return {outcome: 'auth_rejected', status, code};
+    if (status === 401 || status === 403) return {outcome: 'auth_rejected', status};
+    if (!response.ok) return {outcome: 'upstream_http_error', status};
+    if (code === 'UNAUTHORIZED' || code === 'FORBIDDEN') {
+      return {outcome: 'auth_rejected', status};
+    }
+    if (!envelope) return {outcome: 'invalid_response', status};
+    const observed = tokenEndpoint ? envelope.access_token : (envelope?.result?.data?.json ?? envelope?.json)?.id;
+    const valid = typeof observed === 'string' && observed.trim().length > 0;
+    return {outcome: valid ? 'valid' : tokenEndpoint ? 'token_missing' : 'identity_missing', status};
+  } catch (error) {
+    const outcome = error.name === 'TimeoutError' || error.name === 'AbortError'
+      ? 'timeout' : error.name === 'SyntaxError' ? 'invalid_response' : 'transport_error';
+    return {outcome, status: response?.status ?? null};
+  }
+}"""
 
 
 _TOKEN_SCRIPT = """async () => {

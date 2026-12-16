@@ -11,6 +11,7 @@ from dzmm_bot.runtime.contracts import InboundMessage
 
 from .ai_mentions import ai_mention_content
 from .chinese_input import canonicalize_command_content
+from .qq_bridge import BIND_COMMANDS, RELAY_COMMAND, QQBridge
 from .repository import CoreRepository
 from .equipment import EQUIPMENT_COMMANDS
 from .newcomer_player import COMMANDS as NEWCOMER_COMMANDS, handle as handle_newcomer, is_player_command
@@ -104,14 +105,16 @@ class CoreService:
         command_handler: CommandHandler | None = None,
         *,
         cover_image_validator=None,
+        qq_bridge: QQBridge | None = None,
     ) -> None:
         self._repository = repository
         self._command_handler = command_handler or NoopCommandHandler()
         self._submission_handler = RandomEventSubmissionHandler(repository)
         self._cover_image_validator = cover_image_validator
+        self._qq_bridge = qq_bridge
         self._chat_drop_last_judged: dict[str, datetime] = {}
 
-    def receive_inbound(self, message: InboundMessage) -> ReceiveResult:
+    def receive_inbound(self, message: InboundMessage, *, from_qq_game: bool = False) -> ReceiveResult:
         with self._repository.transaction():
             if (
                 message.source_type == "direct"
@@ -135,14 +138,43 @@ class CoreService:
                 group_context = GroupMessageContext(group.id, group.chatroom_id)
             dispatch_content = canonicalize_command_content(message.content)
             command_parts = dispatch_content.strip().split(maxsplit=1)
+            command = command_parts[0] if command_parts else ""
+            group_id = None if group_context is None else group_context.group_chat_id
+            mirror_game = (
+                self._qq_bridge is not None
+                and group_context is not None
+                and self._qq_bridge.is_shared_game_command(command, message.sender_platform_id, group_id, message.received_at)
+            )
+            bind_command = self._qq_bridge is not None and command.casefold() in BIND_COMMANDS
             if command_parts and command_parts[0] == "/甩锅":
                 self._repository.lock_gameplay_order()
             stored, inserted = self._repository.accept_inbound(
-                message,
-                None if group_context is None else group_context.group_chat_id,
+                replace(message, content="[QQ 绑定确认]", content_type="system") if bind_command else message,
+                group_id,
             )
             if not inserted:
                 return ReceiveResult(stored.id, False)
+            if bind_command:
+                if message.content_type == "text":
+                    code = command_parts[1].strip().upper() if len(command_parts) == 2 else ""
+                    reply = self._qq_bridge.confirm(message.sender_platform_id, group_id, command.casefold(), code)
+                    if reply:
+                        self._repository.enqueue_outbound(stored.id, reply, reference_inbound=False)
+                return ReceiveResult(stored.id, True)
+            if self._qq_bridge is not None and command == RELAY_COMMAND:
+                if group_context is not None and message.content_type == "text":
+                    argument = command_parts[1].strip() if len(command_parts) == 2 else ""
+                    reply = self._qq_bridge.manage_relay_from_dz(message.sender_platform_id, group_context.group_chat_id, argument)
+                    self._enqueue_replies(stored.id, reply, group_context=group_context)
+                return ReceiveResult(stored.id, True)
+            if self._qq_bridge is not None:
+                try:
+                    with self._repository._session() as session, session.begin_nested():
+                        self._qq_bridge.queue_dz(stored.id, group_id, message)
+                except Exception as error:
+                    _LOGGER.warning("QQ relay enqueue failed: %s", type(error).__name__)
+            if message.content_type == "sticker":
+                return ReceiveResult(stored.id, True)
             with self._repository._session() as session:
                 session.info["newcomer_inbound"] = message
                 session.info["inbound_message_id"] = stored.id
@@ -163,7 +195,6 @@ class CoreService:
                     _LOGGER.exception("referral attribution failed")
                 return ReceiveResult(stored.id, True)
             message = replace(message, content=dispatch_content)
-            command = command_parts[0] if command_parts else ""
             if command in {"/ban", "/是"} and message.source_type == "group":
                 management_reply = self._command_handler.handle(message)
                 self._enqueue_replies(
@@ -278,6 +309,7 @@ class CoreService:
                     stored.id,
                     direct_reply,
                     default_destination_chatroom_id=message.chatroom_id,
+                    relay_to_qq=command == "/报数",
                 )
                 return ReceiveResult(stored.id, True)
             if group_context is not None:
@@ -315,6 +347,8 @@ class CoreService:
                             blocked,
                             group_chat_id=group_context.group_chat_id,
                             destination_chatroom_id=group_context.chatroom_id,
+                            relay_to_qq=mirror_game and from_qq_game,
+                            reference_inbound=not from_qq_game,
                         )
                         self._repository.record_ai_memory_message(
                             stored.id,
@@ -415,7 +449,7 @@ class CoreService:
                     )
                     self._repository.enqueue_outbound(
                         stored.id,
-                        settings.blocked_message,
+                        "当前无法使用这条同局指令，请稍后再试。" if from_qq_game else settings.blocked_message,
                         0,
                         group_chat_id=(
                             None
@@ -427,6 +461,8 @@ class CoreService:
                             if group_context is None
                             else group_context.chatroom_id
                         ),
+                        relay_to_qq=mirror_game and from_qq_game,
+                        reference_inbound=not from_qq_game,
                     )
                     return ReceiveResult(stored.id, True)
             ad_slot_step = self._repository.random_event_ad_slot_draft_step(
@@ -512,71 +548,10 @@ class CoreService:
                 eligible,
                 message.received_at,
             )
-            for reply_index, reply in enumerate(replies):
-                reference_options = {} if reply.reference_inbound else {"reference_inbound": False}
-                destination_chatroom_id = reply.destination_chatroom_id
-                group_chat_id = reply.group_chat_id
-                if reply.delivery_kind == "group" and group_context is not None:
-                    group_chat_id = group_chat_id or group_context.group_chat_id
-                    destination_chatroom_id = (
-                        destination_chatroom_id or group_context.chatroom_id
-                    )
-                if reply.content_type == "image":
-                    if reply.image_url is None:
-                        raise RuntimeError("图片回复缺少图片地址")
-                    self._repository.enqueue_image_outbound(
-                        stored.id,
-                        reply.image_url,
-                        reply_index,
-                        image_alt=reply.image_alt or "image",
-                        group_chat_id=group_chat_id,
-                        destination_chatroom_id=destination_chatroom_id,
-                        delivery_kind=reply.delivery_kind,
-                    )
-                    continue
-                if (
-                    reply.recall_after_seconds is None
-                    and reply.memory_round_id is None
-                    and reply.memory_guild_round_id is None
-                ):
-                    if (
-                        reply.destination_chatroom_id is None
-                        and reply.delivery_kind == "group"
-                    ):
-                        self._repository.enqueue_outbound(
-                            stored.id,
-                            reply.text,
-                            reply_index,
-                            group_chat_id=group_chat_id,
-                            destination_chatroom_id=destination_chatroom_id,
-                            content_type=reply.content_type,
-                            **reference_options,
-                        )
-                    else:
-                        self._repository.enqueue_outbound(
-                            stored.id,
-                            reply.text,
-                            reply_index,
-                            group_chat_id=group_chat_id,
-                            destination_chatroom_id=destination_chatroom_id,
-                            delivery_kind=reply.delivery_kind,
-                            content_type=reply.content_type,
-                            **reference_options,
-                        )
-                    continue
-                self._repository.enqueue_outbound(
-                    stored.id,
-                    reply.text,
-                    reply_index,
-                    recall_after_seconds=reply.recall_after_seconds,
-                    memory_round_id=reply.memory_round_id,
-                    memory_guild_round_id=reply.memory_guild_round_id,
-                    group_chat_id=group_chat_id,
-                    destination_chatroom_id=destination_chatroom_id,
-                    delivery_kind=reply.delivery_kind,
-                    content_type=reply.content_type,
-                    **reference_options,
-                )
+            self._enqueue_replies(
+                stored.id, replies, group_context=group_context,
+                relay_to_qq=mirror_game, reference_inbound=not from_qq_game,
+            )
             return ReceiveResult(stored.id, True)
 
     def _chat_drop_due(self, message: InboundMessage) -> bool:
@@ -780,6 +755,8 @@ class CoreService:
         *,
         default_destination_chatroom_id: str | None = None,
         group_context: GroupMessageContext | None = None,
+        relay_to_qq: bool = False,
+        reference_inbound: bool = True,
     ) -> None:
         items = response if isinstance(response, list) else [response]
         for reply_index, item in enumerate(item for item in items if item is not None):
@@ -793,7 +770,7 @@ class CoreService:
                 reply = item
             else:
                 reply = CommandReply(item)
-            reference_options = {} if reply.reference_inbound else {"reference_inbound": False}
+            reference_options = {} if reference_inbound and reply.reference_inbound else {"reference_inbound": False}
             destination = reply.destination_chatroom_id
             delivery_kind = reply.delivery_kind
             group_chat_id = reply.group_chat_id
@@ -831,6 +808,7 @@ class CoreService:
                     destination_chatroom_id=destination,
                     delivery_kind=delivery_kind,
                     content_type=reply.content_type,
+                    **({"relay_to_qq": True} if relay_to_qq else {}),
                     **reference_options,
                 )
 

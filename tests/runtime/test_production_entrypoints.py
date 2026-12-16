@@ -71,6 +71,13 @@ def test_browser_worker_factory_wires_the_bot_sender_to_the_configured_group(mon
         def __init__(self, *args, **kwargs):
             pass
 
+    class FakeBrowserSession(FakeComponent):
+        def probe_platform_identity(self):
+            return None
+
+        def renew_platform_session(self):
+            return None
+
     class FakeBotSender:
         def __init__(self, token):
             self.token = token
@@ -81,7 +88,7 @@ def test_browser_worker_factory_wires_the_bot_sender_to_the_configured_group(mon
         bot_api_token="bot-secret",
         long_message_bot_id="long-message-bot",
     )
-    monkeypatch.setattr(browser_main, "BrowserSession", FakeComponent)
+    monkeypatch.setattr(browser_main, "BrowserSession", FakeBrowserSession)
     monkeypatch.setattr(browser_main, "AuthDesktopController", FakeComponent)
     monkeypatch.setattr(browser_main, "CoreClient", FakeComponent)
     monkeypatch.setattr(browser_main, "DzmmBotSender", FakeBotSender, raising=False)
@@ -93,4 +100,6 @@ def test_browser_worker_factory_wires_the_bot_sender_to_the_configured_group(mon
 
     assert worker._bot_sender.token == "bot-secret"
     assert worker._long_message_bot_id == "long-message-bot"
+    assert worker._platform_session_probe == worker._session.probe_platform_identity
+    assert worker._platform_session_renew == worker._session.renew_platform_session
     assert not hasattr(worker, "_bot_chatroom_id")

@@ -462,3 +462,10 @@ body:has(#login-screen:not([hidden])) .login-card :is(input, button):focus-visib
 @media (max-width: 850px) {
   .report-pair { grid-template-columns: minmax(0, 1fr); }
 }
+.qq-bridge-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(190px, 100%), 1fr));
+  gap: 14px;
+}
+.qq-bridge-fields label { display: grid; gap: 6px; min-width: 0; }
+.qq-bridge-fields :is(input, select) { width: 100%; min-width: 0; }

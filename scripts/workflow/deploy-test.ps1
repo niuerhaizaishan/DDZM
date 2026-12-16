@@ -50,6 +50,11 @@ flock -n 9 || { echo "ERROR: test environment is locked by another task"; exit 4
 TARGET="$deployRoot/releases/$RollbackReleaseId"
 [ -d "`$TARGET" ] || { echo "ERROR: rollback release not found: `$TARGET"; exit 43; }
 echo "[ROLLBACK] Stopping services (no automatic Alembic downgrade per policy)..."
+QQ_WAS_ACTIVE=0
+if systemctl is-active --quiet dzmm-qq-worker.service; then
+  systemctl stop dzmm-qq-worker.service
+  QQ_WAS_ACTIVE=1
+fi
 systemctl stop dzmm-admin-web.service dzmm-browser-worker.service dzmm-ai-worker.service dzmm-core.service
 "$deployRoot/venv/bin/pip" install --quiet "`$TARGET"
 install -m 644 "`$TARGET/deploy/systemd/dzmm-"*.service /etc/systemd/system/
@@ -60,6 +65,9 @@ for _ in `$(seq 1 30); do curl -fsS http://127.0.0.1:18120/healthz >/dev/null &&
 curl -fsS http://127.0.0.1:18120/healthz >/dev/null
 systemctl reset-failed dzmm-admin-web.service dzmm-browser-worker.service dzmm-ai-worker.service || true
 systemctl start dzmm-admin-web.service dzmm-browser-worker.service dzmm-ai-worker.service
+if [ "`$QQ_WAS_ACTIVE" = "1" ] && [ -f "$deployRoot/current/deploy/systemd/dzmm-qq-worker.service" ]; then
+  systemctl start dzmm-qq-worker.service
+fi
 echo "[ROLLBACK] Restored `$TARGET successfully."
 "@
     if ($DryRun) {
@@ -123,6 +131,11 @@ echo "[4/7] Installing dependencies into $deployRoot/venv..."
 "$deployRoot/venv/bin/pip" install --quiet "$deployRoot/releases/$releaseId"
 
 echo "[5/7] Stopping writer services BEFORE migration..."
+QQ_WAS_ACTIVE=0
+if systemctl is-active --quiet dzmm-qq-worker.service; then
+  systemctl stop dzmm-qq-worker.service
+  QQ_WAS_ACTIVE=1
+fi
 systemctl stop dzmm-admin-web.service dzmm-browser-worker.service dzmm-ai-worker.service dzmm-core.service
 
 if [ "$runMigrateFlag" = "1" ]; then
@@ -146,6 +159,9 @@ done
 [ "`$READY" = "1" ] || { systemctl status dzmm-core.service --no-pager; exit 45; }
 systemctl reset-failed dzmm-admin-web.service dzmm-browser-worker.service dzmm-ai-worker.service || true
 systemctl start dzmm-admin-web.service dzmm-browser-worker.service dzmm-ai-worker.service
+if [ "`$QQ_WAS_ACTIVE" = "1" ] && [ -f "$deployRoot/current/deploy/systemd/dzmm-qq-worker.service" ]; then
+  systemctl start dzmm-qq-worker.service
+fi
 echo "[DEPLOY_OK] release_id=$releaseId head_sha=$($release.head_sha) backup_ref=`$BACKUP_DIR"
 "@
 

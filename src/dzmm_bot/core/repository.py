@@ -5,7 +5,7 @@ from .stock_naming import (
     StockNamingMixin, available_codes,
 )
 from .relationships import RelationshipsMixin, RELATIONSHIP_COMMANDS
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from copy import deepcopy
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -23,7 +23,7 @@ from urllib.parse import parse_qs, urlencode, urlsplit, urlunsplit
 from uuid import UUID, uuid4
 
 from decimal import Decimal
-from sqlalchemy import and_, delete, exists, func, or_, select, text, union_all, update
+from sqlalchemy import String, and_, case, cast, delete, exists, func, or_, select, text, union_all, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.dialects.postgresql import insert as postgresql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
@@ -195,7 +195,7 @@ from .shop_cards import (
 from .shop_effects import default_effect_config, effect_definition, effective_config, item_effect_snapshot
 from .shop_management import ShopManagementMixin
 from .equipment import EquipmentMixin, EQUIPMENT_COMMAND_DEFINITIONS
-from .honors import HonorsMixin
+from .honors import HonorsMixin, _active_honor
 from .season_titles import SeasonTitlesMixin
 from .red_packet import RandomSource, generate_red_packet_allocation
 from .texas_holdem import (
@@ -273,6 +273,8 @@ from .schema import (
     EmployeeNumberCounterRecord,
     GameSettingsRecord,
     GroupChatRecord,
+    HonorAwardRecord,
+    HonorWearRecord,
     GroupChatRuntimeStateRecord,
     HideAndSeekDailyPlayRecord,
     HideAndSeekGameRecord,
@@ -3224,6 +3226,7 @@ class CoreRepository(BlackjackRepositoryMixin, RelationshipsMixin, ClubRepositor
         self._chat_drop_random = chat_drop_random or SystemRandom()
         self._estrus_random = estrus_random or SystemRandom()
         self._estrus_text_client = estrus_text_client
+        self.qq_notice: Callable[[UUID, UUID | None, str], None] | None = None
         self._active_session: ContextVar[Session | None] = ContextVar(
             f"core_repository_session_{id(self)}", default=None
         )
@@ -7909,6 +7912,8 @@ class CoreRepository(BlackjackRepositoryMixin, RelationshipsMixin, ClubRepositor
         total_amount: int,
         now: datetime,
         group_chat_id: UUID = PRIMARY_GROUP_CHAT_ID,
+        *,
+        announce_to_dz: bool = True,
     ) -> RedPacketCreateResult:
         now = now.astimezone(BEIJING)
         with self.transaction():
@@ -7918,10 +7923,11 @@ class CoreRepository(BlackjackRepositoryMixin, RelationshipsMixin, ClubRepositor
                     session, group_chat_id
                 ):
                     return RedPacketCreateResult("performance_active")
-            for message in self.expire_red_packets(now, group_chat_id):
+            for message in self.expire_red_packets(now, group_chat_id, announce_in_dz=announce_to_dz):
                 self.enqueue_system_outbound(
                     message,
                     group_chat_id=group_chat_id,
+                    relay_to_qq=True,
                     destination_chatroom_id=self.group_chat_destination(group_chat_id),
                 )
             self.expire_random_event_submission_drafts(now)
@@ -8008,6 +8014,7 @@ class CoreRepository(BlackjackRepositoryMixin, RelationshipsMixin, ClubRepositor
                     total_amount=total_amount,
                     state="open",
                     has_empty=allocation.has_empty,
+                    announce_expiry_in_dz=announce_to_dz,
                     created_at=now,
                     expires_at=expires_at,
                     refunded_amount=0,
@@ -8041,13 +8048,16 @@ class CoreRepository(BlackjackRepositoryMixin, RelationshipsMixin, ClubRepositor
         platform_id: str,
         now: datetime,
         group_chat_id: UUID = PRIMARY_GROUP_CHAT_ID,
+        *,
+        announce_to_dz: bool = True,
     ) -> RedPacketClaimResult:
         now = now.astimezone(BEIJING)
         with self.transaction():
-            for message in self.expire_red_packets(now, group_chat_id):
+            for message in self.expire_red_packets(now, group_chat_id, announce_in_dz=announce_to_dz):
                 self.enqueue_system_outbound(
                     message,
                     group_chat_id=group_chat_id,
+                    relay_to_qq=True,
                     destination_chatroom_id=self.group_chat_destination(group_chat_id),
                 )
             with self._session() as session:
@@ -8149,6 +8159,8 @@ class CoreRepository(BlackjackRepositoryMixin, RelationshipsMixin, ClubRepositor
         self,
         now: datetime,
         group_chat_id: UUID = PRIMARY_GROUP_CHAT_ID,
+        *,
+        announce_in_dz: bool = True,
     ) -> tuple[str, ...]:
         now = now.astimezone(BEIJING)
         with self.transaction():
@@ -8190,6 +8202,8 @@ class CoreRepository(BlackjackRepositoryMixin, RelationshipsMixin, ClubRepositor
                 packet.active_key = None
                 packet.finished_at = now
                 packet.refunded_amount = refund
+                if not announce_in_dz or not packet.announce_expiry_in_dz:
+                    return ()
                 claimed_count = packet.target_count - len(unclaimed)
                 currency = self.get_game_settings().currency_name
                 definition = template_definition("/发红包", "expired")
@@ -14468,6 +14482,7 @@ class CoreRepository(BlackjackRepositoryMixin, RelationshipsMixin, ClubRepositor
                     message,
                     group_chat_id=group_chat_id,
                     destination_chatroom_id=(None if group is None else group.chatroom_id),
+                    relay_to_qq=game_type in {"number_bomb", "undercover"},
                 )
                 if ended_random_event:
                     self._flush_deferred_dark_market_notices(
@@ -21495,6 +21510,7 @@ class CoreRepository(BlackjackRepositoryMixin, RelationshipsMixin, ClubRepositor
                         self.enqueue_system_outbound(
                             "【谁是卧底】报名超时，本局已关闭。",
                             group_chat_id=session_record.group_chat_id,
+                            relay_to_qq=True,
                             destination_chatroom_id=self.group_chat_destination(
                                 session_record.group_chat_id
                             ),
@@ -21512,6 +21528,7 @@ class CoreRepository(BlackjackRepositoryMixin, RelationshipsMixin, ClubRepositor
                         self.enqueue_system_outbound(
                             "【谁是卧底】等待下一局超时，本局已关闭。",
                             group_chat_id=session_record.group_chat_id,
+                            relay_to_qq=True,
                             destination_chatroom_id=self.group_chat_destination(
                                 session_record.group_chat_id
                             ),
@@ -21562,12 +21579,14 @@ class CoreRepository(BlackjackRepositoryMixin, RelationshipsMixin, ClubRepositor
                     {"{弃票玩家列表}": labels},
                 ),
                 group_chat_id=group_chat_id,
+                relay_to_qq=True,
                 destination_chatroom_id=destination_chatroom_id,
             )
         if result.status == "vote_expired":
             self.enqueue_system_outbound(
                 "【谁是卧底】本轮无人投票，继续自由发言。",
                 group_chat_id=group_chat_id,
+                relay_to_qq=True,
                 destination_chatroom_id=destination_chatroom_id,
             )
             return
@@ -21576,6 +21595,7 @@ class CoreRepository(BlackjackRepositoryMixin, RelationshipsMixin, ClubRepositor
             self.enqueue_system_outbound(
                 f"【谁是卧底】{seats}票数并列，请补充发言后重新投票。",
                 group_chat_id=group_chat_id,
+                relay_to_qq=True,
                 destination_chatroom_id=destination_chatroom_id,
             )
             return
@@ -21590,6 +21610,7 @@ class CoreRepository(BlackjackRepositoryMixin, RelationshipsMixin, ClubRepositor
                     undercover_settlement_template_values(result),
                 ),
                 group_chat_id=group_chat_id,
+                relay_to_qq=True,
                 destination_chatroom_id=destination_chatroom_id,
             )
             return
@@ -21608,6 +21629,7 @@ class CoreRepository(BlackjackRepositoryMixin, RelationshipsMixin, ClubRepositor
         self.enqueue_system_outbound(
             message,
             group_chat_id=group_chat_id,
+            relay_to_qq=True,
             destination_chatroom_id=destination_chatroom_id,
         )
 
@@ -22166,6 +22188,7 @@ class CoreRepository(BlackjackRepositoryMixin, RelationshipsMixin, ClubRepositor
                     "/谁是卧底", "delivery_failed", now
                 ),
                 group_chat_id=session_record.group_chat_id,
+                relay_to_qq=True,
                 destination_chatroom_id=self.group_chat_destination(
                     session_record.group_chat_id
                 ),
@@ -22202,6 +22225,7 @@ class CoreRepository(BlackjackRepositoryMixin, RelationshipsMixin, ClubRepositor
             f"{seats}\n"
             "描述结束后，任意存活玩家发送 /开始投票 或 /投票 序号 开启投票。",
             group_chat_id=session_record.group_chat_id,
+            relay_to_qq=True,
             destination_chatroom_id=self.group_chat_destination(
                 session_record.group_chat_id
             ),
@@ -32141,6 +32165,7 @@ class CoreRepository(BlackjackRepositoryMixin, RelationshipsMixin, ClubRepositor
                     self.enqueue_system_outbound(
                         message,
                         group_chat_id=group_chat_id,
+                        relay_to_qq=True,
                         destination_chatroom_id=self.group_chat_destination(
                             group_chat_id
                         ),
@@ -32165,6 +32190,7 @@ class CoreRepository(BlackjackRepositoryMixin, RelationshipsMixin, ClubRepositor
                     self.enqueue_system_outbound(
                         message,
                         group_chat_id=group_chat_id,
+                        relay_to_qq=True,
                         destination_chatroom_id=self.group_chat_destination(
                             group_chat_id
                         ),
@@ -34515,13 +34541,48 @@ class CoreRepository(BlackjackRepositoryMixin, RelationshipsMixin, ClubRepositor
         session.flush()
 
     def list_users_page(
-        self, page: int, page_size: int
+        self, page: int, page_size: int, query: str = "", platform_ids: list[str] | None = None,
+        *, now: datetime | None = None,
     ) -> tuple[list[UserRecord], int]:
+        statement = select(UserRecord)
+        if platform_ids is not None:
+            statement = statement.where(UserRecord.platform_id.in_(platform_ids))
+        query = query.strip()
+        if query:
+            number = cast(UserRecord.employee_number, String)
+            search_text = (
+                UserRecord.display_name + " " + func.coalesce(UserRecord.platform_nickname, "")
+                + " #" + func.substr("0000", func.length(number) + 1) + number
+                + " " + number + " " + func.coalesce(RankRecord.name, "")
+                + " " + func.coalesce(DepartmentRecord.name, "")
+            )
+            honor = HonorAwardRecord
+            rank = honor.source_details["rank"].as_string()
+            title = case(
+                (and_(honor.source == "season", rank != ""),
+                 honor.season_code + "赛季 · " + func.coalesce(func.nullif(honor.source_details["custom_name"].as_string(), ""), rank)),
+                else_=honor.title_name,
+            )
+            equipped_honor = (
+                select(honor.id)
+                .join(HonorWearRecord, HonorWearRecord.award_id == honor.id)
+                .where(
+                    HonorWearRecord.user_id == UserRecord.id, honor.user_id == UserRecord.id,
+                    _active_honor(now or datetime.now(BEIJING)), title.icontains(query, autoescape=True),
+                )
+                .exists()
+            )
+            statement = (
+                statement.outerjoin(RankRecord, UserRecord.rank_id == RankRecord.id)
+                .outerjoin(DepartmentRecord, UserRecord.department_id == DepartmentRecord.id)
+                .where(or_(search_text.icontains(query, autoescape=True), equipped_honor))
+            )
         with self._session() as session:
-            total = int(session.scalar(select(func.count()).select_from(UserRecord)) or 0)
+            count = statement.with_only_columns(func.count(), maintain_column_froms=True)
+            total = int(session.scalar(count) or 0)
             users = list(
                 session.scalars(
-                    select(UserRecord)
+                    statement
                     .order_by(UserRecord.joined_at.desc(), UserRecord.id.desc())
                     .offset((page - 1) * page_size)
                     .limit(page_size)
@@ -36538,6 +36599,14 @@ class CoreRepository(BlackjackRepositoryMixin, RelationshipsMixin, ClubRepositor
                 )
             ]
 
+    def _relay_qq_notice(self, session: Session, source_id: UUID, group_id: UUID | None, reply: str) -> None:
+        if self.qq_notice is not None:
+            try:
+                with session.begin_nested():
+                    self.qq_notice(source_id, group_id, reply)
+            except Exception as error:
+                logger.warning("QQ announcement enqueue failed: %s", type(error).__name__)
+
     def list_user_stock_collectibles(self, user_id: UUID) -> list[str]:
         with self._session() as session:
             state = session.scalar(select(StockExchangeRecord.state).where(StockExchangeRecord.id == 1))
@@ -36558,6 +36627,7 @@ class CoreRepository(BlackjackRepositoryMixin, RelationshipsMixin, ClubRepositor
         defer_for_performance: bool = False,
         content_type: str = "text",
         reference_inbound: bool = True,
+        relay_to_qq: bool = False,
     ) -> OutboundRecord:
         if recall_after_seconds is not None and recall_after_seconds < 1:
             raise ValueError("撤回秒数必须为正整数")
@@ -36640,6 +36710,8 @@ class CoreRepository(BlackjackRepositoryMixin, RelationshipsMixin, ClubRepositor
             ]
             session.add_all(records)
             session.flush()
+            if relay_to_qq and delivery_kind == "group" and content_type == "text" and recall_after_seconds is None:
+                self._relay_qq_notice(session, records[0].id, group_chat_id, reply)
             if memory_round_id is not None:
                 round_record = session.get(
                     MemoryAssessmentRoundRecord, memory_round_id, with_for_update=True
@@ -36671,6 +36743,7 @@ class CoreRepository(BlackjackRepositoryMixin, RelationshipsMixin, ClubRepositor
         performance_defer_key: str | None = None,
         bypass_performance_gate: bool = False,
         content_type: str = "text",
+        relay_to_qq: bool = False,
     ) -> OutboundRecord:
         if recall_after_seconds is not None and recall_after_seconds < 1:
             raise ValueError("撤回秒数必须为正整数")
@@ -36725,6 +36798,8 @@ class CoreRepository(BlackjackRepositoryMixin, RelationshipsMixin, ClubRepositor
             ]
             session.add_all(records)
             session.flush()
+            if relay_to_qq and delivery_kind == "group" and content_type == "text" and recall_after_seconds is None:
+                self._relay_qq_notice(session, records[0].id, group_chat_id, text)
             if memory_round_id is not None:
                 round_record = session.get(
                     MemoryAssessmentRoundRecord, memory_round_id, with_for_update=True
@@ -36886,6 +36961,20 @@ class CoreRepository(BlackjackRepositoryMixin, RelationshipsMixin, ClubRepositor
             )
         )
 
+    @staticmethod
+    def _qq_group_outbound_paused(outbound):
+        return and_(
+            outbound.delivery_kind == "group",
+            exists().where(
+                RandomEventRecord.group_chat_id == outbound.group_chat_id,
+                RandomEventRecord.state.in_(("signup", "in_progress", "tipping")),
+            ),
+            exists().where(
+                InboundRecord.id == outbound.inbound_message_id,
+                InboundRecord.platform_message_id.startswith("qq:"),
+            ),
+        )
+
     def claim_outbound(
         self,
         worker_id: str,
@@ -36924,14 +37013,15 @@ class CoreRepository(BlackjackRepositoryMixin, RelationshipsMixin, ClubRepositor
                     earlier_delivery.id < OutboundRecord.id,
                 ),
             )
-            has_unfinished_earlier_delivery = exists(
-                select(1).where(
-                    earlier_delivery.delivery_key == OutboundRecord.delivery_key,
-                    earlier_delivery.status.in_(("pending", "leased")),
-                    allowed_destination(earlier_delivery),
-                    is_earlier_delivery_message,
-                )
-            )
+            earlier_delivery_filters = [
+                earlier_delivery.delivery_key == OutboundRecord.delivery_key,
+                earlier_delivery.status.in_(("pending", "leased")),
+                allowed_destination(earlier_delivery),
+                is_earlier_delivery_message,
+            ]
+            if self.qq_notice is not None:
+                earlier_delivery_filters.append(~self._qq_group_outbound_paused(earlier_delivery))
+            has_unfinished_earlier_delivery = exists(select(1).where(*earlier_delivery_filters))
             filters = [
                 OutboundRecord.status.in_(("pending", "leased")),
                 allowed_destination(OutboundRecord),
@@ -36945,6 +37035,8 @@ class CoreRepository(BlackjackRepositoryMixin, RelationshipsMixin, ClubRepositor
                 ),
                 ~has_unfinished_earlier_delivery,
             ]
+            if self.qq_notice is not None:
+                filters.append(~self._qq_group_outbound_paused(OutboundRecord))
             if excluded_delivery_keys:
                 filters.append(
                     OutboundRecord.delivery_key.not_in(excluded_delivery_keys)

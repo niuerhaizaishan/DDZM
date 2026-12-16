@@ -1,0 +1,14 @@
+[Unit]
+Description=DZMM QQ Bot Worker
+After=network-online.target dzmm-core.service
+
+[Service]
+User=dzmm
+WorkingDirectory=/opt/dzmm/current
+EnvironmentFile=/etc/dzmm/dzmm.env
+ExecStart=/opt/dzmm/venv/bin/python -m dzmm_bot.qq_worker
+Restart=on-failure
+RestartSec=5s
+
+[Install]
+WantedBy=multi-user.target

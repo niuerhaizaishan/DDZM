@@ -1,3 +1,4 @@
+from contextlib import closing
 import sqlite3
 import time
 import secrets
@@ -9,7 +10,7 @@ class SQLiteSeenMessageStore:
         self._database_path = database_path
         self._claim_ttl_seconds = claim_ttl_seconds
         self._database_path.parent.mkdir(parents=True, exist_ok=True)
-        with sqlite3.connect(self._database_path) as connection:
+        with closing(sqlite3.connect(self._database_path)) as connection, connection:
             connection.execute(
                 "create table if not exists seen_messages (message_id text primary key)"
             )
@@ -23,7 +24,7 @@ class SQLiteSeenMessageStore:
     def claim(self, message_id: str) -> str | None:
         now = int(time.time())
         claim_token = secrets.token_urlsafe(16)
-        with sqlite3.connect(self._database_path) as connection:
+        with closing(sqlite3.connect(self._database_path)) as connection, connection:
             connection.execute("begin immediate")
             if connection.execute(
                 "select 1 from seen_messages where message_id = ?", (message_id,)
@@ -40,7 +41,7 @@ class SQLiteSeenMessageStore:
             return None
 
     def mark_seen(self, message_id: str, claim_token: str) -> bool:
-        with sqlite3.connect(self._database_path) as connection:
+        with closing(sqlite3.connect(self._database_path)) as connection, connection:
             connection.execute("begin immediate")
             if connection.execute(
                 "delete from message_claims where message_id = ? and claim_token = ?",
@@ -53,7 +54,7 @@ class SQLiteSeenMessageStore:
             return True
 
     def release_claim(self, message_id: str, claim_token: str) -> None:
-        with sqlite3.connect(self._database_path) as connection:
+        with closing(sqlite3.connect(self._database_path)) as connection, connection:
             connection.execute(
                 "delete from message_claims where message_id = ? and claim_token = ?",
                 (message_id, claim_token),

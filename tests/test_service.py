@@ -1,3 +1,5 @@
+from contextlib import closing
+import sqlite3
 import sys
 import tempfile
 import unittest
@@ -112,7 +114,7 @@ class BotServiceTests(unittest.TestCase):
             second = SQLiteSeenMessageStore(database_path, claim_ttl_seconds=1)
             first_token = first.claim("m-1")
             self.assertIsNotNone(first_token)
-            with __import__("sqlite3").connect(database_path) as connection:
+            with closing(sqlite3.connect(database_path)) as connection, connection:
                 connection.execute("update message_claims set claimed_at = 0 where message_id = 'm-1'")
             second_token = second.claim("m-1")
             self.assertIsNotNone(second_token)

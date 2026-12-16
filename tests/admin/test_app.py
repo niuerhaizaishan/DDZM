@@ -6,6 +6,25 @@ import shutil
 import subprocess
 import os
 
+
+def test_qq_bridge_configuration_is_super_admin_only(client, core, admin_repository, monkeypatch):
+    calls = []
+    monkeypatch.setattr(core, "qq_bridge_settings", lambda: {"available": True}, raising=False)
+    monkeypatch.setattr(core, "update_qq_bridge_settings", lambda body: calls.append(body) or body, raising=False)
+    path = "/api/qq-bridge"
+    assert client.get(path).status_code == 401
+    assert client.put(path, json={"enabled": True}).status_code == 401
+    admin_repository.create_account("qq-config-reader", "synthetic-admin-password")
+    login = client.post("/api/auth/login", json={"username": "qq-config-reader", "password": "synthetic-admin-password"})
+    session = {"X-Admin-Session": login.json()["session_token"]}
+    assert client.get(path, headers=session).status_code == 403
+    assert client.put(path, headers=session, json={"enabled": True}).status_code == 403
+    assert calls == []
+    super_headers = {"X-Admin-Token": "admin-secret"}
+    assert client.get(path, headers=super_headers).json() == {"available": True}
+    assert client.put(path, headers=super_headers, json={"enabled": True}).status_code == 200
+    assert calls == [{"enabled": True}]
+
 import httpx
 import pytest
 from fastapi.testclient import TestClient
@@ -854,8 +873,13 @@ class FakeCore:
         reply["template"] = template
         return reply
 
-    def list_game_users(self, page, page_size):
-        return _page(self.employees, page, page_size)
+    def list_game_users(self, page, page_size, query="", platform_ids=None):
+        employees = [
+            row for row in self.employees
+            if (platform_ids is None or row["platform_id"] in platform_ids)
+            and query in row["display_name"]
+        ]
+        return _page(employees, page, page_size)
 
     def request_platform_nickname_refresh_all(self):
         self.platform_nickname_refresh_requests += 1
@@ -1800,13 +1824,26 @@ const context = vm.createContext({
   document: {querySelector: node},
   escapeHtml: (value) => String(value).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('"', '&quot;'),
   formatEmployeeNumber: (value) => `#${String(value).padStart(4, '0')}`,
+  AbortController,
+  URLSearchParams,
+  clearTimeout: () => {},
+  setTimeout: (callback) => { pendingSearch = callback; },
+  renderPagination: () => {},
+  requestGame: async (url) => {
+    const params = new URL(url, 'http://example.invalid').searchParams;
+    assert.equal(params.get('query'), '乙');
+    return {items: [{platform_id: 'two', display_name: '阿乙', employee_number: 2}]};
+  },
 });
+let pendingSearch;
 vm.runInContext(source.slice(start, end), context);
 vm.runInContext(source.slice(eventStart, eventEnd), context);
-vm.runInContext(`groupBanEmployees = [
+(async () => {
+  vm.runInContext(`groupBanEmployees = [
   {platform_id: 'one', display_name: '阿甲', platform_nickname: '甲', employee_number: 1},
   {platform_id: 'two', display_name: '阿乙', platform_nickname: '乙', employee_number: 2},
-]; groupBanSelectedIds = new Set(['one']); renderGroupBanOperators();`, context);
+]; groupBanSelectedIds = new Set(['one']);
+groupBanSelectedEmployees.set('one', groupBanEmployees[0]); renderGroupBanOperators();`, context);
 assert.ok(node('#group-chat-selected-admins').innerHTML.includes('阿甲'));
 assert.ok(node('#group-chat-ban-operators').innerHTML.includes('type="checkbox"'));
 node('#group-chat-ban-operators').listeners.change({target: {
@@ -1815,6 +1852,10 @@ node('#group-chat-ban-operators').listeners.change({target: {
 assert.equal(vm.runInContext('groupBanSelectedIds.size', context), 2);
 node('#group-chat-ban-operator-search').value = '乙';
 node('#group-chat-ban-operator-search').listeners.input();
+assert.ok(pendingSearch);
+pendingSearch();
+await new Promise(setImmediate);
+assert.ok(!node('#group-chat-ban-operators').innerHTML.includes('阿甲'));
 assert.ok(node('#group-chat-selected-admins').innerHTML.includes('阿甲'));
 assert.ok(node('#group-chat-selected-admins').innerHTML.includes('阿乙'));
 node('#group-chat-selected-admins').listeners.click({target: {
@@ -1822,6 +1863,7 @@ node('#group-chat-selected-admins').listeners.click({target: {
 }});
 assert.equal(vm.runInContext('groupBanSelectedIds.has("one")', context), false);
 assert.equal(vm.runInContext('groupBanSelectedIds.has("two")', context), true);
+})().catch(error => { console.error(error); process.exitCode = 1; });
 """
     result = subprocess.run(
         [node, "-e", scenario, str(script_path)], capture_output=True, text=True, check=False,
@@ -2460,6 +2502,8 @@ def test_admin_proxies_paginated_employee_and_item_pages(client, headers, core):
     assert employees.json()["page"] == 2
     assert employees.json()["items"][0]["display_name"] == "员工20"
     assert employees.json()["items"][0]["employee_number"] == 21
+    filtered = client.get("/api/game/users", params={"query": "20", "platform_ids": "user-20"}, headers=headers)
+    assert [row["platform_id"] for row in filtered.json()["items"]] == ["user-20"]
     assert items.json()["page_size"] == 20
     assert items.json()["items"][0]["name"] == "午休券20"
 
@@ -2614,7 +2658,7 @@ def test_admin_dashboard_exposes_pagination_and_mutation_controls(client):
     assert "renderPagination" in script
     assert "formatEmployeeNumber" in script
     assert "employee.employee_number" in script
-    assert "/api/game/users?page=${page}&page_size=${pageSizeFor(\"employees\")}" in script
+    assert 'new URLSearchParams({page, page_size: pageSizeFor("employees"), query})' in script
     assert "/api/game/shop/catalog?include_deleted=" in script
     assert 'renderLocalPagination(document.querySelector("#shop-pagination")' in script
     assert "data-item-description" in script

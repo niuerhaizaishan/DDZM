@@ -10,6 +10,7 @@ import pytest
 from socketio.exceptions import TimeoutError as SocketTimeoutError
 
 from dzmm_bot.browser.aikda_socket import (
+    AikdaIdentityUnavailable,
     AikdaSocketGateway,
     AikdaTransportError,
     _socket_client,
@@ -525,6 +526,23 @@ def test_socket_preserves_direct_image_as_inbound(gateway):
     assert received.image_url == "https://cdn.example/cover.webp"
     assert received.image_alt == "公演封面"
     assert (received.image_width, received.image_height) == (1200, 800)
+
+
+def test_socket_preserves_group_sticker_as_a_relay_placeholder(gateway):
+    adapter, socket, _ = gateway
+    assert adapter.read_new() == []
+    payload = message("sticker-1", "employee-1", "")
+    payload["content"] = {
+        "type": "sticker", "stickerId": "favorite", "url": "https://cdn.example/sticker.gif", "emoji": "🙂",
+        "reference": {"id": "original", "sentBy": "employee-2", "content": {"type": "text", "text": "@小周 收到"}},
+    }
+    socket.trigger("message:new", {"chatroomId": "room-1", "message": payload})
+
+    [received] = adapter.read_new()
+    assert received.content_type == "sticker"
+    assert received.content == "[表情]"
+    assert received.image_url is None
+    assert received.reference.text == "@小周 收到"
 
 
 def test_socket_discards_image_with_non_https_url(gateway):
@@ -1070,8 +1088,7 @@ def test_authenticated_live_socket_does_not_repeat_the_identity_request(gateway)
     assert request.calls == []
 
 
-def test_authentication_is_lost_when_the_platform_identity_is_unavailable():
-    """Fails if a stale socket keeps reporting ready after token expiry."""
+def test_missing_platform_identity_waits_for_transport_recovery():
     socket = FakeSocket()
     request = FakeRequest()
     adapter = AikdaSocketGateway(
@@ -1086,7 +1103,8 @@ def test_authentication_is_lost_when_the_platform_identity_is_unavailable():
     socket.handlers["disconnect"]()
     request.profile = {}
 
-    assert adapter.is_authenticated() is False
+    with pytest.raises(AikdaIdentityUnavailable):
+        adapter.is_authenticated()
 
 
 def test_send_raises_when_ack_rejects_message(gateway):

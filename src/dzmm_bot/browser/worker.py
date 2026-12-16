@@ -24,15 +24,22 @@ from dzmm_bot.runtime.contracts import (
 )
 from dzmm_bot.runtime.outbound import group_message_chunks
 
+from .auto_login import AutomaticPlatformLogin
 from .bot_api import DzmmBotSendError
 from .black_history_card import render_black_history_card
 from .workstation_image import render_workstation_image
 from .core_client import CorePort, OutboundClaim, WorkerCommand
-from .aikda_socket import AikdaAuthenticationError, AikdaMessageRejectedError, AikdaMemberRemovalRejectedError
-from .session import BrowserSession, ChatGateway, ImageUploadRejectedError
+from .aikda_socket import (
+    AikdaAuthenticationError,
+    AikdaMemberRemovalRejectedError,
+    AikdaMessageRejectedError,
+    AikdaTransportError,
+)
+from .session import BrowserSession, ChatGateway, ImageUploadRejectedError, PlatformSessionObservation
 
 
 _LOGGER = logging.getLogger(__name__)
+_AUTH_LOGGER = logging.getLogger("dzmm_bot.browser.auth_diagnostics")
 _DIRECT_ENTRY_COMMANDS = {
     "/上架暗网",
     "/取消上架",
@@ -62,6 +69,25 @@ _DIRECT_ENTRY_COMMANDS.update({'/关系申请', '/关系详情', '/撤回绑定'
 _OUTBOUND_BATCH_SIZE = 20
 _OUTBOUND_BATCH_BUDGET_SECONDS = 2.0
 _GROUP_TARGET_SYNC_INTERVAL_SECONDS = 5.0
+_RECONNECT_DELAYS_SECONDS = (2, 5, 10)
+_PLATFORM_PROBE_INTERVAL_SECONDS = 300
+_PLATFORM_PROBE_FAILURE_INTERVAL_SECONDS = 60
+_ACCESS_EXPIRY_MARGIN_SECONDS = 60
+_PROACTIVE_RENEWAL_MARGIN_SECONDS = 120
+_PLATFORM_RENEWAL_COOLDOWN_SECONDS = 45
+_NATIVE_REFRESH_WINDOW_SECONDS = 95
+_RENEWAL_FALLBACK_SECONDS = 35
+_MAX_PLATFORM_DENIALS = 3
+_AUTO_LOGIN_REASONS = {
+    "session_expired",
+    "session_no_longer_exists",
+    "refresh_token_unavailable",
+    "refresh_token_already_used",
+    "repeated_auth_rejection_unclassified",
+    "platform_sign_in_page",
+    "platform_identity_missing",
+}
+_MANUAL_AUTH_COMMANDS = {"start_auth", "finish_auth", "cancel_auth"}
 _BROWSER_SEND_INTERVAL_SECONDS = 1.0
 _MAIN_ACCOUNT_TOKEN_CAPACITY = 1
 _MAIN_ACCOUNT_TOKEN_REFILL_SECONDS = 2.0
@@ -99,6 +125,9 @@ class BrowserWorker:
         bot_sender: BotSender | None = None,
         long_message_bot_id: str | None = None,
         outbound_concurrency: int = 4,
+        platform_session_probe: Callable[[], PlatformSessionObservation] | None = None,
+        platform_session_renew: Callable[[], PlatformSessionObservation] | None = None,
+        automatic_login: AutomaticPlatformLogin | None = None,
     ) -> None:
         if not 1 <= outbound_concurrency <= 16:
             raise ValueError("outbound_concurrency must be between 1 and 16")
@@ -121,6 +150,18 @@ class BrowserWorker:
         self._seen_message_ids: set[str] = set()
         self._auth_loss_reported = False
         self._auth_backoff = 1
+        self._reconnect_attempt = 0
+        self._platform_session_probe = platform_session_probe
+        self._platform_session_renew = platform_session_renew
+        self._automatic_login = automatic_login
+        self._automatic_login_attempted = False
+        self._manual_recovery_pending = False
+        self._next_platform_probe_at = 0.0
+        self._next_platform_renewal_at = 0.0
+        self._access_token_expires_at: float | None = None
+        self._next_cookie_check_at = 0.0
+        self._platform_renewal_blocked: str | None = None
+        self._consecutive_platform_denials = 0
         self._manual_auth_confirmed = False
         self._inbound_executor = ThreadPoolExecutor(
             max_workers=1, thread_name_prefix="dzmm-inbound"
@@ -171,23 +212,29 @@ class BrowserWorker:
             self._execute_command(command)
 
         transport_ready = True
-        if self._login_state is not LoginState.AUTH_IN_PROGRESS:
+        if self._login_state is not LoginState.AUTH_IN_PROGRESS and not self._platform_renewal_blocked:
             try:
                 gateway = self._ensure_gateway()
                 authenticated = gateway.is_authenticated()
-            except AikdaAuthenticationError:
-                _LOGGER.warning("browser authentication is no longer valid")
-                self._recover_browser_session()
+            except AikdaAuthenticationError as error:
+                self._recover_browser_session("authentication_check_rejected", error.status_code)
+            except AikdaTransportError as error:
+                self._report_group_runtime(now)
+                self._wait_for_reconnect("authentication check", error, now)
+                return
             except Exception:
                 _LOGGER.exception("browser transport check failed")
                 transport_ready = False
             else:
                 if authenticated or self._manual_auth_confirmed:
+                    if authenticated and self._login_state is LoginState.AUTH_REQUIRED:
+                        _AUTH_LOGGER.info("event=authentication_recovered worker=%s", self._worker_id)
+                        self._next_platform_probe_at = 0.0
                     self._login_state = LoginState.READY
                     self._auth_loss_reported = False
                     self._auth_backoff = 1
                 else:
-                    self._recover_browser_session()
+                    self._recover_browser_session("gateway_not_authenticated")
 
         self._report_group_runtime(now)
 
@@ -195,7 +242,11 @@ class BrowserWorker:
         self._flush_paused_messages()
 
         if self._login_state is LoginState.AUTH_REQUIRED:
+            if self._attempt_automatic_login():
+                return
             self._run_daily_jobs(now)
+            if self._gateway is not None:
+                self._probe_platform_session()
             delay = self._auth_backoff
             self._auth_backoff = min(self._auth_backoff * 2, 2)
             self._sleep(delay)
@@ -220,10 +271,13 @@ class BrowserWorker:
             except NotImplementedError:
                 self._listening = False
                 messages = []
-            except AikdaAuthenticationError:
-                _LOGGER.warning("browser message read detected authentication loss")
-                self._recover_browser_session()
+            except AikdaAuthenticationError as error:
+                self._recover_browser_session("message_read_rejected", error.status_code)
                 self._sync_listener_state()
+                return
+            except AikdaTransportError as error:
+                gateway.close()
+                self._wait_for_reconnect("message read", error, now)
                 return
             except Exception:
                 _LOGGER.exception("browser message read failed")
@@ -268,7 +322,195 @@ class BrowserWorker:
                     self._clock(),
                 )
 
+        if self._reconnect_attempt:
+            _LOGGER.info("browser connection recovered")
+            self._reconnect_attempt = 0
         self._maintain_recovery(gateway)
+        self._probe_platform_session()
+
+    def _probe_platform_session(self) -> None:
+        if self._platform_session_probe is None or self._platform_renewal_blocked:
+            return
+        started = self._monotonic()
+        if (
+            self._login_state is LoginState.READY
+            and self._access_token_expires_at is not None
+            and self._access_token_expires_at - started <= _PROACTIVE_RENEWAL_MARGIN_SECONDS
+        ):
+            # Leave the page's refresh window free of overlapping auth requests.
+            left = self._access_token_expires_at - started
+            if (
+                _RENEWAL_FALLBACK_SECONDS < left <= _NATIVE_REFRESH_WINDOW_SECONDS
+                and not self._consecutive_platform_denials
+                and self._platform_session_renew is not None
+            ):
+                if started < self._next_cookie_check_at:
+                    return
+                self._next_cookie_check_at = started + 5
+                try:
+                    cached = self._session.platform_cookie_seconds_left()
+                except Exception as error:
+                    _AUTH_LOGGER.warning("event=platform_cookie_check_failed error=%s", type(error).__name__)
+                    cached = None
+                if cached is not None and 0 < cached <= left + 5:
+                    return
+                # Verify the identity before accepting a new cookie or declaring loss.
+                _AUTH_LOGGER.info(
+                    "event=platform_cookie_change worker=%s previous_seconds=%d access_seconds_left=%s",
+                    self._worker_id, left, cached,
+                )
+                self._next_platform_probe_at = 0.0
+            else:
+                self._attempt_platform_renewal("access_token_near_expiry")
+            if self._platform_renewal_blocked:
+                self._recover_browser_session(self._platform_renewal_blocked)
+                return
+        if started < self._next_platform_probe_at:
+            return
+        try:
+            observation = self._platform_session_probe()
+        except Exception as error:
+            observation = PlatformSessionObservation(type(error).__name__)
+        finished = self._monotonic()
+        interval = (
+            _PLATFORM_PROBE_INTERVAL_SECONDS if observation.usable
+            else _PLATFORM_PROBE_FAILURE_INTERVAL_SECONDS
+        )
+        remaining = observation.access_seconds_left
+        if observation.usable and remaining is not None:
+            self._access_token_expires_at = finished + remaining
+        if remaining is not None and remaining > _ACCESS_EXPIRY_MARGIN_SECONDS:
+            interval = min(interval, remaining - _ACCESS_EXPIRY_MARGIN_SECONDS)
+        self._next_platform_probe_at = finished + interval
+        _AUTH_LOGGER.log(
+            logging.INFO if observation.usable else logging.WARNING,
+            "event=platform_session_probe worker=%s outcome=%s status=%s access_seconds_left=%s platform_code=%s elapsed_ms=%d",
+            self._worker_id, observation.outcome, observation.status, remaining,
+            observation.platform_code, (finished - started) * 1000,
+        )
+        if observation.usable and self._manual_recovery_pending:
+            self._manual_recovery_pending = False
+            self._automatic_login_attempted = False
+            if self._automatic_login is not None:
+                try:
+                    self._automatic_login.acknowledge_manual_recovery()
+                except OSError:
+                    _AUTH_LOGGER.warning("event=automatic_login_checkpoint_reset_failed worker=%s", self._worker_id)
+        if observation.outcome != "auth_rejected":
+            self._consecutive_platform_denials = 0
+        if observation.new_login_reason:
+            self._platform_renewal_blocked = observation.new_login_reason
+        elif (
+            observation.outcome == "identity_missing"
+            and observation.status == 200
+            and self._automatic_login is not None
+        ):
+            self._platform_renewal_blocked = "platform_identity_missing"
+        elif (
+            observation.outcome == "sign_in_required"
+            and self._automatic_login is not None
+        ):
+            self._platform_renewal_blocked = "platform_sign_in_page"
+        elif observation.outcome == "auth_rejected" and self._platform_session_renew is not None:
+            reason = "access_token_expired" if remaining is not None and remaining <= 0 else "auth_rejected_unclassified"
+            if self._attempt_platform_renewal(reason):
+                self._consecutive_platform_denials = 0
+            else:
+                self._consecutive_platform_denials += 1
+                if self._consecutive_platform_denials >= _MAX_PLATFORM_DENIALS and not self._platform_renewal_blocked:
+                    self._platform_renewal_blocked = "repeated_auth_rejection_unclassified"
+        elif observation.outcome == "valid" and remaining is not None and remaining <= _PROACTIVE_RENEWAL_MARGIN_SECONDS:
+            self._attempt_platform_renewal("access_token_near_expiry")
+        if self._platform_renewal_blocked:
+            self._recover_browser_session(self._platform_renewal_blocked, observation.status)
+
+    def _attempt_automatic_login(self) -> bool:
+        if (
+            self._automatic_login is None
+            or self._automatic_login_attempted
+            or self._platform_renewal_blocked not in _AUTO_LOGIN_REASONS
+        ):
+            return False
+        self._automatic_login_attempted = True
+        _AUTH_LOGGER.info(
+            "event=automatic_login_started worker=%s reason=%s",
+            self._worker_id, self._platform_renewal_blocked,
+        )
+        try:
+            if self._platform_renewal_blocked == "platform_identity_missing":
+                outcome = self._automatic_login.attempt(clear_session=True)
+            else:
+                outcome = self._automatic_login.attempt()
+        except Exception as error:
+            outcome = type(error).__name__
+        _AUTH_LOGGER.log(
+            logging.INFO if outcome == "authenticated" else logging.WARNING,
+            "event=automatic_login_result worker=%s outcome=%s", self._worker_id, outcome,
+        )
+        if outcome != "authenticated":
+            return False
+
+        self._gateway = self._configure_gateway(self._session.start_headless())
+        self._platform_renewal_blocked = None
+        self._consecutive_platform_denials = 0
+        self._next_platform_probe_at = 0.0
+        self._next_platform_renewal_at = 0.0
+        self._access_token_expires_at = None
+        self._auth_loss_reported = False
+        self._auth_backoff = 1
+        self._automatic_login_attempted = False
+        self._login_state = LoginState.READY
+        self._sync_listener_state()
+        return True
+
+    def _attempt_platform_renewal(self, reason: str) -> bool:
+        if self._platform_session_renew is None or self._platform_renewal_blocked:
+            return False
+        started = self._monotonic()
+        if started < self._next_platform_renewal_at:
+            return False
+        self._next_platform_renewal_at = started + _PLATFORM_RENEWAL_COOLDOWN_SECONDS
+        try:
+            observation = self._platform_session_renew()
+        except Exception as error:
+            observation = PlatformSessionObservation(type(error).__name__)
+        finished = self._monotonic()
+        previous_expiry = self._access_token_expires_at
+        expiry_advanced = None
+        if observation.usable and observation.access_seconds_left is not None:
+            self._access_token_expires_at = finished + observation.access_seconds_left
+            if previous_expiry is not None:
+                expiry_advanced = self._access_token_expires_at > previous_expiry + 5
+        self._platform_renewal_blocked = observation.new_login_reason
+        _AUTH_LOGGER.log(
+            logging.INFO if observation.usable else logging.WARNING,
+            "event=platform_session_renewal worker=%s reason=%s outcome=%s status=%s access_seconds_left=%s expiry_advanced=%s platform_code=%s elapsed_ms=%d",
+            self._worker_id, reason, observation.outcome, observation.status,
+            observation.access_seconds_left, expiry_advanced, observation.platform_code,
+            (finished - started) * 1000,
+        )
+        if observation.usable and (expiry_advanced is not False or reason != "access_token_near_expiry"):
+            self._next_platform_probe_at = 0.0
+        return observation.usable
+
+    def _wait_for_reconnect(
+        self, stage: str, error: AikdaTransportError, now: datetime
+    ) -> None:
+        delay = _RECONNECT_DELAYS_SECONDS[self._reconnect_attempt]
+        self._reconnect_attempt = min(
+            self._reconnect_attempt + 1, len(_RECONNECT_DELAYS_SECONDS) - 1
+        )
+        _LOGGER.warning(
+            "browser reconnect pending stage=%s error=%s retry_in=%ss",
+            stage,
+            type(error).__name__,
+            delay,
+        )
+        self._listening = False
+        self._sync_listener_state()
+        self._probe_platform_session()
+        self._run_daily_jobs(now)
+        self._sleep(delay)
 
     def _run_daily_jobs(self, now: datetime) -> None:
         try:
@@ -970,6 +1212,8 @@ class BrowserWorker:
 
     def _transition_to_auth_required(self) -> None:
         self._login_state = LoginState.AUTH_REQUIRED
+        self._access_token_expires_at = None
+        self._reconnect_attempt = 0
         self._listening = False
         if not self._auth_loss_reported:
             self._core.record_audit(
@@ -977,7 +1221,15 @@ class BrowserWorker:
             )
             self._auth_loss_reported = True
 
-    def _recover_browser_session(self) -> None:
+    def _recover_browser_session(self, reason: str, status_code: int | None = None) -> None:
+        if self._auth_loss_reported:
+            return
+        if self._attempt_platform_renewal(reason):
+            return
+        _AUTH_LOGGER.warning(
+            "event=authentication_lost worker=%s from_state=%s reason=%s status=%s",
+            self._worker_id, self._login_state.value, self._platform_renewal_blocked or reason, status_code,
+        )
         self._session.stop()
         self._gateway = None
         self._manual_auth_confirmed = False
@@ -985,6 +1237,13 @@ class BrowserWorker:
 
     def _execute_command(self, command: WorkerCommand) -> None:
         status = "completed"
+        auth_command_started = None
+        if command.command in _MANUAL_AUTH_COMMANDS:
+            auth_command_started = self._monotonic()
+            _AUTH_LOGGER.info(
+                "event=manual_auth_started worker=%s command=%s from_state=%s",
+                self._worker_id, command.command, self._login_state.value,
+            )
         try:
             if command.command == "pause_listening":
                 self._listening = False
@@ -1013,6 +1272,12 @@ class BrowserWorker:
                 self._auth_loss_reported = False
                 self._auth_backoff = 1
                 self._manual_auth_confirmed = True
+                self._next_platform_probe_at = 0.0
+                self._next_platform_renewal_at = 0.0
+                self._access_token_expires_at = None
+                self._platform_renewal_blocked = None
+                self._consecutive_platform_denials = 0
+                self._manual_recovery_pending = True
             elif command.command == "cancel_auth":
                 try:
                     self._session.stop()
@@ -1054,8 +1319,14 @@ class BrowserWorker:
                     )
             else:
                 raise ValueError(f"unsupported worker command: {command.command}")
-        except Exception:
-            _LOGGER.exception("worker command failed: %s", command.command)
+        except Exception as error:
+            if auth_command_started is None:
+                _LOGGER.exception("worker command failed: %s", command.command)
+            else:
+                _AUTH_LOGGER.warning(
+                    "event=manual_auth_failed worker=%s command=%s error=%s",
+                    self._worker_id, command.command, type(error).__name__,
+                )
             if command.command.startswith("ban:"):
                 # Let the lease expire: Core will mark an already-started attempt
                 # uncertain on reclaim, without sending the platform mutation again.
@@ -1068,3 +1339,9 @@ class BrowserWorker:
             status,
             self._clock(),
         )
+        if auth_command_started is not None:
+            _AUTH_LOGGER.info(
+                "event=manual_auth_finished worker=%s command=%s result=%s state=%s elapsed_ms=%d",
+                self._worker_id, command.command, status, self._login_state.value,
+                (self._monotonic() - auth_command_started) * 1000,
+            )

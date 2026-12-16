@@ -30,6 +30,8 @@ let currentGameplay = null;
 let gameplayVersion = null;
 let randomEventSettings = null;
 let employeePage = 1;
+let employeeRequest;
+let employeeSearchTimer;
 let shopPage = 1;
 let shopCategoryFilter = null;
 let departmentPage = 1;
@@ -116,6 +118,7 @@ const pageContext = {
   honors: {crumb: "人员与系统 / 称号与荣誉", title: "称号与荣誉", description: "每周评选、限期佩戴与历史荣誉"},
   overview: {crumb: "运营概览", title: "机器人运行状态", description: "查看服务、浏览器和人工登录状态。"},
   "operations-reports": {crumb: "运营概览", title: "运营报表", description: "查看员工活跃、拉新、游戏、摸鱼币和消息通道。"},
+  "qq-bridge": {crumb: "运营概览", title: "QQ 互通", description: "配置参与互通的群聊、合批和公告额度。"},
   events: {crumb: "游戏运营 / 随机事件", title: "随机事件运营", description: "安排今日场次，管理场景、角色席位与剧情事件。"},
   "hide-and-seek": {crumb: "游戏运营 / 躲猫猫", title: "躲猫猫运营", description: "管理单人躲猫猫的经济规则与可用躲藏地点。"},
   birthday: {crumb: "游戏运营 / 生日祝福", title: "生日祝福运营", description: "配置生日祝福、礼金、随礼与寿星特权，并查看生日名单。"},
@@ -275,7 +278,12 @@ function initializeListFilters() {
         void loadBlameBomb();
       } else if (listKey === "employees") {
         employeePage = 1;
-        void loadEmployees();
+        employeeRequest?.abort();
+        clearTimeout(employeeSearchTimer);
+        document.querySelector("#employee-pagination").hidden = true;
+        employeeSearchTimer = setTimeout(() => {
+          void loadEmployees().catch((error) => setResult(`搜索失败（${error.message}）`, "error"));
+        }, 200);
       } else if (listKey === "departments" || listKey === "promotions" || listKey === "department-requests") {
         if (listKey === "departments") departmentPage = 1;
         if (listKey === "promotions") promotionPage = 1;
@@ -439,6 +447,15 @@ function setAuthenticated(authenticated) {
   dashboard.hidden = !authenticated;
   document.querySelector(".topbar-meta").hidden = !authenticated;
   document.querySelector("#nav-admins").hidden = !authenticated || identity?.role !== "super_admin";
+  const canManageQQ = authenticated && identity?.role === "super_admin";
+  document.querySelector("#nav-qq-bridge").hidden = !canManageQQ;
+  if (!canManageQQ) {
+    qqBridgeForm.reset();
+    qqBridgeForm.elements.namedItem("group_chat_id").replaceChildren();
+    qqBridgeForm.hidden = true;
+    qqBridgeStatus.textContent = "";
+    if (!document.querySelector("#qq-bridge-view").hidden) showView("overview");
+  }
   document.querySelector("#current-identity").textContent = authenticated ? `${identity?.username || "管理员"} · ${identity?.role === "super_admin" ? "超级管理员" : "管理员"}` : "";
   if (authenticated) setPageContext("overview");
 }
@@ -2251,29 +2268,61 @@ async function loadGroupChats() {
 let groupBanEmployees = [];
 let groupBanLoadVersion = 0;
 let groupBanSelectedIds = new Set();
+let groupBanSelectedEmployees = new Map();
+let groupBanRequest;
+let groupBanSearchTimer;
 
 function renderGroupBanOperators() {
-  const search = document.querySelector("#group-chat-ban-operator-search").value.trim().toLowerCase();
-  document.querySelector("#group-chat-ban-operators").innerHTML = groupBanEmployees.filter((employee) => {
-    const label = `${employee.display_name} ${employee.platform_nickname || ""} ${employee.employee_number}`;
-    return label.toLowerCase().includes(search);
-  }).map((employee) => `<label class="group-admin-option"><input type="checkbox" value="${escapeHtml(employee.platform_id)}" ${groupBanSelectedIds.has(employee.platform_id) ? "checked" : ""}><span>${escapeHtml(employee.display_name)} · ${escapeHtml(employee.platform_nickname || "平台昵称未获取")} · ${formatEmployeeNumber(employee.employee_number)}</span></label>`).join("") || '<small class="muted">没有匹配的已入职员工。</small>';
-  const selected = groupBanEmployees.filter((employee) => groupBanSelectedIds.has(employee.platform_id));
-  document.querySelector("#group-chat-selected-admins").innerHTML = selected.length
-    ? selected.map((employee) => `<button class="variable-chip" data-remove-group-admin="${escapeHtml(employee.platform_id)}" type="button" aria-label="移除管理员 ${escapeHtml(employee.display_name)}">${escapeHtml(employee.display_name)} · ${formatEmployeeNumber(employee.employee_number)} ×</button>`).join("")
+  document.querySelector("#group-chat-ban-operators").innerHTML = groupBanEmployees.map((employee) => `<label class="group-admin-option"><input type="checkbox" value="${escapeHtml(employee.platform_id)}" ${groupBanSelectedIds.has(employee.platform_id) ? "checked" : ""}><span>${escapeHtml(employee.display_name)} · ${escapeHtml(employee.platform_nickname || "平台昵称未获取")} · ${formatEmployeeNumber(employee.employee_number)}</span></label>`).join("") || '<small class="muted">没有匹配的已入职员工。</small>';
+  renderGroupBanSelectedEmployees();
+}
+
+function renderGroupBanSelectedEmployees() {
+  document.querySelector("#group-chat-selected-admins").innerHTML = groupBanSelectedIds.size
+    ? [...groupBanSelectedIds].map((id) => {
+      const employee = groupBanSelectedEmployees.get(id);
+      const name = escapeHtml(employee?.display_name || id);
+      const number = employee ? ` · ${formatEmployeeNumber(employee.employee_number)}` : "";
+      return `<button class="variable-chip" data-remove-group-admin="${escapeHtml(id)}" type="button" aria-label="移除管理员 ${name}">${name}${number} ×</button>`;
+    }).join("")
     : '<small class="muted">尚未选择管理员。</small>';
 }
 
-async function loadGroupBanEmployees(version) {
-  const employees = [];
-  for (let page = 1; ; page += 1) {
-    const result = await requestGame(`/api/game/users?page=${page}&page_size=100`);
-    employees.push(...result.items);
-    if (result.items.length < 100) break;
+async function loadGroupBanEmployees(page = 1) {
+  clearTimeout(groupBanSearchTimer);
+  groupBanRequest?.abort();
+  const request = new AbortController();
+  groupBanRequest = request;
+  const query = document.querySelector("#group-chat-ban-operator-search").value.trim();
+  const params = new URLSearchParams({page, page_size: 20, query});
+  const pagination = document.querySelector("#group-chat-ban-pagination");
+  const options = document.querySelector("#group-chat-ban-operators");
+  pagination.hidden = true;
+  options.innerHTML = '<small class="muted">正在查找员工…</small>';
+  try {
+    const result = await requestGame(`/api/game/users?${params}`, {signal: request.signal});
+    if (request.signal.aborted) return;
+    groupBanEmployees = result.items;
+    for (const employee of groupBanEmployees) {
+      if (groupBanSelectedIds.has(employee.platform_id)) groupBanSelectedEmployees.set(employee.platform_id, employee);
+    }
+    renderGroupBanOperators();
+    renderPagination(pagination, result, "位员工", loadGroupBanEmployees);
+  } catch (error) {
+    if (!request.signal.aborted) options.textContent = `查找员工失败（${error.message}）`;
   }
-  if (version !== groupBanLoadVersion) return;
-  groupBanEmployees = employees;
-  renderGroupBanOperators();
+}
+
+async function loadGroupBanSelectedEmployees(version) {
+  const ids = [...groupBanSelectedIds];
+  for (let offset = 0; offset < ids.length && version === groupBanLoadVersion; offset += 20) {
+    const params = new URLSearchParams({page_size: 20});
+    for (const id of ids.slice(offset, offset + 20)) params.append("platform_ids", id);
+    const result = await requestGame(`/api/game/users?${params}`);
+    if (version !== groupBanLoadVersion) return;
+    for (const employee of result.items) groupBanSelectedEmployees.set(employee.platform_id, employee);
+    renderGroupBanSelectedEmployees();
+  }
 }
 
 function openGroupChatModal(group = null) {
@@ -2284,14 +2333,14 @@ function openGroupChatModal(group = null) {
   document.querySelector("#group-chat-room-id").value = group?.chatroom_id || "";
   document.querySelector("#group-chat-ban-operator-search").value = "";
   groupBanSelectedIds = new Set(group?.ban_operator_platform_ids || []);
+  groupBanSelectedEmployees = new Map();
   groupBanEmployees = [];
   renderGroupBanOperators();
-  const saveButton = document.querySelector("#save-group-chat");
-  saveButton.disabled = true;
   const version = ++groupBanLoadVersion;
-  void loadGroupBanEmployees(version).then(() => {
-    if (version === groupBanLoadVersion) saveButton.disabled = false;
-  }).catch((error) => setResult(`加载员工失败（${error.message}）`, "error"));
+  void loadGroupBanEmployees();
+  void loadGroupBanSelectedEmployees(version).catch((error) => {
+    if (version === groupBanLoadVersion) setResult(`加载已选管理员失败（${error.message}）`, "error");
+  });
   document.querySelector("#group-chat-listening-enabled").checked = group?.listening_enabled ?? true;
   document.querySelector("#group-chat-games-enabled").checked = group?.games_enabled ?? true;
   const enabledGameTypes = new Set(group?.enabled_game_types || groupGameOptions.map(([type]) => type));
@@ -2308,6 +2357,8 @@ function openGroupChatModal(group = null) {
 
 function closeGroupChatModal() {
   groupBanLoadVersion += 1;
+  groupBanRequest?.abort();
+  clearTimeout(groupBanSearchTimer);
   groupChatModal.hidden = true;
   groupChatModal.dataset.groupId = "";
 }
@@ -2417,14 +2468,23 @@ async function openEmployeeGroupMessagesModal(platformId) {
 }
 
 async function loadEmployees(page = employeePage) {
+  clearTimeout(employeeSearchTimer);
+  employeeRequest?.abort();
+  const request = new AbortController();
+  employeeRequest = request;
   const settings = gameSettings || await loadSettings();
-  const employees = await requestGame(`/api/game/users?page=${page}&page_size=${pageSizeFor("employees")}`);
+  if (request.signal.aborted) return;
+  const query = (listFilters.get("employees") || "").trim();
+  const params = new URLSearchParams({page, page_size: pageSizeFor("employees"), query});
+  const employees = await requestGame(`/api/game/users?${params}`, {signal: request.signal}).catch((error) => {
+    if (!request.signal.aborted) throw error;
+  });
+  if (request.signal.aborted) return;
   employeePage = employees.page;
-  const filtered = filterList("employees", employees.items, (employee) => `${employee.display_name} ${employee.platform_nickname || ""} ${formatEmployeeNumber(employee.employee_number)} ${employee.employee_number} ${employee.rank_name || ""} ${employee.department_name || ""}`);
-  document.querySelector("#employee-list").innerHTML = filtered.map((employee) => `
-    <article class="data-row employee-row"><div class="employee-info"><b>${escapeHtml(employee.display_name)}</b><small>平台昵称：${escapeHtml(employee.platform_nickname || "暂未获取")}</small><small>工号：${formatEmployeeNumber(employee.employee_number)} · ${escapeHtml(employee.rank_name || "职位未分配")}（${escapeHtml(employee.rank_level_label || "—")}）· ${escapeHtml(employee.department_name || "未分配部门")}</small><small>入职：${formatHeartbeat(employee.joined_at)}</small></div><div class="command-actions employee-actions"><strong>${employee.balance} ${escapeHtml(settings.currency_name)}</strong><button class="secondary" data-balance-ledger="${escapeHtml(employee.platform_id)}" type="button">摸鱼币流水</button><button class="secondary" data-employee-group-messages="${escapeHtml(employee.platform_id)}" type="button">群聊记录</button><button class="secondary" data-personal-profile="${escapeHtml(employee.platform_id)}" data-personal-profile-name="${escapeHtml(employee.display_name)}" type="button">档案</button><button class="secondary" data-ai-memory="${escapeHtml(employee.platform_id)}" data-ai-memory-name="${escapeHtml(employee.display_name)}" type="button">AI 记忆</button>${identity?.role === "super_admin" ? `<button class="secondary" data-board-member="${escapeHtml(employee.platform_id)}" data-board-active="${employee.rank_name === "核心董事会"}" type="button">${employee.rank_name === "核心董事会" ? "撤销董事会" : "授予董事会"}</button>` : ""}</div></article>`).join("") || "<p class=\"muted\">还没有员工入职。</p>";
+  document.querySelector("#employee-list").innerHTML = employees.items.map((employee) => `
+    <article class="data-row employee-row"><div class="employee-info"><b>${escapeHtml(employee.display_name)}</b><small>平台昵称：${escapeHtml(employee.platform_nickname || "暂未获取")}</small><small>工号：${formatEmployeeNumber(employee.employee_number)} · ${escapeHtml(employee.rank_name || "职位未分配")}（${escapeHtml(employee.rank_level_label || "—")}）· ${escapeHtml(employee.department_name || "未分配部门")}</small><small>入职：${formatHeartbeat(employee.joined_at)}</small></div><div class="command-actions employee-actions"><strong>${employee.balance} ${escapeHtml(settings.currency_name)}</strong><button class="secondary" data-balance-ledger="${escapeHtml(employee.platform_id)}" type="button">摸鱼币流水</button><button class="secondary" data-employee-group-messages="${escapeHtml(employee.platform_id)}" type="button">群聊记录</button><button class="secondary" data-personal-profile="${escapeHtml(employee.platform_id)}" data-personal-profile-name="${escapeHtml(employee.display_name)}" type="button">档案</button><button class="secondary" data-ai-memory="${escapeHtml(employee.platform_id)}" data-ai-memory-name="${escapeHtml(employee.display_name)}" type="button">AI 记忆</button>${identity?.role === "super_admin" ? `<button class="secondary" data-board-member="${escapeHtml(employee.platform_id)}" data-board-active="${employee.rank_name === "核心董事会"}" type="button">${employee.rank_name === "核心董事会" ? "撤销董事会" : "授予董事会"}</button>` : ""}</div></article>`).join("") || `<p class="muted">${query ? "没有符合条件的员工。" : "还没有员工入职。"}</p>`;
   for (const [index, label] of [...document.querySelectorAll("#employee-list .data-row > div > b")].entries()) {
-    const title = filtered[index]?.honor_title;
+    const title = employees.items[index]?.honor_title;
     if (title) label.textContent += `【荣誉称号：${title}】`;
   }
   renderPagination(document.querySelector("#employee-pagination"), employees, "位员工", loadEmployees);
@@ -2989,6 +3049,60 @@ async function loadOperationsReport() {
     if (!controller.signal.aborted) message.textContent = `报表读取失败（${error.message}）。可点击刷新重试。`;
   }
 }
+
+const qqBridgeForm = document.querySelector("#qq-bridge-form");
+const qqBridgeStatus = document.querySelector("#qq-bridge-status");
+
+async function loadQQBridge() {
+  const openingIdentity = identity;
+  if (openingIdentity?.role !== "super_admin") return;
+  const settings = await requestGame("/api/qq-bridge");
+  if (identity !== openingIdentity) return;
+  qqBridgeForm.hidden = !settings.available;
+  if (!settings.available) {
+    qqBridgeStatus.textContent = "Core 尚未配置 QQ Bot AppID。";
+    return;
+  }
+  const {items} = await requestGame("/api/group-chats");
+  if (identity !== openingIdentity) return;
+  const target = qqBridgeForm.elements.namedItem("group_chat_id");
+  target.replaceChildren(...items.filter((group) => group.chatroom_id && group.listening_enabled && !group.deleted_at).map(
+    (group) => new Option(group.name, group.id)
+  ));
+  for (const field of qqBridgeForm.elements) {
+    if (!field.name) continue;
+    if (field.type === "checkbox") field.checked = settings[field.name];
+    else field.value = settings[field.name];
+  }
+  qqBridgeStatus.textContent = `${settings.enabled ? "绑定和指令已启用" : "绑定和指令已关闭"} · ${settings.relay_enabled ? "转发已启用" : "转发已关闭"} · 发往 QQ ${settings.minute_used}/${settings.minute_limit}（分钟）、${settings.daily_used}/${settings.daily_limit}（今日） · 发往 DZ ${settings.dz_minute_used}/${settings.minute_limit}（分钟）、${settings.dz_daily_used}/${settings.daily_limit}（今日） · 待合批 ${settings.pending} 句 · 近 24 小时过期未发 ${settings.expired} 句`;
+}
+
+qqBridgeForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  try {
+    await runMutation(event.submitter, "保存中…", async () => {
+      const payload = {};
+      for (const field of qqBridgeForm.elements) {
+        if (!field.name) continue;
+        if (field.type === "checkbox") payload[field.name] = field.checked;
+        else if (field.type === "number") payload[field.name] = field.valueAsNumber;
+        else payload[field.name] = field.value.trim();
+      }
+      if (payload.minute_reserve >= payload.minute_limit || payload.daily_reserve >= payload.daily_limit) {
+        throw new Error("公告预留额度需要小于总额度。");
+      }
+      if (payload.enabled && !payload.qq_group) throw new Error("启用时必须填写 QQ 群 OpenID。");
+      if (payload.relay_enabled && !payload.enabled) throw new Error("请先启用 QQ 绑定和指令。");
+      await requestGame("/api/qq-bridge", {
+        method: "PUT", headers: {"Content-Type": "application/json"}, body: JSON.stringify(payload),
+      });
+      await loadQQBridge();
+      setResult("QQ 互通设置已保存。", "success");
+    });
+  } catch (error) {
+    setResult(`保存失败（${error.message}）`, "error");
+  }
+});
 
 function ruleOverview(key, title, description, cards) {
   return `<div class="panel-heading"><div><h2>${escapeHtml(title)}</h2><p class="muted">${escapeHtml(description)}</p></div><button id="edit-${key}-settings" class="primary" type="button">编辑${escapeHtml(title)}规则</button></div><div id="${key}-settings-card" class="settings-card" aria-live="polite">${cards}</div>`;
@@ -3643,6 +3757,7 @@ async function loadGameView(view) {
     }
     if (view === "overview") return refresh();
     if (view === "operations-reports") return loadOperationsReport();
+    if (view === "qq-bridge") return await loadQQBridge();
     if (view === "settings") {
       await Promise.all([loadSettings(), loadProfileSettings(), loadClubEconomySettings(), loadActivitySettings(), loadNumberBombSettings(), loadNeverHaveIEverSettings(), loadNeverHaveIEverHistory(), loadKingGameSettings(), loadRedPacketSettings()]);
       return;
@@ -3919,6 +4034,7 @@ document.querySelector("#logout").addEventListener("click", async () => {
 document.querySelector("#refresh").addEventListener("click", async (event) => {
   await runMutation(event.currentTarget, "刷新中…", () => {
     if (!document.querySelector("#operations-reports-view").hidden) return loadOperationsReport();
+    if (!document.querySelector("#qq-bridge-view").hidden) return loadQQBridge();
     if (!document.querySelector("#workstation-view").hidden) return workstationAttempt(loadWorkstationAdmin);
     return refresh();
   });
@@ -4138,18 +4254,29 @@ document.querySelector("#mistrealm-channel-list").addEventListener("click", asyn
 });
 document.querySelector("#create-group-chat").addEventListener("click", () => openGroupChatModal());
 document.querySelector("#group-chat-ban-operator-search").addEventListener("input", () => {
-  renderGroupBanOperators();
+  groupBanRequest?.abort();
+  clearTimeout(groupBanSearchTimer);
+  document.querySelector("#group-chat-ban-pagination").hidden = true;
+  groupBanSearchTimer = setTimeout(() => void loadGroupBanEmployees(), 200);
 });
 document.querySelector("#group-chat-ban-operators").addEventListener("change", (event) => {
   if (!event.target.matches('input[type="checkbox"]')) return;
-  if (event.target.checked) groupBanSelectedIds.add(event.target.value);
-  else groupBanSelectedIds.delete(event.target.value);
+  const id = event.target.value;
+  if (event.target.checked) {
+    groupBanSelectedIds.add(id);
+    const employee = groupBanEmployees.find((item) => item.platform_id === id);
+    if (employee) groupBanSelectedEmployees.set(id, employee);
+  } else {
+    groupBanSelectedIds.delete(id);
+    groupBanSelectedEmployees.delete(id);
+  }
   renderGroupBanOperators();
 });
 document.querySelector("#group-chat-selected-admins").addEventListener("click", (event) => {
   const button = event.target.closest("[data-remove-group-admin]");
   if (!button) return;
   groupBanSelectedIds.delete(button.dataset.removeGroupAdmin);
+  groupBanSelectedEmployees.delete(button.dataset.removeGroupAdmin);
   renderGroupBanOperators();
 });
 groupChatModal.addEventListener("click", (event) => {

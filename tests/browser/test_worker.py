@@ -896,7 +896,7 @@ def test_read_transport_failure_closes_socket_without_marking_auth_required(cont
     assert core.heartbeats[-1] == (
         "worker-a",
         LoginState.READY,
-        True,
+        False,
         NOW,
         None,
     )

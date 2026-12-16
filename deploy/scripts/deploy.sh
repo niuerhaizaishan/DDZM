@@ -5,6 +5,11 @@ dzmm_release_dir=${1:-}
   echo 'usage: deploy.sh RELEASE_DIRECTORY' >&2
   exit 2
 }
+dzmm_qq_was_active=false
+if systemctl is-active --quiet dzmm-qq-worker.service; then
+  systemctl stop dzmm-qq-worker.service
+  dzmm_qq_was_active=true
+fi
 install -d -o dzmm -g dzmm /opt/dzmm/current
 rsync -a --delete --delete-excluded \
   --exclude .git \
@@ -53,3 +58,6 @@ if [ "$dzmm_core_ready" != true ]; then
 fi
 systemctl reset-failed dzmm-admin-web.service dzmm-browser-worker.service dzmm-ai-worker.service || true
 systemctl restart dzmm-admin-web.service dzmm-browser-worker.service dzmm-ai-worker.service
+if [ "$dzmm_qq_was_active" = true ]; then
+  systemctl start dzmm-qq-worker.service
+fi

@@ -1,3 +1,6 @@
+from hashlib import sha256
+from os import getenv
+from threading import Lock
 import asyncio
 from pathlib import Path
 import tempfile
@@ -152,26 +155,46 @@ def create_app(
             raise HTTPException(status.HTTP_403_FORBIDDEN, "super admin required")
         return identity
 
-    integration_call_times: list[float] = []
+    # Each digest represents a full-access integration key.
+    digests = set()
+    if integration_api_key:
+        digests.add(sha256(integration_api_key.encode()).digest())
+    for value in getenv("DZMM_INTEGRATION_KEY_SHA256S", "").split(","):
+        if value.strip():
+            digest = bytes.fromhex(value.strip())
+            if len(digest) != 32:
+                raise ValueError("Expected a SHA-256 integration key digest")
+            digests.add(digest)
+    windows: dict[bytes, list[float]] = {key: [] for key in digests}
+    window_lock = Lock()
 
     def verify_integration_key(
+        request: Request,
         x_api_key: Annotated[str | None, Header()] = None,
     ) -> None:
-        """集成接口鉴权：独立 API Key + 简单滑动窗口限流（60 次/分钟）。"""
-        if not integration_api_key:
+        """Allow 60 requests per minute per integration key per process."""
+        if not windows:
             raise HTTPException(
                 status.HTTP_503_SERVICE_UNAVAILABLE, "integration disabled"
             )
-        if x_api_key is None or not compare_digest(x_api_key, integration_api_key):
+        if not x_api_key or len(request.headers.getlist("x-api-key")) != 1:
             raise HTTPException(status.HTTP_401_UNAUTHORIZED, "unauthorized")
-        now_mono = time.monotonic()
-        while integration_call_times and now_mono - integration_call_times[0] > 60:
-            integration_call_times.pop(0)
-        if len(integration_call_times) >= 60:
-            raise HTTPException(
-                status.HTTP_429_TOO_MANY_REQUESTS, "rate limit exceeded"
-            )
-        integration_call_times.append(now_mono)
+        supplied = sha256(x_api_key.encode()).digest()
+        window = next(
+            (times for key, times in windows.items() if compare_digest(supplied, key)),
+            None,
+        )
+        if window is None:
+            raise HTTPException(status.HTTP_401_UNAUTHORIZED, "unauthorized")
+        with window_lock:
+            now_mono = time.monotonic()
+            while window and now_mono - window[0] > 60:
+                window.pop(0)
+            if len(window) >= 60:
+                raise HTTPException(
+                    status.HTTP_429_TOO_MANY_REQUESTS, "rate limit exceeded"
+                )
+            window.append(now_mono)
 
     def forward_integration(call: Callable[[], dict]) -> dict:
         """转发 core 集成端点，把 HTTPStatusError 还原为原状态码与 detail。"""
@@ -489,6 +512,19 @@ def create_app(
     ) -> dict:
         group = str(group_chat_id) if group_chat_id is not None else None
         return _relay_core(lambda: core.operations_report(days, group))
+
+    @app.get("/api/qq-bridge")
+    def qq_bridge_settings(
+        _: Annotated[AdminIdentity, Depends(require_super_admin)],
+    ) -> dict:
+        return _relay_core(core.qq_bridge_settings)
+
+    @app.put("/api/qq-bridge")
+    def save_qq_bridge_settings(
+        payload: dict,
+        _: Annotated[AdminIdentity, Depends(require_super_admin)],
+    ) -> dict:
+        return _relay_core(lambda: core.update_qq_bridge_settings(payload))
 
     @app.get("/api/group-chats")
     def group_chats(
@@ -822,8 +858,10 @@ def create_app(
         _: Annotated[None, Depends(authorize)],
         page: int = Query(1, ge=1),
         page_size: int = Query(20, ge=1, le=100),
+        query: str = Query("", max_length=128),
+        platform_ids: list[str] | None = Query(None, max_length=100),
     ) -> dict:
-        return core.list_game_users(page, page_size)
+        return core.list_game_users(page, page_size, query, platform_ids)
 
     @app.post(
         "/api/game/users/platform-nickname-refreshes",

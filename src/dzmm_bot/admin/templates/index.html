@@ -61,6 +61,7 @@
                   <p class="nav-group-label">运营概览</p>
                   <button id="nav-overview" class="nav-item active" data-view="overview" type="button">运行概览</button>
                   <button class="nav-item" data-view="operations-reports" type="button">运营报表</button>
+                  <button id="nav-qq-bridge" class="nav-item" data-view="qq-bridge" type="button" hidden>QQ 互通</button>
                 </div>
                 <div class="nav-group">
                   <p class="nav-group-label">游戏运营</p>
@@ -315,6 +316,26 @@
                 <div id="report-content" hidden></div>
               </section>
 
+              <section id="qq-bridge-view" class="dashboard-view panel" hidden>
+                <div class="panel-heading"><h2>转发与发送额度</h2></div>
+                <p id="qq-bridge-status" class="muted" role="status"></p>
+                <form id="qq-bridge-form" hidden>
+                  <div class="qq-bridge-fields">
+                    <label>DZ 群聊<select name="group_chat_id" required></select></label>
+                    <label>QQ 群 OpenID<input name="qq_group" maxlength="128" pattern="[a-zA-Z0-9_\-]*"></label>
+                    <label>合批等待（秒）<input name="batch_seconds" type="number" min="1" max="60" required></label>
+                    <label>每条最多合并几句<input name="batch_size" type="number" min="1" max="20" required></label>
+                    <label>每侧每分钟转发额度<input name="minute_limit" type="number" min="1" max="20" required></label>
+                    <label>每侧每日转发额度<input name="daily_limit" type="number" min="1" max="1000" required></label>
+                    <label>每分钟公告预留<input name="minute_reserve" type="number" min="0" max="19" required></label>
+                    <label>每日公告预留<input name="daily_reserve" type="number" min="0" max="999" required></label>
+                  </div>
+                  <p><label><input type="checkbox" name="enabled"> 启用 QQ 绑定和指令</label></p>
+                  <p><label><input type="checkbox" name="relay_enabled"> 启用聊天和公告转发</label></p>
+                  <button class="primary" type="submit">保存设置</button>
+                </form>
+              </section>
+
               <section id="hide-and-seek-view" class="dashboard-view panel" hidden>
                 <p class="eyebrow">单人摸鱼小游戏</p>
                 <nav class="management-tabs" data-management-tabs="hide-and-seek" aria-label="躲猫猫分类"><button class="management-tab active" data-management-tab="scenes" type="button">地点库</button><button class="management-tab" data-management-tab="rules" type="button">游戏规则</button></nav>
@@ -349,7 +370,7 @@
               <section id="employees-view" class="dashboard-view panel" hidden>
                 <p class="eyebrow">群成员</p>
                 <div class="panel-heading"><div><h2>员工</h2><p class="muted">公司名称用于系统内展示；平台昵称用于管理员核对身份。</p></div><button id="refresh-platform-nicknames" class="secondary" type="button">同步平台昵称</button></div>
-                <div class="list-toolbar"><div class="list-toolbar-controls"><input class="list-search" data-list-filter="employees" type="search" placeholder="搜索员工"></div><label>每页<select class="page-size-select" data-list-page-size="employees"><option value="5">5</option><option value="10">10</option><option value="15">15</option><option value="20" selected>20</option><option value="50">50</option></select></label></div>
+                <div class="list-toolbar"><div class="list-toolbar-controls"><input class="list-search" data-list-filter="employees" type="search" maxlength="128" placeholder="搜索员工"></div><label>每页<select class="page-size-select" data-list-page-size="employees"><option value="5">5</option><option value="10">10</option><option value="15">15</option><option value="20" selected>20</option><option value="50">50</option></select></label></div>
                 <div class="list-scroll"><div id="employee-list" class="data-list"></div></div>
                 <nav id="employee-pagination" class="pagination" aria-label="员工分页"></nav>
               </section>
@@ -428,8 +449,9 @@
         <label>群聊 ID（保存后自动识别）<input id="group-chat-room-id" readonly></label>
         <div class="group-admin-selector">
           <div><strong>本群管理员</strong><p class="muted">当前仅授权 /ban（及 /是 确认），不会开放其他指令。仅可选择已入职员工。</p></div>
-          <label>搜索员工<input id="group-chat-ban-operator-search" type="search" placeholder="公司名称、平台昵称或工号"></label>
+          <label>搜索员工<input id="group-chat-ban-operator-search" type="search" maxlength="128" placeholder="公司名称、平台昵称或工号"></label>
           <div id="group-chat-ban-operators" class="group-admin-options" role="group" aria-label="可选择的本群管理员"></div>
+          <nav id="group-chat-ban-pagination" class="pagination" aria-label="员工搜索分页" hidden></nav>
           <div><small>已选管理员</small><div id="group-chat-selected-admins" class="group-admin-selected" aria-live="polite"></div></div>
         </div>
         <div class="event-input-grid">

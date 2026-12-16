@@ -19,6 +19,7 @@ export const router = createRouter({
           : module.path === '/employees' ? () => import('../views/EmployeesView.vue')
           : module.path === '/organization' ? () => import('../views/OrganizationView.vue')
           : module.path === '/group-chats' ? () => import('../views/GroupChatsView.vue')
+          : module.path === '/qq-bridge' ? () => import('../views/QqBridgeView.vue')
           : module.path === '/settings' ? () => import('../views/SettingsView.vue')
           : module.path === '/shop' ? () => import('../views/ShopView.vue')
           : module.path === '/dark-market' ? () => import('../views/DarkMarketView.vue')

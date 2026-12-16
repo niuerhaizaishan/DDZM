@@ -33,7 +33,7 @@ class InboundRequest(ApiModel):
     source_type: Literal["group", "direct"] = "group"
     chatroom_id: str | None = Field(default=None, max_length=255)
     reference: MessageReferenceRequest | None = None
-    content_type: Literal["text", "image", "system"] = "text"
+    content_type: Literal["text", "image", "sticker", "system"] = "text"
     metadata: dict | None = None
     image_url: str | None = Field(default=None, max_length=4096)
     image_alt: str | None = Field(default=None, max_length=512)

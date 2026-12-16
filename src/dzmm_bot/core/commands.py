@@ -1550,13 +1550,10 @@ class GroupCommandHandler:
             int(parts[2]),
             received_at,
         )
-        result = (
-            self._repository.create_red_packet(*arguments)
-            if group_chat_id is None
-            else self._repository.create_red_packet(
-                *arguments, group_chat_id=group_chat_id
-            )
-        )
+        options = {} if group_chat_id is None else {"group_chat_id": group_chat_id}
+        if (message.metadata or {}).get("qq_reply_only"):
+            options["announce_to_dz"] = False
+        result = self._repository.create_red_packet(*arguments, **options)
         if result.status != "created":
             return self._reply("/发红包", result.status, received_at)
         settings = self._repository.get_red_packet_settings()
@@ -1579,17 +1576,10 @@ class GroupCommandHandler:
                 destination_chatroom_id=message.chatroom_id,
                 delivery_kind="direct",
             )
-        result = (
-            self._repository.claim_red_packet(
-                message.sender_platform_id, received_at
-            )
-            if group_chat_id is None
-            else self._repository.claim_red_packet(
-                message.sender_platform_id,
-                received_at,
-                group_chat_id=group_chat_id,
-            )
-        )
+        options = {} if group_chat_id is None else {"group_chat_id": group_chat_id}
+        if (message.metadata or {}).get("qq_reply_only"):
+            options["announce_to_dz"] = False
+        result = self._repository.claim_red_packet(message.sender_platform_id, received_at, **options)
         if result.status not in {"claimed", "completed"}:
             return self._reply("/抢红包", result.status, received_at)
         claimed = self._reply(

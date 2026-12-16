@@ -32,6 +32,7 @@ export const modules: Module[] = [
   { path: '/group-chats', title: '群聊管理', group: groups[4]!, icon: MessagesSquare, legacy: 'group-chats' },
   { path: '/commands', title: '指令库', group: groups[5]!, icon: Terminal, legacy: 'commands' },
   { path: '/ai-assistant', title: 'AI 总监事', group: groups[5]!, icon: Bot, legacy: 'ai-assistant' },
+  { path: '/qq-bridge', title: 'QQ 互通', group: groups[5]!, icon: MessagesSquare, legacy: 'qq-bridge', superOnly: true },
   { path: '/admins', title: '管理员账号', group: groups[5]!, icon: ShieldCheck, legacy: 'admins', superOnly: true },
 ];
 
