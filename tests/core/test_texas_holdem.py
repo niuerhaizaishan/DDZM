@@ -321,7 +321,7 @@ def test_percent_blinds_no_ante_across_hands_and_frozen_settings(brawl_table, mo
         assert (game.hand_number, game.small_blind_amount, game.big_blind_amount) == (hand + 1, sb, bb)
         assert game.button_seat != before.button_seat
         assert sum(p.total_contribution for p in rows) == sb + bb
-        assert "下一手即将开始" in result.public_message
+        assert "正在私聊发放第" in result.public_message
         _brawl_deliver(t)
     with t.factory() as session:
         assert not list(session.scalars(select(TexasHoldemActionRecord).where(TexasHoldemActionRecord.action == "ante")))
@@ -470,7 +470,7 @@ def test_brawl_restart_preserves_next_hand_and_expired_actions(brawl_table):
     deadline = t.repo.texas_holdem_summary(t.now).action_deadline
     t.repo = CoreRepository(t.factory)
     messages = t.repo.run_texas_holdem_jobs(deadline + timedelta(seconds=1))
-    assert len(messages) == 1 and "超时弃牌" in messages[0]
+    assert len(messages) == 1 and "超时，已自动弃牌" in messages[0]
     assert t.repo.texas_holdem_summary(t.now).hand_number == 3
     assert t.repo.run_texas_holdem_jobs(deadline + timedelta(seconds=1)) == []
 
@@ -602,16 +602,16 @@ def test_brawl_command_creation_defaults_and_ranges(brawl_table, command, amount
         expected = (5, 10)
         assert (summary.small_blind, summary.big_blind) == expected
         player_name = t.repo.find_user("brawl-1").display_name
-        assert f"【德州扑克乱斗】{player_name} 发起了一局乱斗，本人带入及本桌上限 {amount} 摸鱼币。" in reply
-        assert "当前人数：1人" in reply and "【乱斗】最多20手" in reply
-        assert "中途退赛扣原始带入的50%" in reply
+        assert f"【德州扑克｜乱斗｜报名】\n发起人：{player_name}\n带入：{amount}摸鱼币" in reply
+        assert "当前人数：1人" in reply and "手数：20手" in reply
+        assert "扣原始带入的50%" in reply
 
 
 @pytest.mark.parametrize("hand_limit", [1, 10, 100])
 def test_brawl_command_sets_this_table_hand_limit(brawl_table, hand_limit):
     t = brawl_table
     reply = _texas_command_service(t)("brawl-1", f"/德州扑克 乱斗 200 {hand_limit}")
-    assert f"【乱斗】最多{hand_limit}手" in reply
+    assert f"手数：{hand_limit}手" in reply
     assert t.repo.texas_holdem_summary(t.now).brawl_max_hands == hand_limit
     assert t.repo.get_texas_holdem_settings().brawl_max_hands == 20
 
@@ -822,7 +822,7 @@ def test_brawl_group_exit_records_inbound_id_and_replay_cannot_refund_twice(braw
     message = InboundMessage(str(uuid4()), leaving.platform_id, "/退出", t.now)
     inbound, _ = t.repo.accept_inbound(message)
     handler = GroupCommandHandler(t.repo)
-    assert "已退出乱斗" in handler.handle(message)
+    assert "已退赛" in handler.handle(message)
     balance = t.repo.find_user(leaving.platform_id).balance
     handler.handle(message)
     assert t.repo.find_user(leaving.platform_id).balance == balance
@@ -979,7 +979,7 @@ def test_cash_leave_command_keeps_fold_acknowledgement(brawl_table, ending):
         assert "结算" in text and t.repo.texas_holdem_summary(t.now).state is None
     else:
         assert t.repo.texas_holdem_summary(t.now).state == "flop"
-        assert "【标准模式｜进入翻牌】" in text
+        assert "【德州扑克｜标准｜翻牌】" in text
 
 
 def test_brawl_commands_create_fold_next_hand_and_withdraw(brawl_table):
@@ -991,17 +991,17 @@ def test_brawl_commands_create_fold_next_hand_and_withdraw(brawl_table):
     _brawl_deliver(t)
     assert "私聊" in command("brawl-1", "/看牌")
     assert any(suit in command("brawl-1", "/看牌", direct=True) for suit in "♠♥♣♦")
-    assert "当前游戏：德州扑克" in command("brawl-1", "/当前游戏")
+    assert "【德州扑克｜乱斗" in command("brawl-1", "/当前游戏")
     folded = command(_brawl_current(t).platform_id, "/弃牌")
-    assert "第1/20手）】本手结束" in folded and "第 2 手底牌" in folded
+    assert "【德州扑克｜乱斗 第1/20手｜本手结束】" in folded and "第2手底牌" in folded
     summary = t.repo.texas_holdem_summary(t.now)
     assert summary.hand_number == 2 and summary.state == "dealing"
     leaving = summary.players[0]
     old_balance = t.repo.find_user(leaving.platform_id).balance
     text = command(leaving.platform_id, "/退出")
-    assert "已退出乱斗" in text and "按弃牌处理" not in text
-    assert f"返还：{max(0,leaving.stack - 50)}摸鱼币" in text
-    assert "退赛罚金：50" in text
+    assert "已退赛" in text and "按弃牌处理" not in text
+    assert f"退回余额：{max(0,leaving.stack - 50)}摸鱼币" in text
+    assert "退赛扣除：50" in text
     assert t.repo.find_user(leaving.platform_id).balance == old_balance + max(0,leaving.stack - 50)
 
 
@@ -1016,7 +1016,7 @@ def _brawl_uneven_second_hand(t):
     assert result.status == "dealing"
     assert "：" in result.public_message and "）" in result.public_message and "?" not in result.public_message
     assert "最佳五张：" in result.public_message
-    roster = result.public_message.split("当前筹码：", 1)[1].split("下一手", 1)[0]
+    roster = result.public_message.split("当前筹码：", 1)[1].split("正在私聊发放", 1)[0]
     assert all(f"{seat}号 " in roster for seat in (1, 4, 5))
     assert "?" not in roster
     game, rows = _brawl_rows(t, game_id)
@@ -1110,15 +1110,12 @@ def test_three_mode_aliases_and_buy_in_validation(brawl_table, alias, mode, amou
         assert summary.mode == mode and summary.buy_in == (100 if amount is None else amount)
 
 
-@pytest.mark.parametrize("mode,description", [
-    ("乱斗", "【乱斗】不限手数，剩1人结束。"),
-    ("赌命", "【赌命】不限手数，决出最后胜者，赢家通吃。"),
-])
+@pytest.mark.parametrize("mode", ["乱斗", "赌命"])
 @pytest.mark.parametrize("timeout,threshold,penalty,timeout_text", [
-    (60, 3, 50, "行动限时60秒，累计超时3次踢出（视同中途退出）。"),
-    (90, 0, 25, "行动限时90秒，已关闭超时踢出。"),
+    (60, 3, 50, "每次行动限时60秒。累计超时3次将被踢出，按退赛规则扣除。"),
+    (90, 0, 25, "每次行动限时90秒。本局不因累计超时踢出。"),
 ])
-def test_multihand_signup_copy_with_configured_rules(brawl_table, mode, description, timeout, threshold, penalty, timeout_text):
+def test_multihand_signup_copy_with_configured_rules(brawl_table, mode, timeout, threshold, penalty, timeout_text):
     t = brawl_table
     t.repo.set_texas_holdem_settings(**replace(
         t.repo.get_texas_holdem_settings(),
@@ -1129,11 +1126,29 @@ def test_multihand_signup_copy_with_configured_rules(brawl_table, mode, descript
     ).__dict__)
     player_name = t.repo.find_user("brawl-1").display_name
     reply = _texas_command_service(t)("brawl-1", f"/德州扑克 {mode} 200")
-    assert f"【德州扑克{mode}】{player_name} 发起了一局{mode}" in reply
-    assert "当前人数：1人" in reply
-    assert timeout_text in reply
-    assert f"中途退赛扣原始带入的{penalty}%" in reply
-    assert ("不限手数，剩1人结束" if mode == "乱斗" else "不限手数，直到剩下最后一人") in reply
+    lines = [f"【德州扑克｜{mode}｜报名】", f"发起人：{player_name}", "带入：200摸鱼币"]
+    if mode == "乱斗":
+        lines.append("手数：不限")
+    lines.extend([
+        "当前人数：1人",
+        "发送 /加入 金额 自选带入，省略金额时按本桌上限带入。",
+        "至少2人后可发送 /开始。",
+        timeout_text,
+        f"/退出 —— 退赛，扣原始带入的{penalty}%，最多扣完剩余筹码",
+    ])
+    assert reply.splitlines() == lines
+
+
+@pytest.mark.parametrize(("mode", "scenario"), [("乱斗", "created_brawl"), ("赌命", "created_deathmatch")])
+def test_saved_default_signup_uses_current_copy(brawl_table, mode, scenario):
+    from dzmm_bot.core.reply_templates import TEXAS_PREVIOUS_DEFAULTS
+
+    t = brawl_table
+    old_default = TEXAS_PREVIOUS_DEFAULTS[("/德州扑克", scenario)][0]
+    t.repo.set_reply_template("/德州扑克", scenario, old_default)
+    reply = _texas_command_service(t)("brawl-1", f"/德州扑克 {mode}")
+    assert reply.startswith(f"【德州扑克｜{mode}｜报名】\n发起人：玩家1\n带入：100摸鱼币\n")
+    assert "/退出 —— 退赛，扣原始带入的50%，最多扣完剩余筹码" in reply
 
 
 @pytest.mark.parametrize("mode,scenario", [("乱斗", "created_brawl"), ("赌命", "created_deathmatch")])
@@ -1167,7 +1182,7 @@ def test_timeout_counts_across_hands_then_kicks_even_with_nothing_to_call(brawl_
         t.now = deadline
         messages = t.repo.run_texas_holdem_jobs(t.now)
         assert len(messages) == 1 and f"累计超时 {count}/3 次" in messages[0]
-        assert "超时弃牌" in messages[0]
+        assert "超时，已自动弃牌" in messages[0]
         _brawl_deliver(t)
         # Fold the opponent's turn to return the next hand's button to the target.
         assert _brawl_current(t).platform_id != target.platform_id
@@ -1760,7 +1775,7 @@ def test_new_tables_snapshot_thirteen_percent_rake(brawl_table, mode):
     assert game.rake_percent_snapshot == 13
 
 
-@pytest.mark.parametrize("mode,label", [("brawl", "乱斗（第1/20手）"), ("deathmatch", "赌命（第1手）")])
+@pytest.mark.parametrize("mode,label", [("brawl", "乱斗 第1/20手"), ("deathmatch", "赌命 第1手")])
 def test_tournament_action_prompt_format(brawl_table, mode, label):
     t = brawl_table
     game_id = _brawl_start(t, mode=mode, buy_in=200)
@@ -1768,11 +1783,13 @@ def test_tournament_action_prompt_format(brawl_table, mode, label):
         game = session.get(TexasHoldemGameRecord, game_id)
         rows = t.repo._texas_hand_players(session, game)
         prompt = t.repo._texas_action_prompt(session, game, rows)
-    assert prompt.startswith(f"【{label}｜翻牌前】\n公共牌：尚未翻牌\n轮到行动：")
-    assert "本轮最高下注：10\n已投入：5 | 需补齐：5\n剩余筹码：195\n\n" in prompt
+    assert prompt.startswith(f"【德州扑克｜{label}｜翻牌前】\n【轮到行动：")
+    assert "本轮已投入：5 | 需补齐：5\n/跟注 —— 投入5" in prompt
+    assert "公共牌：" not in prompt
+    assert "/退出 —— 退赛，扣原始带入的50%，最多扣完剩余筹码" in prompt
     assert "/加注 20 —— 最低加到本轮总额20" in prompt
     assert "可操作：" not in prompt and "盲注按带入" not in prompt
-    assert prompt.endswith("请在60秒内行动；超时将自动弃牌。")
+    assert prompt.endswith("请在60秒内行动，超时将自动弃牌。")
 
 
 @pytest.mark.parametrize("fixture_name", ["brawl_table", "postgres_brawl_table"])
@@ -1874,9 +1891,13 @@ def test_join_amount_command_validates_table_cap_and_refunds_own_amount(brawl_ta
     assert t.repo.find_user("brawl-3").balance == 1000
 
 
-def test_cash_public_cards_and_only_latest_all_in_appear_in_action_prompt(brawl_table):
+@pytest.mark.parametrize(("mode", "label"), [
+    ("cash", "标准"), ("brawl", "乱斗 第1/20手"), ("deathmatch", "赌命 第1手"),
+])
+def test_public_cards_and_only_latest_all_in_appear_in_action_prompt(brawl_table, mode, label):
     t = brawl_table
-    _brawl_start(t, count=4, mode="cash")
+    _brawl_start(t, count=4, mode=mode)
+    title = f"【德州扑克｜{label}｜翻牌】"
     for _ in range(4):
         _brawl_act(t, "call" if t.repo.texas_holdem_summary(t.now).to_call else "check")
     summary = t.repo.texas_holdem_summary(t.now)
@@ -1887,12 +1908,12 @@ def test_cash_public_cards_and_only_latest_all_in_appear_in_action_prompt(brawl_
     assert board_line in command(first.platform_id, "/当前游戏")
     reply = command(first.platform_id, "/全下")
     first_line = f"{first.seat_number}号 {first.display_name} 已全下。"
-    assert reply.splitlines()[:3] == ["【标准模式｜翻牌】", board_line, first_line]
+    assert reply.splitlines()[:3] == [title, board_line, first_line]
 
     second = _brawl_current(t)
     reply = command(second.platform_id, "/跟注")
     second_line = f"{second.seat_number}号 {second.display_name} 已全下。"
-    assert reply.splitlines()[1:4] == ["【标准模式｜翻牌】", board_line, second_line]
+    assert reply.splitlines()[1:4] == [title, board_line, second_line]
     assert first_line not in reply and reply.count("已全下。") == 1
 
     third = _brawl_current(t)

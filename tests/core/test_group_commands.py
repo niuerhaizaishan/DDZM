@@ -674,7 +674,7 @@ def test_groups_can_enable_number_bomb_and_texas_holdem_independently():
         now,
         texas_group.chatroom_id,
     )
-    assert "德州扑克报名" in "".join(
+    assert "【德州扑克｜标准｜报名】" in "".join(
         _replies_for(factory, texas_started.message_id)
     )
 
@@ -1562,12 +1562,12 @@ def test_texas_holdem_group_commands_create_join_start_and_deal_privately():
         service, "texas-create", "texas-command-1", "/德州扑克 20", now,
         group.chatroom_id,
     )
-    assert "德州扑克报名" in "".join(_replies_for(factory, created.message_id))
+    assert "【德州扑克｜标准｜报名】" in "".join(_replies_for(factory, created.message_id))
     joined = _group_receive(
         service, "texas-join", "texas-command-2", "/加入", now,
         group.chatroom_id,
     )
-    assert "已加入德州扑克" in "".join(_replies_for(factory, joined.message_id))
+    assert "已加入，锁定20摸鱼币" in "".join(_replies_for(factory, joined.message_id))
     started = _group_receive(
         service, "texas-start", "texas-command-2", "/开始", now,
         group.chatroom_id,
@@ -1632,16 +1632,16 @@ def test_texas_holdem_group_commands_create_join_start_and_deal_privately():
     )
     assert action_replies[0].splitlines() == [
         f"{actor.seat_number}号 {actor.display_name} 跟注 1，剩余筹码 18。",
-        "【标准模式｜翻牌前】",
+        "【德州扑克｜标准｜翻牌前】",
         f"【轮到行动：{next_player.seat_number}号 {next_player.display_name}】",
         "底池：4摸鱼币",
-        "已投入：2 | 需补齐：0",
+        "本轮已投入：2 | 需补齐：0",
         "/过牌 —— 不投入筹码",
         "/加注 4 —— 最低加到本轮总额4",
         "/全下 —— 投入剩余18",
         "/弃牌 —— 放弃本手",
         "/退出 —— 退出本局",
-        "请在120秒内行动；超时将自动过牌。",
+        "请在120秒内行动，超时将自动过牌。",
     ]
 
     all_in = _group_receive(
@@ -1650,16 +1650,16 @@ def test_texas_holdem_group_commands_create_join_start_and_deal_privately():
     all_in_replies = _replies_for(factory, all_in.message_id)
     assert len(all_in_replies) == 1
     assert all_in_replies[0].splitlines() == [
-        "【标准模式｜翻牌前】",
+        "【德州扑克｜标准｜翻牌前】",
         f"{next_player.seat_number}号 {next_player.display_name} 已全下。",
         f"【轮到行动：{actor.seat_number}号 {actor.display_name}】",
         "底池：22摸鱼币",
-        "已投入：2 | 需补齐：18",
+        "本轮已投入：2 | 需补齐：18",
         "/跟注 —— 投入18并全下",
         "/全下 —— 投入剩余18",
         "/弃牌 —— 放弃本手",
         "/退出 —— 退出本局",
-        "请在120秒内行动；超时将自动弃牌。",
+        "请在120秒内行动，超时将自动弃牌。",
     ]
 
 
@@ -1691,7 +1691,7 @@ def test_texas_holdem_look_cards_is_private_only():
         )
     )
     direct_reply = "".join(_replies_for(factory, direct_result.message_id))
-    assert "你的德州扑克底牌" in direct_reply
+    assert "你的底牌：" in direct_reply
     assert any(suit in direct_reply for suit in "♠♥♣♦")
 
 
@@ -1758,7 +1758,7 @@ def test_texas_holdem_private_look_accepts_group_number_for_multiple_tables():
         )
     )
     selected_reply = "".join(_replies_for(factory, selected.message_id))
-    assert "你的德州扑克底牌" in selected_reply
+    assert "你的底牌：" in selected_reply
     assert any(suit in selected_reply for suit in "♠♥♣♦")
 
 

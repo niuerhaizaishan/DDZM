@@ -892,13 +892,13 @@ def test_texas_holdem_initial_notice_explains_current_legal_actions(
     assert "\n".join(notices).splitlines()[-9:] == [
         f"【轮到行动：{actor.seat_number}号 {actor.display_name}】",
         "底池：3摸鱼币",
-        "已投入：1 | 需补齐：1",
+        "本轮已投入：1 | 需补齐：1",
         "/跟注 —— 投入1",
         "/加注 4 —— 最低加到本轮总额4",
         "/全下 —— 投入剩余19",
         "/弃牌 —— 放弃本手",
         "/退出 —— 退出本局",
-        "请在120秒内行动；超时将自动弃牌。",
+        "请在120秒内行动，超时将自动弃牌。",
     ]
 
 
@@ -1100,7 +1100,7 @@ def test_texas_holdem_action_and_street_transition_include_next_player_guidance(
         if player.seat_number == summary.current_seat
     )
     assert f"【轮到行动：{second.seat_number}号 {second.display_name}】" in called.public_message
-    assert "已投入：2 | 需补齐：0" in called.public_message
+    assert "本轮已投入：2 | 需补齐：0" in called.public_message
     assert "/过牌 —— 不投入筹码" in called.public_message
     assert "/加注 4 —— 最低加到本轮总额4" in called.public_message
     assert "超时将自动过牌" in called.public_message
@@ -1114,7 +1114,7 @@ def test_texas_holdem_action_and_street_transition_include_next_player_guidance(
         if player.seat_number == flop.current_seat
     )
     assert advanced.public_message.splitlines()[:3] == [
-        "【标准模式｜进入翻牌】",
+        "【德州扑克｜标准｜翻牌】",
         "公共牌：" + " ".join(flop.board),
         f"【轮到行动：{flop_actor.seat_number}号 {flop_actor.display_name}】",
     ]
@@ -1128,7 +1128,7 @@ def test_texas_holdem_action_and_street_transition_include_next_player_guidance(
         result = _texas_act(texas_repository, actor.platform_id, "check", now)
         view = texas_repository.texas_holdem_summary(now, PRIMARY_GROUP_CHAT_ID)
         assert result.public_message.splitlines()[:2] == [
-            f"【标准模式｜进入{street}】",
+            f"【德州扑克｜标准｜{street}】",
             "公共牌：" + " ".join(view.board),
         ]
         assert result.public_message.count("公共牌：") == 1
@@ -1351,7 +1351,7 @@ def test_texas_holdem_timeout_folds_when_facing_blind(texas_repository, now):
         deadline, PRIMARY_GROUP_CHAT_ID
     )
 
-    assert any("超时弃牌" in message for message in messages)
+    assert any("超时，已自动弃牌" in message for message in messages)
     assert texas_repository.texas_holdem_summary(now, PRIMARY_GROUP_CHAT_ID).state is None
 
 
@@ -1386,7 +1386,7 @@ def test_texas_holdem_late_timeout_job_still_releases_the_table(
         deadline + timedelta(seconds=1), PRIMARY_GROUP_CHAT_ID
     )
 
-    assert any("超时弃牌" in message for message in messages)
+    assert any("超时，已自动弃牌" in message for message in messages)
     assert restarted.texas_holdem_summary(
         now, PRIMARY_GROUP_CHAT_ID
     ).state is None

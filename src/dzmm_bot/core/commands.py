@@ -39,7 +39,8 @@ from .memory_guild_match import (
     split_roster_names,
 )
 from .performance import parse_postponement
-from .reply_templates import render_template, template_definition
+from .reply_templates import TEXAS_PREVIOUS_DEFAULTS, render_template, template_definition
+from .texas_holdem import texas_heading
 from .shop_cards import CATEGORY_DISPLAY_ORDER, CATEGORY_OTHER
 from .equipment import EQUIPMENT_COMMANDS
 from .equipment_commands import handle_equipment_command
@@ -1682,13 +1683,30 @@ class GroupCommandHandler:
             "round_end": "回合结束",
         }.get(summary.state, "进行中")
         if summary.game_type == "texas_holdem":
-            texas = self._repository.texas_holdem_summary(received_at, **({} if group_chat_id is None else {"group_chat_id": group_chat_id}))
-            if texas.board or texas.mode != "cash":
-                state_name += "\n公共牌：" + (" ".join(texas.board) or "尚未翻牌")
-            state_name += f"\n底池：{texas.total_pot}"
-            for player in texas.players:
-                if player.state == "all_in":
-                    state_name += f"\n{player.seat_number}号 {player.display_name} 已全下，本手累计投入{player.total_contribution}，跳过后续行动，保留对应底池争夺资格。"
+            texas = self._repository.texas_holdem_summary(
+                received_at, **({} if group_chat_id is None else {"group_chat_id": group_chat_id})
+            )
+            stage = {"signup": "报名", "dealing": "发牌", "preflop": "翻牌前", "flop": "翻牌",
+                     "turn": "转牌", "river": "河牌"}.get(texas.state, state_name)
+            hand = 0 if texas.state == "signup" else texas.hand_number
+            status = [texas_heading(texas.mode, stage, hand, texas.brawl_max_hands)]
+            if texas.board:
+                status.append("公共牌：" + " ".join(texas.board))
+            actor = next((player for player in texas.players if player.seat_number == texas.current_seat), None)
+            if texas.current_seat is not None and actor is not None:
+                status.append(f"【轮到行动：{actor.seat_number}号 {actor.display_name}】")
+            currency = self._repository.get_game_settings().currency_name
+            status.append(f"底池：{texas.total_pot}{currency}")
+            current_template = self._repository.get_reply_template("/当前游戏", "shown")
+            if current_template is None or current_template.template == template_definition("/当前游戏", "shown").default:
+                roles = {"participant": "参与者", "host": "发起者", "nonparticipant": "未参与"}
+                status.extend((
+                    f"你的身份：{roles.get(summary.actor_role, summary.actor_role)}",
+                    "参与者：" + ("、".join(summary.participant_names) or "暂无"),
+                    "可用指令：" + ("、".join(summary.available_commands) or "暂无"),
+                ))
+                return "\n".join(status)
+            state_name = "\n".join([stage, *status[1:]])
         if summary.game_type == "king_game":
             state_name = f"{state_name}（当前 {len(summary.participant_names)} 人）"
         if (
@@ -4036,7 +4054,6 @@ class GroupCommandHandler:
             max_hands = int(args[1]) if len(args) == 2 else None
         except ValueError:
             return self._reply("/德州扑克", "usage", received_at)
-        settings = self._repository.get_texas_holdem_settings()
         result = self._repository.start_texas_holdem_signup(
             platform_id,
             buy_in,
@@ -4045,6 +4062,7 @@ class GroupCommandHandler:
             brawl_max_hands=max_hands,
             **({} if group_chat_id is None else {"group_chat_id": group_chat_id}),
         )
+        settings = result.signup_settings or self._repository.get_texas_holdem_settings()
         values = {
             "{带入}": buy_in,
             "{最低带入}": 1 if mode != "cash" else settings.minimum_buy_in,
@@ -4065,9 +4083,11 @@ class GroupCommandHandler:
                 "{行动限时}": settings.brawl_action_timeout_seconds,
                 "{踢出提示}": f"，累计超时{threshold}次踢出（视同中途退出）" if threshold else "，已关闭超时踢出",
                 "{退赛比例}": settings.brawl_exit_penalty_percent,
+                "{超时说明}": f"累计超时{threshold}次将被踢出，按退赛规则扣除。" if threshold else "本局不因累计超时踢出。",
             })
             if mode == "brawl":
                 hands = result.brawl_max_hands
+                values["{手数}"] = f"{hands}手" if hands else "不限"
                 values["{手数规则}"] = f"最多{hands}手，剩1人提前结束" if hands else "不限手数，剩1人结束"
                 scenario = "created_brawl"
             else:
@@ -4100,6 +4120,8 @@ class GroupCommandHandler:
         if result.status == "joined":
             user = self._repository.find_user(platform_id)
             values["{昵称}"] = "玩家" if user is None else user.display_name
+            values["{标题}"] = texas_heading(result.mode, "报名")
+            values["{带入}"] = result.buy_in
         return self._reply(
             "/加入",
             scenarios.get(result.status, "texas_cannot_join"),
@@ -4125,7 +4147,8 @@ class GroupCommandHandler:
             "/开始",
             scenario,
             received_at,
-            {"{人数}": result.player_count, "{最少人数}": settings.minimum_players},
+            {"{人数}": result.player_count, "{最少人数}": settings.minimum_players,
+             "{标题}": texas_heading(result.mode, "发牌", 1, result.brawl_max_hands or 0)},
         )
 
     def _texas_holdem_leave(
@@ -6708,6 +6731,8 @@ class GroupCommandHandler:
         definition = template_definition(command, scenario)
         template_record = self._repository.get_reply_template(command, scenario)
         template = template_record.template if template_record is not None else definition.default
+        if template in TEXAS_PREVIOUS_DEFAULTS.get((command, scenario), ()):
+            template = definition.default
         if command == "/德州扑克":
             if scenario in {"created_brawl", "created_deathmatch"}:
                 template = template.replace("代入筹码", "带入筹码").replace("每手盲注5/10", "初始盲注5/10，随后按本局配置翻倍")

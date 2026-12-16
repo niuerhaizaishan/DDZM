@@ -26,6 +26,14 @@ _CATEGORY_NAMES = (
 _Seat = TypeVar("_Seat", bound=Hashable)
 
 
+def texas_heading(mode: str, stage: str, hand_number: int = 0, max_hands: int = 0) -> str:
+    label = {"cash": "标准", "brawl": "乱斗", "deathmatch": "赌命"}[mode]
+    if mode != "cash" and hand_number:
+        count = f"{hand_number}/{max_hands}" if mode == "brawl" and max_hands else str(hand_number)
+        label += f" 第{count}手"
+    return f"【德州扑克｜{label}｜{stage}】"
+
+
 class TexasHoldemRuleError(ValueError):
     def __init__(self, code: str) -> None:
         self.code = code
