@@ -26,7 +26,7 @@ def test_random_event_global_completion_reward_migration_defaults_existing_setti
     config = Config(str(ROOT / "alembic.ini"))
 
     command.stamp(config, "20260903_68")
-    command.upgrade(config, "head")
+    command.upgrade(config, "20260903_69")
 
     assert "global_completion_reward" in {
         column["name"] for column in inspect(engine).get_columns("random_event_settings")

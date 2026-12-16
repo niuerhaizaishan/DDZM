@@ -104,7 +104,7 @@ def test_permanent_honor_migration_preserves_weekly_award_and_wear(tmp_path, mon
         command.downgrade(config, PERMANENT_HONOR_PREVIOUS)
     # The unrelated workstation and upstream migrations are omitted by this fixture.
     command.stamp(config, [PERMANENT_HONOR_REVISION, "20261109_merge_workstation"], purge=True)
-    command.upgrade(config, "head")
+    command.upgrade(config, "20261109_merge_permanent_honors")
     with engine.connect() as connection:
         assert connection.scalar(sa.text("SELECT version_num FROM alembic_version")) == "20261109_merge_permanent_honors"
         assert connection.scalar(sa.select(awards.c.title_name).where(awards.c.id == permanent_id)) == "永久称号"

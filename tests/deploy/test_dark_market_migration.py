@@ -37,7 +37,7 @@ def test_dark_market_migration_creates_defaults_and_rank_limits(
     _revision_51_dependencies(database_url)
     command.stamp(config, "20260820_51")
 
-    command.upgrade(config, "head")
+    command.upgrade(config, "20260824_52")
 
     engine = create_engine(database_url)
     inspector = inspect(engine)
@@ -118,7 +118,7 @@ def test_disclosure_duration_migration_preserves_existing_settings(
             )
         )
 
-    command.upgrade(config, "head")
+    command.upgrade(config, "20260827_61")
 
     columns = {
         column["name"] for column in inspect(engine).get_columns("dark_market_settings")

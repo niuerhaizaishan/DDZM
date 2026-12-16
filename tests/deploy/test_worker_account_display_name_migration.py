@@ -23,7 +23,7 @@ def test_worker_account_display_name_migration_round_trips(tmp_path, monkeypatch
     config = Config(str(ROOT / "alembic.ini"))
     command.stamp(config, "20260818_47")
 
-    command.upgrade(config, "head")
+    command.upgrade(config, "20260819_48")
 
     assert "account_display_name" in {
         column["name"]

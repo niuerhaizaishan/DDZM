@@ -71,7 +71,7 @@ def migrated_engine(tmp_path, monkeypatch):
 
     config = Config(str(ROOT / "alembic.ini"))
     command.stamp(config, "20260915_76")
-    command.upgrade(config, "head")
+    command.upgrade(config, "20260917_77")
     return engine
 
 

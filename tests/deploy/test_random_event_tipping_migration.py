@@ -124,7 +124,7 @@ def test_random_event_tipping_migration_resolves_names_and_round_trips(
     _legacy_database(database_url)
     command.stamp(config, "20260815_43")
 
-    command.upgrade(config, "head")
+    command.upgrade(config, "20260817_44")
 
     engine = create_engine(database_url)
     inspector = inspect(engine)

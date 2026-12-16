@@ -41,7 +41,7 @@ def test_group_game_types_migration_enables_every_game_for_existing_groups(
     config = Config(str(ROOT / "alembic.ini"))
     command.stamp(config, "20260819_48")
 
-    command.upgrade(config, "head")
+    command.upgrade(config, "20260819_49")
 
     reflected = Table("group_chats", MetaData(), autoload_with=engine)
     with engine.connect() as connection:

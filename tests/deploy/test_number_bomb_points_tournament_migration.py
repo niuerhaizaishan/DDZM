@@ -49,7 +49,7 @@ def test_number_bomb_points_tournament_migration_preserves_existing_games(
     config = Config(str(ROOT / "alembic.ini"))
     command.stamp(config, "20260818_46")
 
-    command.upgrade(config, "head")
+    command.upgrade(config, "20260818_47")
 
     inspector = inspect(engine)
     assert {"mode", "maximum_rounds"} <= {

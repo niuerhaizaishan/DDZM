@@ -62,7 +62,7 @@ def test_shop_card_migration_refuses_to_overwrite_same_named_legacy_item(
     command.stamp(config, "20260824_53")
 
     with pytest.raises(RuntimeError, match="系统商品同名"):
-        command.upgrade(config, "head")
+        command.upgrade(config, "20260824_54")
 
     with engine.connect() as connection:
         row = connection.execute(
@@ -125,7 +125,7 @@ def test_shop_card_migration_numbers_legacy_items_and_seeds_catalog(
     config = Config(str(ROOT / "alembic.ini"))
     command.stamp(config, "20260824_53")
 
-    command.upgrade(config, "head")
+    command.upgrade(config, "20260824_54")
 
     inspector = inspect(engine)
     assert {

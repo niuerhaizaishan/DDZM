@@ -75,7 +75,7 @@ def test_dark_market_complaint_review_migration_adds_review_state_and_audit_fiel
     config = Config(str(ROOT / "alembic.ini"))
     command.stamp(config, "20260826_57")
 
-    command.upgrade(config, "head")
+    command.upgrade(config, "20260826_59")
 
     inspector = inspect(engine)
     columns = {
@@ -192,7 +192,7 @@ def test_dark_market_balance_audit_migration_upgrades_existing_revision_58(
     config = Config(str(ROOT / "alembic.ini"))
     command.stamp(config, "20260826_58")
 
-    command.upgrade(config, "head")
+    command.upgrade(config, "20260826_59")
 
     inspector = inspect(engine)
     assert "dark_market_listing_id" in {

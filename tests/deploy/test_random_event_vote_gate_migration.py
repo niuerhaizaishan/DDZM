@@ -64,7 +64,7 @@ def test_gate_migration_appends_the_vote_command(tmp_path, monkeypatch):
     engine = legacy_engine(tmp_path, monkeypatch)
     config = Config(str(ROOT / "alembic.ini"))
 
-    command.upgrade(config, "head")
+    command.upgrade(config, "20260917_78")
 
     signup, progress = _lists(engine)
     for command_name in VOTE_COMMANDS:
@@ -77,10 +77,10 @@ def test_gate_migration_appends_the_vote_command(tmp_path, monkeypatch):
 def test_gate_migration_is_idempotent(tmp_path, monkeypatch):
     engine = legacy_engine(tmp_path, monkeypatch)
     config = Config(str(ROOT / "alembic.ini"))
-    command.upgrade(config, "head")
+    command.upgrade(config, "20260917_78")
 
     command.downgrade(config, "20260917_77")
-    command.upgrade(config, "head")
+    command.upgrade(config, "20260917_78")
 
     signup, progress = _lists(engine)
     for command_name in VOTE_COMMANDS:
@@ -91,7 +91,7 @@ def test_gate_migration_is_idempotent(tmp_path, monkeypatch):
 def test_gate_migration_downgrades_cleanly(tmp_path, monkeypatch):
     engine = legacy_engine(tmp_path, monkeypatch)
     config = Config(str(ROOT / "alembic.ini"))
-    command.upgrade(config, "head")
+    command.upgrade(config, "20260917_78")
 
     command.downgrade(config, "20260917_77")
 

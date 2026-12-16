@@ -80,7 +80,8 @@ def upgrade():
 def downgrade():
     items = sa.table("items", sa.column("name", sa.String()), sa.column("system_key", sa.String()),
         sa.column("effect_type", sa.String()), sa.column("effect_config", sa.JSON()))
-    for row in op.get_bind().execute(sa.select(items)).mappings():
+    # Consume the cursor before validation can raise, releasing SQLite read locks.
+    for row in op.get_bind().execute(sa.select(items)).mappings().all():
         expected_type = LEGACY_EFFECT_TYPES.get(row["system_key"])
         expected_config = legacy_effect_config(row["system_key"], expected_type)
         if row["effect_type"] != expected_type or (row["effect_config"] or {}) != expected_config:

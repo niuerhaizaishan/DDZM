@@ -30,7 +30,7 @@ def test_performance_and_never_have_i_ever_knowledge_cards_migration(tmp_path, m
     config = Config(str(ROOT / "alembic.ini"))
 
     command.stamp(config, "20260831_65")
-    command.upgrade(config, "head")
+    command.upgrade(config, "20260831_66")
 
     with engine.connect() as connection:
         inserted = set(connection.scalars(select(cards.c.topic)))

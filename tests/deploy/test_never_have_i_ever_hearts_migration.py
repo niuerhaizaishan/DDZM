@@ -28,7 +28,7 @@ def test_never_have_i_ever_hearts_migration_removes_fixed_upper_bound(
     config = Config(str(ROOT / "alembic.ini"))
 
     command.stamp(config, "20260831_66")
-    command.upgrade(config, "head")
+    command.upgrade(config, "20260901_67")
 
     constraints = {
         constraint["name"]: constraint["sqltext"]

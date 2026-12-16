@@ -26,7 +26,7 @@ def test_memory_guild_match_migration_upgrades_existing_revision_61(
 
     config = Config(str(ROOT / "alembic.ini"))
     command.stamp(config, "20260827_61")
-    command.upgrade(config, "head")
+    command.upgrade(config, "20260830_62")
 
     inspector = inspect(engine)
     expected_tables = {

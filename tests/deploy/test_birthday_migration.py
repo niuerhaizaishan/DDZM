@@ -28,7 +28,7 @@ EXPECTED_TABLES = {
     "birthday_settings",
 }
 
-BASE_REVISION = "20260915_75"
+BASE_REVISION = "20260930_83"
 NOW = datetime(2026, 9, 17, 9, 0, tzinfo=timezone.utc)
 
 
@@ -48,7 +48,7 @@ def migrated_engine(tmp_path, monkeypatch, *, existing_group_id=None):
 
     config = Config(str(ROOT / "alembic.ini"))
     command.stamp(config, BASE_REVISION)
-    command.upgrade(config, "head")
+    command.upgrade(config, "20260917_76")
     return engine, config
 
 
@@ -196,7 +196,7 @@ def test_birthday_migration_lays_out_the_settings_columns(tmp_path, monkeypatch)
     assert {
         "id",
         "enabled",
-        "greet_times",
+        "greet_time",
         "preview_enabled",
         "preview_time",
         "gift_amount",
@@ -233,7 +233,7 @@ def test_birthday_migration_round_trips_after_downgrade(tmp_path, monkeypatch):
     engine, config = migrated_engine(tmp_path, monkeypatch)
 
     command.downgrade(config, BASE_REVISION)
-    command.upgrade(config, "head")
+    command.upgrade(config, "20260917_76")
 
     assert EXPECTED_TABLES <= set(inspect(engine).get_table_names())
     with engine.connect() as connection:

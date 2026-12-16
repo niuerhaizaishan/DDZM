@@ -35,7 +35,7 @@ def test_never_have_i_ever_migration_upgrades_revision_63(
     config = Config(str(ROOT / "alembic.ini"))
 
     command.stamp(config, "20260831_63")
-    command.upgrade(config, "head")
+    command.upgrade(config, "20260831_64")
 
     tables = set(inspect(engine).get_table_names())
     assert {

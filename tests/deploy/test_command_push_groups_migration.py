@@ -33,7 +33,7 @@ def test_upgrade_and_downgrade_preserve_command_settings(tmp_path, monkeypatch, 
             connection.execute(sa.text("INSERT INTO command_definitions VALUES ('/部门', false, '自定义回复')"))
         config = Config(str(root / "alembic.ini"))
         command.stamp(config, "20261210_125_blackjack_multi_hand")
-        command.upgrade(config, "head")
+        command.upgrade(config, "20261213_126_command_push_groups")
         table = sa.Table("command_definitions", sa.MetaData(), autoload_with=engine)
         with engine.begin() as connection:
             row = connection.execute(sa.select(table)).mappings().one()

@@ -43,7 +43,7 @@ def test_ivorune_node_migration_rewrites_persisted_platform_urls(
     config = Config(str(ROOT / "alembic.ini"))
     command.stamp(config, "20260908_72")
 
-    command.upgrade(config, "head")
+    command.upgrade(config, "20260909_73")
 
     with engine.connect() as connection:
         assert connection.scalar(select(groups.c.chat_url)) == (

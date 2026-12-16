@@ -24,7 +24,7 @@ def test_memory_assessment_single_timeouts_migration_upgrades_revision_64(
     config = Config(str(ROOT / "alembic.ini"))
 
     command.stamp(config, "20260831_64")
-    command.upgrade(config, "head")
+    command.upgrade(config, "20260831_65")
 
     columns = {
         column["name"]: column

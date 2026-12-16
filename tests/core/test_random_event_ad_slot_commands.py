@@ -957,9 +957,18 @@ def test_ad_card_reserves_a_selected_future_schedule_with_paginated_works(harnes
 
 
 def test_three_reserved_ads_join_three_system_candidates_when_voting_opens(harness):
-    """每场固定三张广告卡，加上三张系统候选，开投时总计六项。"""
+    """显式配置三个广告位时，三份预留作品均加入候选。"""
     service, repository, factory, group = harness
+    repository.set_random_event_settings(
+        ["20:00"], "{可选身份}", 15, 5, vote_ad_slot_limit=3
+    )
     repository.create_user("third", "作者丙", NOW, 100)
+    from dzmm_bot.core.schema import DirectChatRecord
+
+    with factory.begin() as session:
+        session.add(DirectChatRecord(
+            platform_user_id="third", chatroom_id="direct-third", discovered_at=JOINED_AT
+        ))
     with factory.begin() as session:
         ads = _add_scenes(session, ("广告甲", "广告乙", "广告丙"))
         _add_scenes(session, ("系统甲", "系统乙", "系统丙"))

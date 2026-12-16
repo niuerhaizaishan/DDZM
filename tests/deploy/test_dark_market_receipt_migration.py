@@ -100,7 +100,7 @@ def test_dark_market_receipt_migration_preserves_history_and_command_customizati
     config = Config(str(ROOT / "alembic.ini"))
     command.stamp(config, "20260824_54")
 
-    command.upgrade(config, "head")
+    command.upgrade(config, "20260825_55")
 
     inspector = inspect(engine)
     columns = {column["name"] for column in inspector.get_columns("dark_market_listings")}

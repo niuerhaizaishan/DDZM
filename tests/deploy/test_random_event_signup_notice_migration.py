@@ -21,7 +21,7 @@ def test_random_event_signup_notice_migration_upgrades_existing_revision_62(
 
     config = Config(str(ROOT / "alembic.ini"))
     command.stamp(config, "20260830_62")
-    command.upgrade(config, "head")
+    command.upgrade(config, "20260831_63")
 
     inspector = inspect(engine)
     assert "signup_notice_outbound_id" in {

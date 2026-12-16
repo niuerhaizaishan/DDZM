@@ -20,7 +20,7 @@ def test_company_story_novel_migration_adds_nullable_setting_column(
     config = Config(str(ROOT / "alembic.ini"))
     command.stamp(config, "20260907_71")
 
-    command.upgrade(config, "head")
+    command.upgrade(config, "20260908_72")
 
     column = next(
         item

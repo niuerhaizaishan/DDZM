@@ -24,7 +24,7 @@ def test_king_game_migration_creates_persistent_game_tables(tmp_path, monkeypatc
     config = Config(str(ROOT / "alembic.ini"))
 
     command.stamp(config, "20260901_67")
-    command.upgrade(config, "head")
+    command.upgrade(config, "20260903_68")
 
     inspector = inspect(engine)
     assert {
