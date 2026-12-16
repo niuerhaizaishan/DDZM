@@ -23,8 +23,10 @@ from .texas_holdem import build_deck
 
 
 DEFAULT_RULES = dict(enabled=True, maximum_players=8, maximum_buy_in=100, maximum_opening_guarantee=99999,
-                     signup_seconds=120, predeal_seconds=60, betting_seconds=0,
+                     signup_seconds=120, predeal_seconds=0, betting_seconds=60,
                      reminder_seconds=10, action_seconds=120)
+MAX_SPLITS = 2
+LEGACY_MAX_SPLITS = 3
 PHASES = dict(signup="报名", predeal="外围开放", betting="首张明牌", players="闲家行动",
               dealer="庄家行动", settlement="待结算", finished="已结算", cancelled="已作废")
 LABELS = dict(win="胜", loss="负", push="和", void="作废")
@@ -73,18 +75,17 @@ class BlackjackRepositoryMixin(PreviousBlackjackRepositoryMixin):
             raise ValueError("开关须为布尔值")
         limits = {"maximum_players": (1, 8), "maximum_buy_in": (1, 99999), "maximum_opening_guarantee": (1, 99999),
                   "rake_percent": (0, 100)}
-        limits.update({k: (10, 3600) for k in DEFAULT_RULES if k.endswith("_seconds") and k != "betting_seconds"})
+        limits.update({key: (10, 3600) for key in ("signup_seconds", "reminder_seconds", "action_seconds")})
         for key, (low, high) in limits.items():
             if type(values[key]) is not int or not low <= values[key] <= high:
                 raise ValueError(f"{key} 须为 {low}～{high} 的整数")
-        if values["predeal_seconds"] != DEFAULT_RULES["predeal_seconds"]:
-            raise ValueError("发牌前外围时间固定为60秒")
-        # Older admin tabs can still submit their previous read-only value.
-        if type(values["betting_seconds"]) is not int or values["betting_seconds"] not in {0, 60}:
-            raise ValueError("发牌后不开放外围")
-        values["betting_seconds"] = DEFAULT_RULES["betting_seconds"]
-        if values["reminder_seconds"] >= values["predeal_seconds"]:
-            raise ValueError("最后提醒须短于发牌前的外围时间")
+        # Accept the fixed fields echoed by older admin tabs.
+        for key in ("predeal_seconds", "betting_seconds"):
+            if type(values[key]) is not int or values[key] not in {0, 60}:
+                raise ValueError("外围仅在首张明牌后开放60秒")
+            values[key] = DEFAULT_RULES[key]
+        if values["reminder_seconds"] >= values["betting_seconds"]:
+            raise ValueError("最后提醒须短于首张明牌后的外围时间")
         with self.transaction(), self._session() as session:
             self._lock_gameplay_gate(session)
             row = session.get(BlackjackSettingsRecord, 1)
@@ -119,26 +120,37 @@ class BlackjackRepositoryMixin(PreviousBlackjackRepositoryMixin):
         split = d is not None and sum(h["user_id"] == hand["user_id"] for h in d["hands"]) > 1
         return f"闲家{hand['seat']}{chr(65 + hand['index']) if split else ''}"
 
-    def _bj3_prompt(self, game, session=None):
+    @staticmethod
+    def _bj3_can_split(d, hand):
+        cards = hand["cards"]
+        return (
+            len(cards) == 2
+            and not hand["doubled"]
+            and d["splits"].get(hand["user_id"], 0) < d.get("maximum_splits", LEGACY_MAX_SPLITS)
+            and (d.get("variable_stakes") or cards[0][1] == cards[1][1])
+        )
+
+    def _bj3_operations(self, game):
+        d = game.runtime
+        actions = ["/要牌", "/停牌"]
+        if d["phase"] == "players":
+            hand = d["hands"][d["current"]]
+            if not hand["doubled"]:
+                actions.append("/加倍")
+            if self._bj3_can_split(d, hand):
+                actions.append("/分牌")
+        return f"操作：\n{' '.join(actions)}，截止 {game.deadline:%H:%M:%S}"
+
+    def _bj3_prompt(self, game):
         d = game.runtime
         if d["phase"] == "settlement":
             return "本局待结算，请等待资金核对。"
+        operations = self._bj3_operations(game)
         if d["phase"] == "dealer":
-            return (f"轮到庄家 {d['dealer_name']}：\n{_hand(game.dealer_cards)}\n"
-                    f"操作：\n/要牌 /停牌，截止 {game.deadline:%H:%M:%S}")
-        h = d["hands"][d["current"]]
-        actions = ["/要牌", "/停牌"]
-        if session is None:
-            with self._session() as current:
-                return self._bj3_prompt(game, current)
-        balance = session.scalar(select(UserRecord.balance).where(UserRecord.id == UUID(h["user_id"])))
-        if self._bj3_capacity(game) >= h["amount"] and balance >= h["amount"]:
-            actions.append("/加倍")
-            if len(h["cards"]) == 2 and not h["doubled"] and d["splits"].get(h["user_id"], 0) < 3:
-                actions.append("/分牌")
-        return (f"轮到{self._bj3_label(h, d)} {d['people'][h['user_id']]['name']}：\n"
-                f"牌型：{_hand(h['cards'])}｜赌注 {h['amount']}\n"
-                f"操作：\n{' '.join(actions)}，截止 {game.deadline:%H:%M:%S}")
+            return f"轮到庄家 {d['dealer_name']}：\n{_hand(game.dealer_cards)}\n{operations}"
+        hand = d["hands"][d["current"]]
+        return (f"轮到{self._bj3_label(hand, d)} {d['people'][hand['user_id']]['name']}：\n"
+                f"牌型：{_hand(hand['cards'])}｜赌注 {hand['amount']}\n{operations}")
 
     def _blackjack_status(self, session, game, *, platform_id=None, now=None):
         if game.rules_version != 3:
@@ -183,7 +195,7 @@ class BlackjackRepositoryMixin(PreviousBlackjackRepositoryMixin):
             game = BlackjackGameRecord(group_chat_id=group_chat_id, dealer_user_id=user.id, state="signup",
                 rules_version=3, stake=1, guarantee=guarantee, rake_percent_snapshot=rules["rake_percent"],
                 created_at=now, deadline=now + timedelta(seconds=rules["signup_seconds"]),
-                runtime=dict(rules=rules, variable_stakes=True, phase="signup", dealer_name=user.display_name, seats=[],
+                runtime=dict(rules=rules, variable_stakes=True, maximum_splits=MAX_SPLITS, phase="signup", dealer_name=user.display_name, seats=[],
                              hands=[], bets=[], splits={}, people={}, ledger=[], current=0, manual_users=[]))
             session.add(game)
             session.flush()
@@ -207,7 +219,8 @@ class BlackjackRepositoryMixin(PreviousBlackjackRepositoryMixin):
                 expired = self._blackjack_expire(session, game, now)
                 if expired:
                     self._blackjack_announce(group_chat_id, expired)
-                if (command == "/边注" and not game.runtime["rules"]["betting_seconds"]
+                if (command == "/边注" and (not game.runtime["rules"]["predeal_seconds"]
+                                              or not game.runtime["rules"]["betting_seconds"])
                         and game.runtime["phase"] in {"players", "dealer", "settlement", "finished"}):
                     return "外围已封盘，本局不再接受下注。"
                 return "上一阶段已到时，请按最新提示操作。"
@@ -246,7 +259,9 @@ class BlackjackRepositoryMixin(PreviousBlackjackRepositoryMixin):
                 self._bj3_people(game, user, f"闲家{number}")
                 self._bj3_money(game, user, -amount, STAKE_SOURCE, now)
                 self._blackjack_record_join(session, game, user.id, now)
-                return f"{user.display_name} 入座闲家{number}，锁定 {amount}。当前 {len(d['seats'])}/{d['rules']['maximum_players']} 人。"
+                return (f"{user.display_name} 入座闲家{number}，锁定 {amount}。"
+                        f"当前 {len(d['seats'])}/{d['rules']['maximum_players']} 人。\n"
+                        f"剩余承保额度 {self._bj3_capacity(game)}。")
             if command == "/补充保证金":
                 if not dealer or d["phase"] not in {"signup", "predeal", "betting", "players", "dealer"}:
                     return "仅本局庄家可在牌局结束前补充保证金。"
@@ -301,6 +316,8 @@ class BlackjackRepositoryMixin(PreviousBlackjackRepositoryMixin):
                     return "至少1位闲家后才能开始。"
                 game.state, d["phase"], d["reminded"] = "betting", "predeal", False
                 game.deadline = now + timedelta(seconds=d["rules"]["predeal_seconds"])
+                if not d["rules"]["predeal_seconds"]:
+                    return self._blackjack_expire(session, game, now)
                 roster = "、".join(f"闲家{p['seat']} {d['people'][p['user_id']]['name']}" for p in d["seats"])
                 return (f"【21点·外围开放】\n{roster}\n/边注 闲家1 20，可多次下注、投注不同闲家。\n"
                         f"剩余额度 {self._bj3_capacity(game)}，{game.deadline:%H:%M:%S} 发第一张牌。")
@@ -374,10 +391,10 @@ class BlackjackRepositoryMixin(PreviousBlackjackRepositoryMixin):
         if dealer and command not in {"/要牌", "/停牌"}:
             return "庄家仅可 /要牌 或 /停牌。"
         if command == "/分牌":
-            if d["splits"].get(uid, 0) >= 3:
-                return "本局已分牌3次，不能再分。"
-            if (len(h["cards"]) != 2 or h["doubled"] or
-                (not d.get("variable_stakes") and h["cards"][0][1] != h["cards"][1][1])):
+            maximum_splits = d.get("maximum_splits", LEGACY_MAX_SPLITS)
+            if d["splits"].get(uid, 0) >= maximum_splits:
+                return f"本局已分牌{maximum_splits}次，不能再分。"
+            if not self._bj3_can_split(d, h):
                 return "需当前手恰好两张牌且未加倍才能分牌。"
             error = self._bj3_funds(game, user, h["amount"])
             if error:
@@ -392,10 +409,12 @@ class BlackjackRepositoryMixin(PreviousBlackjackRepositoryMixin):
             self._bj3_money(game, user, -split_amount, STAKE_SOURCE, now)
             self._bj3_manual(d, uid)
             game.deadline = now + timedelta(seconds=d["rules"]["action_seconds"])
-            text = (f"闲家{h['seat']} 分牌 +{split_amount}，已分 {d['splits'][uid]}/3 次。\n"
-                    f"{self._bj3_label(h, d)}：牌型：{_hand(h['cards'])}｜赌注 {h['amount']}\n"
+            text = (f"闲家{h['seat']} 分牌 +{split_amount}，已分 {d['splits'][uid]}/{maximum_splits} 次。\n"
+                    f"{self._bj3_label(h, d)}：牌型：{_hand(h['cards'])}｜赌注 {h['amount']}\n\n"
                     f"{self._bj3_label(other, d)}：牌型：{_hand(other['cards'])}｜赌注 {other['amount']}\n")
-            return text + ("已有外围跟随A手。\n" if d["splits"][uid] == 1 else "") + self._bj3_prompt(game)
+            if d["splits"][uid] == 1:
+                text += "已有外围跟随A手。\n"
+            return text + "\n" + self._bj3_operations(game)
         if command == "/加倍":
             error = self._bj3_funds(game, user, h["amount"])
             if error:
@@ -430,7 +449,7 @@ class BlackjackRepositoryMixin(PreviousBlackjackRepositoryMixin):
             h["state"] = "bust" if points > 21 else "twenty_one" if points == 21 else "stood"
             return text + "\n" + self._bj3_next(session, game, now)
         game.deadline = now + timedelta(seconds=d["rules"]["action_seconds"])
-        return text + "\n" + self._bj3_prompt(game)
+        return text + "\n\n" + self._bj3_operations(game)
 
     @staticmethod
     def _bj3_manual(d, uid):

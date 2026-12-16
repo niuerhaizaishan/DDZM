@@ -99,8 +99,8 @@ def test_help_uses_requested_guide(table):
     text = send(table, "p1", "/帮助 21点")
     for line in (
         "【真人坐庄 21 点】", "/21点 保证金：开桌坐庄", "/加入 金额：报名锁底注",
-        "/边注 闲家1 20：押注闲家获胜", "/加倍：追加底注，只补一张后停牌",
-        "/分牌：可追加底注拆分", "/要牌 /停牌：外围封盘并发出首张明牌后行动",
+        "/边注 闲家1 20：首张明牌后押注闲家获胜", "/加倍：追加底注，只补一张后停牌",
+        "/分牌：可追加底注拆分", "/要牌 /停牌：首张明牌后的外围封盘后行动",
     ):
         assert line in text
 
@@ -109,20 +109,34 @@ def test_variable_stakes_guarantee_and_public_hands(table, monkeypatch):
     rig(monkeypatch, ("spades", 10), ("hearts", 8), ("clubs", 7),
         ("diamonds", 2), ("clubs", 6))
     assert "保证金 50" in send(table, "dealer", "/21点 50")
-    assert "锁定 20" in send(table, "p1", "/加入 20", 1)
-    assert "锁定 30" in send(table, "p2", "/加入 30", 2)
+    joined = send(table, "p1", "/加入 20", 1)
+    assert "锁定 20" in joined and "剩余承保额度 30" in joined
+    joined = send(table, "p2", "/加入 30", 2)
+    assert "锁定 30" in joined and "剩余承保额度 0" in joined
+    before = balances(table)
+    assert "尚未开放" in send(table, "p4", "/边注 闲家1 10", 3)
+    assert balances(table) == before
     assert "补充保证金" in send(table, "p3", "/加入 10", 3)
     assert "仅本局庄家" in send(table, "p1", "/补充保证金 100", 4)
     assert "追加保证金 100" in send(table, "dealer", "/补充保证金 100", 5, "topup")
     send(table, "dealer", "/补充保证金 100", 5, "topup")
     assert game(table).guarantee == 150
-    assert "外围开放" in send(table, "dealer", "/开始", 10)
+    opened = send(table, "dealer", "/开始", 10, "start-once")
+    assert "首张明牌" in opened and "外围开放" in opened
+    assert game(table).runtime["phase"] == "betting"
+    first_cards = game(table).runtime["hands"][0]["cards"]
+    assert len(first_cards) == 1 and len(game(table).deck) == 49
+    assert game(table).deadline == NOW + timedelta(seconds=70)
+    send(table, "dealer", "/开始", 10, "start-once")
+    assert "仅庄家可在报名时" in send(table, "dealer", "/开始", 11)
+    assert "下注中" in send(table, "p1", "/要牌", 12)
+    assert game(table).runtime["hands"][0]["cards"] == first_cards
     assert "+10" in send(table, "p3", "/外围 闲家1 10", 20)
     repo = table[0]
     repo.run_blackjack_jobs(NOW + timedelta(seconds=60), table[2].id)
     repo.run_blackjack_jobs(NOW + timedelta(seconds=61), table[2].id)
-    assert game(table).runtime["phase"] == "predeal"
-    assert not game(table).dealer_cards
+    assert game(table).runtime["phase"] == "betting"
+    assert len(game(table).dealer_cards) == 1
     assert "+10" in send(table, "p3", "/外围 闲家1 10", 69)
     before = balances(table)
     # This command reaches the deadline before the scheduler does.
@@ -143,7 +157,9 @@ def test_variable_stakes_guarantee_and_public_hands(table, monkeypatch):
     assert sum(text.startswith("【21点·首张明牌】") for text in texts) == 1
     assert "闲家1A" not in send(table, "p1", "/当前游戏", 71)
     send(table, "p1", "/要牌", 72)
-    assert "分牌 +20" in send(table, "p1", "/分牌", 73)
+    split = send(table, "p1", "/分牌", 73)
+    assert "分牌 +20，已分 1/2 次" in split
+    assert "闲家1A：牌型：" in split and "\n\n闲家1B：牌型：" in split
     assert "闲家1A" in send(table, "p1", "/停牌", 74)
     send(table, "p1", "/停牌", 75)
     result = send(table, "p2", "/停牌", 76)
@@ -209,4 +225,42 @@ def test_dealer_quits_after_every_player_forfeits(table):
     assert "流水校验" in result
     assert balances(table)["dealer"] == 5027
     assert game(table).runtime["bets"][0]["result"] == "loss"
+    conserved(table)
+
+
+
+def test_split_and_double_remain_visible_until_two_splits_are_used(table, monkeypatch):
+    rig(monkeypatch, ("spades", 5), ("hearts", 5), ("diamonds", 5),
+        ("clubs", 5), ("hearts", 6), ("hearts", 12))
+    send(table, "dealer", "/21点 20")
+    send(table, "p1", "/加入 20", 1)
+    send(table, "dealer", "/开始", 2)
+    table[0].run_blackjack_jobs(NOW + timedelta(seconds=62), table[2].id)
+    reply = send(table, "p1", "/要牌", 63)
+    assert reply.count("牌型：") == 1 and "轮到闲家" not in reply
+    assert "\n\n操作：\n/要牌 /停牌 /加倍 /分牌，截止" in reply
+    current = send(table, "p1", "/当前游戏", 64)
+    assert "/加倍 /分牌" in current
+    before = balances(table)
+    for at, action in enumerate(("/分牌", "/加倍"), 65):
+        reply = send(table, "p1", action, at)
+        assert "未扣款" in reply and "/补充保证金" in reply
+    assert balances(table) == before
+    assert len(game(table).runtime["hands"]) == 1
+    send(table, "dealer", "/补充保证金 40", 67)
+    assert "已分 1/2 次" in send(table, "p1", "/分牌", 68)
+    send(table, "p1", "/要牌", 69)
+    assert "已分 2/2 次" in send(table, "p1", "/分牌", 70)
+    reply = send(table, "p1", "/要牌", 71)
+    assert "/加倍" in reply and "/分牌" not in reply
+    before = balances(table)
+    assert "已分牌2次" in send(table, "p1", "/分牌", 72)
+    assert balances(table) == before
+    assert len(game(table).runtime["hands"]) == 3
+    for at in (73, 74, 75):
+        send(table, "p1", "/停牌", at)
+    reply = send(table, "dealer", "/要牌", 76)
+    assert reply.count("牌型：") == 1 and "轮到庄家" not in reply
+    assert "\n\n操作：\n/要牌 /停牌，截止" in reply
+    send(table, "dealer", "/停牌", 77)
     conserved(table)

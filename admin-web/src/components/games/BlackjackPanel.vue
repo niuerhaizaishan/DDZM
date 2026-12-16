@@ -79,7 +79,7 @@ onMounted(load);
     <NTabPane name="rules" tab="规则设置"><SectionCard title="21点规则" description="保存后从新局生效，正在进行的局使用开局时的规则和抽水。">
       <template v-if="rules"><NFormItem label="允许创建新局"><NSwitch v-model:value="rules.enabled" aria-label="允许创建新局" /></NFormItem>
         <div class="blackjack-fields"><NFormItem v-for="field in fields" :key="field.key" :label="field.label"><NInputNumber v-model:value="rules[field.key]" :min="field.min" :max="field.max" :precision="0" :show-button="false" :input-props="{'aria-label':field.label}" /></NFormItem></div>
-        <p>每位闲家报名时自定金额，默认最多8位；保证金承保额度不足时暂不加入、不扣款，可由庄家追加保证金后重试，或降低报名金额。外围仅在发牌前开放60秒，发出首张明牌后闲家开始行动。每人最多分牌3次，各手可加倍；当前两张牌无需相同即可分。关闭开关后已有局正常完成。</p>
+        <p>每位闲家报名时自定金额，默认最多8位；保证金承保额度不足时暂不加入、不扣款，可由庄家追加保证金后重试，或降低报名金额。首张明牌后开放外围60秒，封盘后闲家开始行动。每人最多分牌2次，各手可加倍；当前两张牌无需相同即可分。关闭开关后已有局正常完成。</p>
         <NButton type="primary" :loading="busy" @click="save">保存规则</NButton>
       </template>
     </SectionCard></NTabPane>

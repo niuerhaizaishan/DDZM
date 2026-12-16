@@ -83,6 +83,7 @@ def send(table, who, content, at=0, message_id=None):
         with factory.begin() as session:
             row = session.scalar(select(BlackjackGameRecord).where(BlackjackGameRecord.state == "signup"))
             if row and row.runtime.get("variable_stakes"):
+                row.runtime.pop("maximum_splits", None)
                 row.stake = int(parts[1])
                 row.runtime["variable_stakes"] = False
                 row.runtime["rules"].update(predeal_seconds=15, betting_seconds=30)
