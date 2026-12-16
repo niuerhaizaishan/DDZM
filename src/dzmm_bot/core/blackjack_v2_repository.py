@@ -159,6 +159,7 @@ class BlackjackRepositoryMixin(LegacyBlackjackRepositoryMixin):
             session.add(game)
             session.flush()
             self._apply_balance_change(user, -guarantee, STAKE_SOURCE, now, memo=f"{game.id} 庄家保证金")
+            self._blackjack_record_join(session, game, user.id, now)
             return self._blackjack_status(session, game, now=now)
 
     def blackjack_status(self, platform_id, group_chat_id, now=None):
@@ -242,6 +243,7 @@ class BlackjackRepositoryMixin(LegacyBlackjackRepositoryMixin):
                     return "你已在候场名单中，请等待下一手。"
                 if d["phase"] not in {"signup", "between"} or d["queue"] or len(d["seats"]) >= self._bj_capacity(game):
                     d["queue"].append(uid)
+                    self._blackjack_record_join(session, game, user.id, now)
                     return f"{user.display_name} 已登记候场，从下一手参与，本次未扣款。"
                 if user.balance < game.stake:
                     return "余额不足，本次未扣款。"
@@ -250,6 +252,7 @@ class BlackjackRepositoryMixin(LegacyBlackjackRepositoryMixin):
                 d["seats"].append(dict(user_id=uid, seat=number, leave=False, prepaid=prepaid))
                 if prepaid:
                     self._apply_balance_change(user, -game.stake, STAKE_SOURCE, now, memo=f"{game.id} 首手底注")
+                self._blackjack_record_join(session, game, user.id, now)
                 return f"✅ {user.display_name} 已入座，编号{number}。" + (f"已锁定底注{game.stake}。" if prepaid else "下一手开始才扣底注。") + "\n入座后默认留座，后续每手开始自动扣底注；不再参与请 /退出。\n" + self._blackjack_status(session, game, now=now)
             if command == "/退出":
                 if uid in d["queue"]:

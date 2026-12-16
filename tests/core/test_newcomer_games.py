@@ -12,10 +12,11 @@ from dzmm_bot.core import newcomer
 from dzmm_bot.core.commands import GroupCommandHandler
 from dzmm_bot.core.service import CoreService
 from dzmm_bot.core.newcomer_games import process
-from dzmm_bot.core.newcomer_models import NewcomerSettings, NewcomerTask
+from dzmm_bot.core.newcomer_config import task_groups
+from dzmm_bot.core.newcomer_models import NewcomerReward, NewcomerSettings, NewcomerTask
 from dzmm_bot.core.repository import CoreRepository
 from dzmm_bot.core.schema import (
-    Base, HideAndSeekGameRecord, KingGameRecord, LiarDiceGameRecord, LiarDicePlayerRecord,
+    BalanceTransactionRecord, Base, HideAndSeekGameRecord, KingGamePlayerRecord, KingGameRecord, LiarDiceGameRecord, LiarDicePlayerRecord,
     MemoryAssessmentGameRecord, MemoryAssessmentRoundRecord,
     NumberBombGameRecord, OutboundRecord, RankRecord, TexasHoldemActionRecord,
     UndercoverGamePlayerRecord, UndercoverGameRecord, UndercoverWordSetRecord,
@@ -153,7 +154,7 @@ def test_king_round_requires_participation_and_host_can_credit_both_goals(contex
     assert {participation, host_task} <= tasks(factory, host)
     assert texas_task not in tasks(factory, host)
     idle = next(user for user in users if user.id not in {host.id, king.id})
-    assert participation not in tasks(factory, idle)
+    assert (participation in tasks(factory, idle)) == (participation == "v2:4-1")
 
 
 def test_forced_king_end_does_not_complete_tasks(context):
@@ -208,7 +209,7 @@ def test_liar_dice_call_and_open_qualify_but_idle_seat_does_not(context):
     [(1, "2-5", "4-1"), (2, "v2:4-2", "v2:4-5")],
     indirect=["context"],
 )
-def test_texas_manual_action_counts_host_without_crediting_idle_winner(context, texas_task, host_task):
+def test_texas_organizer_still_needs_to_act_and_v2_credits_every_signup(context, texas_task, host_task):
     repo, factory, group, (host, idle, _) = context
     repo.upsert_direct_chats([(host.platform_id, "direct-host"), (idle.platform_id, "direct-idle")], NOW)
     signup = repo.start_texas_holdem_signup(host.platform_id, 20, NOW, group.id)
@@ -232,12 +233,12 @@ def test_texas_manual_action_counts_host_without_crediting_idle_winner(context, 
         assert action is not None
     assert texas_task in tasks(factory, actor_user)
     assert "2-4" not in tasks(factory, actor_user)
-    assert texas_task not in tasks(factory, other)
+    assert (texas_task in tasks(factory, other)) == (texas_task == "v2:4-2")
     assert (host_task in tasks(factory, actor_user)) == (actor_user.id == host.id)
 
 
 @pytest.mark.parametrize("context", [2], indirect=True)
-def test_texas_settlement_announces_both_newcomers_in_the_game_group(context):
+def test_texas_signup_announces_both_newcomers_in_the_game_group(context):
     repo, factory, group, (host, guest, _) = context
     repo.upsert_direct_chats([(host.platform_id, "host-cards"), (guest.platform_id, "guest-cards")], NOW)
     repo.start_texas_holdem_signup(host.platform_id, 20, NOW, group.id)
@@ -270,7 +271,7 @@ def test_texas_settlement_announces_both_newcomers_in_the_game_group(context):
         ).order_by(OutboundRecord.created_at, OutboundRecord.reply_index, OutboundRecord.id)).all()
         combined = "\n".join(message.text for message in messages)
         settlement_end = combined.index("流水校验：")
-        assert combined.index("一起读博") > settlement_end
+        assert combined.index("一起读博") < settlement_end
         assert all(notice.inbound_message_id is None for notice in notices)
 
 
@@ -354,11 +355,11 @@ def test_blackjack_manual_participants_and_host_get_newcomer_credit(context, mon
     send(host, "/停牌", 171)
     assert {"v2:4-1", "v2:4-5"} <= tasks(factory, host)
     assert "v2:4-1" in tasks(factory, guest)
-    assert "v2:4-1" not in tasks(factory, idle)
+    assert "v2:4-1" in tasks(factory, idle)
 
 
 @pytest.mark.parametrize("context", [2], indirect=True)
-def test_blackjack_void_never_credits_newcomer(context):
+def test_blackjack_void_preserves_signup_credit_without_organizer_credit(context):
     repo, factory, group, (host, guest, _) = context
     repo.open_blackjack(host.platform_id, 50, NOW, group.id)
     repo.blackjack_command("/加入", guest.platform_id, NOW, group.id, amount=10)
@@ -366,13 +367,13 @@ def test_blackjack_void_never_credits_newcomer(context):
         from dzmm_bot.core.schema import BlackjackGameRecord
         game_id = session.scalar(select(BlackjackGameRecord.id))
     assert repo.force_end_gameplay("blackjack", game_id, NOW, group.id)
-    assert "v2:4-1" not in tasks(factory, host)
+    assert "v2:4-1" in tasks(factory, host)
     assert "v2:4-5" not in tasks(factory, host)
-    assert "v2:4-1" not in tasks(factory, guest)
+    assert "v2:4-1" in tasks(factory, guest)
 
 
 @pytest.mark.parametrize("context", [2], indirect=True)
-def test_blackjack_timed_out_player_and_side_bettor_do_not_get_credit(context, monkeypatch):
+def test_blackjack_seated_player_gets_credit_but_side_bettor_does_not(context, monkeypatch):
     from dzmm_bot.core import blackjack_repository
     from dzmm_bot.core.texas_holdem import Card, build_deck
     from tests.core.test_blackjack import LegacyBlackjackHandler
@@ -398,5 +399,95 @@ def test_blackjack_timed_out_player_and_side_bettor_do_not_get_credit(context, m
     send(host, "/要牌", 169)
     send(host, "/停牌", 170)
     assert {"v2:4-1", "v2:4-5"} <= tasks(factory, host)
-    assert "v2:4-1" not in tasks(factory, guest)
+    assert "v2:4-1" in tasks(factory, guest)
     assert "v2:4-1" not in tasks(factory, spectator)
+
+
+def unlock_stage_four(factory, user):
+    with factory.begin() as session:
+        for _, stage in task_groups(newcomer.settings(session))[:3]:
+            for key in stage:
+                newcomer.record_task(session, user.id, key, NOW, f"fixture:{key}")
+
+
+@pytest.mark.parametrize("context", [(2, "sqlite"), (2, "postgres")], indirect=True)
+def test_v2_group_signup_pays_once_before_start_and_rejects_unsuccessful_join(context):
+    repo, factory, group, (host, guest, rejected) = context
+    unlock_stage_four(factory, guest)
+    service = CoreService(repo, GroupCommandHandler(repo))
+
+    def send(key, user, command, seconds):
+        return service.receive_inbound(InboundMessage(
+            key, user.platform_id, command, NOW + timedelta(seconds=seconds),
+            chatroom_id=group.chatroom_id,
+        ))
+
+    send("join-without-game", rejected, "/加入", 1)
+    assert "v2:4-1" not in tasks(factory, rejected)
+    send("open-king", host, "/国王游戏", 2)
+    send("join-king", guest, "/加入", 3)
+    send("join-king", guest, "/加入", 3)
+    send("rejoin-king", guest, "/加入", 4)
+    assert "v2:4-1" in tasks(factory, guest)
+    with factory() as session:
+        game_id = session.scalar(select(KingGameRecord.id))
+    assert repo.force_end_gameplay("king_game", game_id, NOW + timedelta(seconds=5), group.id)
+
+    repo.upsert_direct_chats([(host.platform_id, "join-host"), (guest.platform_id, "join-guest")], NOW)
+    send("open-texas", host, "/德州扑克 20", 6)
+    send("rejected-texas", rejected, "/加入", 7)
+    send("join-texas", guest, "/加入", 8)
+    send("join-texas", guest, "/加入", 8)
+    assert "v2:4-2" not in tasks(factory, rejected)
+    assert "v2:4-2" in tasks(factory, guest)
+    with factory() as session:
+        for slot, seconds in (("v2:4-1", 3), ("v2:4-2", 8)):
+            task = session.get(NewcomerTask, (guest.id, slot))
+            assert task.occurred_at == NOW + timedelta(seconds=seconds)
+            reward = session.get(NewcomerReward, (guest.id, f"task:{slot}"))
+            assert reward.amount == 5
+            assert session.get(BalanceTransactionRecord, reward.transaction_id).amount == 5
+
+
+@pytest.mark.parametrize("context", [(2, "sqlite"), (2, "postgres")], indirect=True)
+def test_signup_rolled_back_to_savepoint_cannot_credit_task(context):
+    repo, factory, group, (host, guest, _) = context
+    repo.start_king_game(host.platform_id, NOW, group.id)
+    with repo.transaction(), repo._session() as session:
+        with pytest.raises(RuntimeError), session.begin_nested():
+            repo.join_king_game(guest.platform_id, NOW + timedelta(seconds=1), group.id)
+            session.flush()
+            raise RuntimeError("withdraw savepoint")
+    assert "v2:4-1" not in tasks(factory, guest)
+    repo.join_king_game(guest.platform_id, NOW + timedelta(seconds=2), group.id)
+    assert "v2:4-1" in tasks(factory, guest)
+
+
+@pytest.mark.parametrize("context", [(2, "sqlite"), (2, "postgres")], indirect=True)
+def test_status_recovers_historical_signup_and_preserves_original_evidence_time(context):
+    repo, factory, group, (host, guest, too_early) = context
+    unlock_stage_four(factory, guest)
+    repo.start_king_game(host.platform_id, NOW, group.id)
+    joined_at = NOW + timedelta(minutes=1)
+    checked_at = NOW + timedelta(minutes=15)
+    with factory.begin() as session:
+        game_id = session.scalar(select(KingGameRecord.id))
+        session.add_all([
+            KingGamePlayerRecord(game_id=game_id, user_id=guest.id, roster_order=2, state="signup", joined_at=joined_at),
+            KingGamePlayerRecord(game_id=game_id, user_id=too_early.id, roster_order=3, state="signup",
+                                 joined_at=NOW - timedelta(seconds=1)),
+        ])
+    service = CoreService(repo, GroupCommandHandler(repo))
+    for user in (guest, guest, too_early):
+        service.receive_inbound(InboundMessage(
+            str(uuid4()), user.platform_id, "/新手 全部", checked_at, chatroom_id=group.chatroom_id,
+        ))
+    with factory() as session:
+        task = session.get(NewcomerTask, (guest.id, "v2:4-1"))
+        assert task.occurred_at == joined_at
+        assert task.evidence == f"game:king_game:{game_id}"
+        reward = session.get(NewcomerReward, (guest.id, "task:v2:4-1"))
+        assert reward.paid_at == checked_at
+        ledger = session.get(BalanceTransactionRecord, reward.transaction_id)
+        assert (ledger.occurred_at, ledger.amount) == (checked_at, 5)
+        assert session.get(NewcomerTask, (too_early.id, "v2:4-1")) is None

@@ -372,7 +372,7 @@ def test_late_ack_cannot_start_voided_hand(table,monkeypatch):
 
 
 @pytest.mark.parametrize("void",[False,True])
-def test_newcomer_receives_credit_only_for_nonvoid_manual_play(table,monkeypatch,void):
+def test_newcomer_signup_credit_survives_voided_hand(table,monkeypatch,void):
     from dzmm_bot.core import newcomer
     from dzmm_bot.core.newcomer_models import NewcomerTask
     with table[1].begin() as s:
@@ -380,6 +380,8 @@ def test_newcomer_receives_credit_only_for_nonvoid_manual_play(table,monkeypatch
         for name in ("dealer","p1"):
             newcomer.enroll(s,s.scalar(select(UserRecord.id).where(UserRecord.platform_id==name)),NOW,group_id=table[2].id)
     start(table,monkeypatch,[("hearts",10),("spades",10),("clubs",8),("diamonds",7)])
+    with table[1]() as s:
+        assert s.get(NewcomerTask, (iter_user(table,"p1")[0], "v2:4-1")) is not None
     send(table,"p1","/停牌",5)
     if void:
         table[0].force_end_gameplay("blackjack",game(table).id,NOW+timedelta(seconds=6),table[2].id)
@@ -388,7 +390,7 @@ def test_newcomer_receives_credit_only_for_nonvoid_manual_play(table,monkeypatch
         send(table,"dealer","/结束游戏",7)
     with table[1]() as s:
         credited=set(s.scalars(select(NewcomerTask.task_id).where(NewcomerTask.user_id==iter_user(table,"p1")[0])))
-        assert ("v2:4-1" in credited) == (not void)
+        assert "v2:4-1" in credited
 
 
 def test_signup_refunds_included_in_actual_session_ledger(table):

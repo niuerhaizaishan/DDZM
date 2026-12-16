@@ -4,18 +4,18 @@ from sqlalchemy import event, inspect, select
 from uuid import UUID
 
 from . import newcomer
-from .newcomer_config import conflict_insert
-from .newcomer_models import NewcomerGameActor, NewcomerPlayer
+from .newcomer_config import conflict_insert, current_plan
+from .newcomer_models import NewcomerGameActor, NewcomerPlayer, NewcomerTask
 from .newcomer_player import credit_single
 from .schema import (
-    BlackjackGameRecord, BlackjackHandRecord, BlackjackWagerRecord, BlameGameRecord, BlameGameTransferRecord, HideAndSeekGameRecord,
-    KingGameRecord, KingGameRoundRecord, LiarDiceGameRecord, LiarDiceRoundRecord,
+    BalanceTransactionRecord, BlackjackGameRecord, BlackjackHandRecord, BlackjackWagerRecord, BlameGamePlayerRecord, BlameGameRecord, BlameGameTransferRecord, HideAndSeekGameRecord,
+    KingGamePlayerRecord, KingGameRecord, KingGameRoundRecord, LiarDiceGameRecord, LiarDicePlayerRecord, LiarDiceRoundRecord,
     MemoryAssessmentGameRecord, MemoryAssessmentParticipantRecord, MemoryAssessmentRoundRecord,
-    NeverHaveIEverGameRecord, NeverHaveIEverResponseRecord, NeverHaveIEverRoundRecord,
-    NumberBombGameRecord, NumberBombRoundPlayerRecord, NumberBombRoundRecord,
-    TexasHoldemActionRecord, TexasHoldemGameRecord, TruthTradeAnswerRecord,
+    NeverHaveIEverGameRecord, NeverHaveIEverPlayerRecord, NeverHaveIEverResponseRecord, NeverHaveIEverRoundRecord,
+    NumberBombGameRecord, NumberBombMemberRecord, NumberBombRoundPlayerRecord, NumberBombRoundRecord,
+    TexasHoldemActionRecord, TexasHoldemGameRecord, TexasHoldemPlayerRecord, TruthTradeAnswerRecord,
     TruthTradeGameRecord, TruthTradeQuestionRecord, TruthTradePlayerRecord,
-    UndercoverGameRecord, UndercoverSessionRecord, UndercoverVoteRecord,
+    UndercoverGameRecord, UndercoverSessionMemberRecord, UndercoverSessionRecord, UndercoverVoteRecord,
     UserRecord, beijing_now,
 )
 
@@ -35,6 +35,115 @@ GAMES = {
 }
 
 
+# Membership models carry the accepted registration time. Undercover signs up
+# for a session spanning rounds, and Number Bomb also accepts queued joins.
+REGISTRATIONS = {
+    KingGamePlayerRecord: ("king_game", KingGameRecord, "game_id", "joined_at"),
+    LiarDicePlayerRecord: ("liar_dice", LiarDiceGameRecord, "game_id", "joined_at"),
+    TruthTradePlayerRecord: ("truth_trade", TruthTradeGameRecord, "game_id", "joined_at"),
+    NeverHaveIEverPlayerRecord: ("never_have_i_ever", NeverHaveIEverGameRecord, "game_id", "joined_at"),
+    BlameGamePlayerRecord: ("blame_bomb", BlameGameRecord, "game_id", "joined_at"),
+    NumberBombMemberRecord: ("number_bomb", NumberBombGameRecord, "game_id", "queued_at"),
+    UndercoverSessionMemberRecord: ("undercover", UndercoverSessionRecord, "session_id", "joined_at"),
+    TexasHoldemPlayerRecord: ("texas_holdem", TexasHoldemGameRecord, "game_id", "joined_at"),
+}
+PENDING_JOINS = "newcomer_game_joins"
+
+
+def queue_join(session, kind, game_model, game_id, user_id, at):
+    tx = session.get_nested_transaction() or session.get_transaction()
+    session.info.setdefault(PENDING_JOINS, []).append((tx, kind, game_model, game_id, user_id, at))
+
+
+def _join_slot(kind):
+    return "v2:4-2" if kind == "texas_holdem" else "v2:4-1"
+
+
+def _credit_join(session, kind, game_id, group_id, uid, at, *, awarded_at=None):
+    player = session.get(NewcomerPlayer, uid)
+    if player is None or not current_plan(player.rules):
+        return []
+    slot = _join_slot(kind)
+    previous = session.get(NewcomerTask, (uid, slot))
+    if previous is not None and previous.occurred_at <= at:
+        return []
+    session.info.setdefault("newcomer_notice_contexts", {})[uid] = (group_id, awarded_at or at)
+    return newcomer.record_task(
+        session, uid, slot, at, f"game:{kind}:{game_id}", awarded_at=awarded_at,
+    )
+
+
+def _blackjack_join_evidence(session, uid, start, stop):
+    dealer = session.execute(select(BlackjackGameRecord.id, BlackjackGameRecord.group_chat_id, BlackjackGameRecord.created_at)
+        .where(BlackjackGameRecord.dealer_user_id == uid, BlackjackGameRecord.created_at.between(start, stop))
+        .order_by(BlackjackGameRecord.created_at, BlackjackGameRecord.id).limit(1)).first()
+    if dealer:
+        yield dealer
+    # Seat stakes carry their actual payment time. Old free queues and seats
+    # without a timestamp cannot be reconstructed from the wallet.
+    stakes = session.execute(select(BalanceTransactionRecord.memo, BalanceTransactionRecord.occurred_at)
+        .where(BalanceTransactionRecord.user_id == uid, BalanceTransactionRecord.source == "blackjack_stake",
+               BalanceTransactionRecord.amount < 0, BalanceTransactionRecord.occurred_at.between(start, stop))
+        .order_by(BalanceTransactionRecord.occurred_at, BalanceTransactionRecord.id))
+    for memo, at in stakes:
+        if not memo:
+            continue
+        is_public_table = memo.startswith("bj3:")
+        identity = memo.split(":", 2)[1] if is_public_table else memo.partition(" ")[0]
+        try:
+            game_id = UUID(identity)
+        except ValueError:
+            continue
+        if is_public_table:
+            game = session.get(BlackjackGameRecord, game_id)
+            role = (game.runtime or {}).get("people", {}).get(str(uid), {}).get("role", "") if game else ""
+            if not role.startswith("闲家"):
+                continue
+            first_stake = session.scalar(select(BalanceTransactionRecord.occurred_at)
+                .where(BalanceTransactionRecord.user_id == uid, BalanceTransactionRecord.source == "blackjack_stake",
+                       BalanceTransactionRecord.amount < 0, BalanceTransactionRecord.memo.like(f"bj3:{game_id}:%"))
+                .order_by(BalanceTransactionRecord.occurred_at).limit(1))
+            if first_stake == at:
+                yield game_id, game.group_chat_id, at
+                break
+        else:
+            _, _, label = memo.partition(" ")
+            if label == "首手底注" or (label.startswith("闲家") and label.endswith(" 底注")):
+                game = session.get(BlackjackGameRecord, game_id)
+                if game:
+                    yield game_id, game.group_chat_id, at
+                    break
+
+
+def reconcile_joins(session, player, at):
+    if not current_plan(player.rules) or newcomer.user_is_blocked(session, player.user_id):
+        return []
+    uid = player.user_id
+    missing = {slot for slot in ("v2:4-1", "v2:4-2") if session.get(NewcomerTask, (uid, slot)) is None}
+    candidates = {slot: [] for slot in missing}
+    for member, (kind, game, fk, timestamp) in REGISTRATIONS.items():
+        slot = _join_slot(kind)
+        if slot not in missing:
+            continue
+        joined_at = getattr(member, timestamp)
+        first = session.execute(select(game.id, game.group_chat_id, joined_at)
+            .join(member, getattr(member, fk) == game.id)
+            .where(member.user_id == uid, joined_at.between(player.started_at, at))
+            .order_by(joined_at, game.id).limit(1)).first()
+        if first:
+            game_id, group_id, joined = first
+            candidates[slot].append((joined, kind, game_id, group_id))
+    if "v2:4-1" in missing:
+        for game_id, group_id, joined in _blackjack_join_evidence(session, uid, player.started_at, at):
+            candidates["v2:4-1"].append((joined, "blackjack", game_id, group_id))
+    notices = []
+    for slot in sorted(candidates):
+        if candidates[slot]:
+            joined, kind, game_id, group_id = min(candidates[slot])
+            notices.extend(_credit_join(session, kind, game_id, group_id, uid, joined, awarded_at=at))
+    return notices
+
+
 def observe(repo, session):
     """Install once on repository sessions, including scheduled job sessions."""
     if session.info.get("newcomer_games_observed"):
@@ -48,6 +157,10 @@ def observe(repo, session):
         for row in current.new | current.dirty:
             model = type(row)
             attrs = {attr.key for attr in inspect(row).attrs if attr.history.has_changes()}
+            if registration := REGISTRATIONS.get(model):
+                kind, game, fk, timestamp = registration
+                if row in current.new or timestamp in attrs:
+                    queue_join(current, kind, game, getattr(row, fk), row.user_id, getattr(row, timestamp))
             if isinstance(row, BlackjackGameRecord) and row.rules_version == 1 and message and message.content.strip() in {"/要牌", "/停牌"}:
                 state_history = inspect(row).attrs.state.history
                 seat_history = inspect(row).attrs.current_seat.history
@@ -82,6 +195,18 @@ def observe(repo, session):
                     command = parts[0] if parts else ""
                     if command in {"/问", "/问吧", "/问题"} and "state" in attrs:
                         changes.append(("truth_question", row, message.sender_platform_id))
+
+    @event.listens_for(session, "after_soft_rollback")
+    def discard_joins(current, rolled_back):
+        pending = current.info.get(PENDING_JOINS, [])
+        def survived(item):
+            tx = item[0]
+            while tx is not None:
+                if tx is rolled_back:
+                    return False
+                tx = tx.parent
+            return True
+        pending[:] = [item for item in pending if survived(item)]
 
     @event.listens_for(session, "before_commit")
     def finish(current):
@@ -234,6 +359,12 @@ def process(repo, session, *, deliver_notices=True):
     token = repo._active_session.set(session)
     try:
         session.flush()
+        if not session.in_nested_transaction():
+            joins = session.info.pop(PENDING_JOINS, ())
+            for _, kind, model, game_id, uid, at in sorted(joins, key=lambda item: (str(item[4]), item[5])):
+                game = session.get(model, game_id)
+                if game:
+                    _credit_join(session, kind, game_id, game.group_chat_id, uid, at)
         changes = session.info.pop("newcomer_game_changes", [])
         finals = {}
         for action, row, actor in changes:

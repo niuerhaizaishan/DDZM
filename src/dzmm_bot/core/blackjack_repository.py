@@ -122,7 +122,13 @@ class BlackjackRepositoryMixin:
             self._apply_balance_change(
                 dealer, -guarantee, STAKE_SOURCE, now, memo=f"{game.id} 庄家保证金",
             )
+            self._blackjack_record_join(session, game, dealer.id, now)
             return self._blackjack_status(session, game)
+
+    @staticmethod
+    def _blackjack_record_join(session, game, user_id, now):
+        from .newcomer_games import queue_join
+        queue_join(session, "blackjack", BlackjackGameRecord, game.id, user_id, now)
 
     def blackjack_status(self, platform_id: str, group_chat_id: UUID) -> str:
         with self._session() as session:
@@ -236,6 +242,8 @@ class BlackjackRepositoryMixin:
             self._apply_balance_change(
                 user, -amount, STAKE_SOURCE, now, memo=f"{game.id} {target}",
             )
+            if not is_side:
+                self._blackjack_record_join(session, game, user.id, now)
             currency = self.get_game_settings().currency_name
             return f"{user.display_name}：{target} 已确认，锁定 {amount} {currency}。"
 

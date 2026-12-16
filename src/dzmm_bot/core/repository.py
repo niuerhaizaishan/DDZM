@@ -17498,6 +17498,8 @@ class CoreRepository(BlackjackRepositoryMixin, RelationshipsMixin, ClubRepositor
                     player.position = next_position
                     player.state = "active"
                     player.withdrawn_at = None
+                    from .newcomer_games import queue_join
+                    queue_join(session, "truth_trade", TruthTradeGameRecord, game.id, user.id, now)
                 session.flush()
                 status = (
                     "joined_signup" if game.state == "signup" else "joined_midway"

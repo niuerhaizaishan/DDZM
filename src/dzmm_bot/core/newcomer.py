@@ -82,7 +82,7 @@ def enroll(session, user, at, *, group_id=None):
     return record_task(session, employee.id, "1-1", at, f"enroll:{employee.id}", current_task="v2:1-1")
 
 
-def record_task(session, user, task_id, at, evidence, *, method="primary", exclusive_key=None, current_task=None):
+def record_task(session, user, task_id, at, evidence, *, method="primary", exclusive_key=None, current_task=None, awarded_at=None):
     if (task_id not in TASKS and task_id not in CURRENT_TASKS) or not evidence:
         raise ValueError("未知任务或缺少完成凭据")
     player = _player(session, user, lock=True)
@@ -114,11 +114,12 @@ def record_task(session, user, task_id, at, evidence, *, method="primary", exclu
         session.add(NewcomerTask(user_id=player.user_id, task_id=task_id, occurred_at=at,
                                  evidence=evidence, method=method, exclusive_key=exclusive_key))
     session.flush()
-    notices = _settle(session, player, at)
+    awarded_at = awarded_at or at
+    notices = _settle(session, player, awarded_at)
     if not existing and f"task:{task_id}" not in _receipts(session, player.user_id):
         label = with_current_copy(player.rules)["task_labels"][task_id]
         notice = f"新手任务「{label}」已完成，奖励将在对应阶段解锁后到账。"
-        _queue_notices(session, player.user_id, at, [notice])
+        _queue_notices(session, player.user_id, awarded_at, [notice])
         notices.append(notice)
     return notices
 
@@ -236,7 +237,10 @@ def _settle(session, player, at):
 
 def reconcile(session, user, at):
     player = _player(session, user, lock=True)
-    return _settle(session, player, at) if player else []
+    if player is None:
+        return []
+    from .newcomer_games import reconcile_joins
+    return reconcile_joins(session, player, at) + _settle(session, player, at)
 
 
 def update_preferences(session, user, *, reminders=None, direction=None, choices=None):

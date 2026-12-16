@@ -76,8 +76,8 @@ CURRENT_TASKS = {
     "v2:3-3": ("选择部门", "发送 /加入部门 部门名 提交申请。已有部门或有效待审申请也算。"),
     "v2:3-4": ("一夜暴富", "在群里成功购买一注彩票，例如 /购买彩票 机选。"),
     "v2:3-5": ("升职规划", "在群里发送 /职位 查看职位。"),
-    "v2:4-1": ("游戏时间", "有效参与一局多人小游戏并等到正常结算。"),
-    "v2:4-2": ("一起读博", "报名参加德州扑克，手动行动并等到结算。"),
+    "v2:4-1": ("游戏时间", "成功报名加入一局支持的多人小游戏（德州扑克单独计入 4-2）。"),
+    "v2:4-2": ("一起读博", "在开放德州扑克的群里成功报名入座。"),
     "v2:4-3": ("暗网交易", "私聊正式上架商品，或对他人商品成功报价。"),
     "v2:4-4": ("捧个钱场", "在随机事件开放打赏时，给参演员工成功打赏。"),
     "v2:4-5": ("组织委员", "自己发起并参与一局单人或多人游戏，直到正常结算。"),
@@ -146,6 +146,12 @@ def with_current_copy(rules):
             instructions["v2:2-2"] = CURRENT_TASKS["v2:2-2"][1]
         if instructions.get("v2:2-5") == "引用接受互动的员工消息发送 /凿，完成一次互动。":
             instructions["v2:2-5"] = CURRENT_TASKS["v2:2-5"][1]
+        for key, previous in {
+            "v2:4-1": "有效参与一局多人小游戏并等到正常结算。",
+            "v2:4-2": "报名参加德州扑克，手动行动并等到结算。",
+        }.items():
+            if instructions.get(key) == previous:
+                instructions[key] = CURRENT_TASKS[key][1]
         return {**rules, "welcome_text": welcome_text, "task_labels": labels, "instructions": instructions}
     key = ACKNOWLEDGEMENT_TASK
     default_label, default_instruction = TASKS[key]

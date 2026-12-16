@@ -184,6 +184,7 @@ class BlackjackRepositoryMixin(PreviousBlackjackRepositoryMixin):
             session.flush()
             self._bj3_people(game, user, "庄家")
             self._bj3_money(game, user, -guarantee, STAKE_SOURCE, now)
+            self._blackjack_record_join(session, game, user.id, now)
             return self._blackjack_status(session, game)
 
     def blackjack_command(self, command, platform_id, now, group_chat_id, *, seat=None, amount=None, game_id=None):
@@ -236,6 +237,7 @@ class BlackjackRepositoryMixin(PreviousBlackjackRepositoryMixin):
                 d["hands"].append(dict(user_id=uid, seat=number, index=0, cards=[], amount=amount, state="active", doubled=False))
                 self._bj3_people(game, user, f"闲家{number}")
                 self._bj3_money(game, user, -amount, STAKE_SOURCE, now)
+                self._blackjack_record_join(session, game, user.id, now)
                 return f"{user.display_name} 入座闲家{number}，锁定 {amount}。当前 {len(d['seats'])}/{d['rules']['maximum_players']} 人。"
             if command == "/补充保证金":
                 if not dealer or d["phase"] not in {"signup", "predeal", "betting", "players", "dealer"}:
