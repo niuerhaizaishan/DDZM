@@ -1,6 +1,10 @@
 """Behavioral coverage for the public table's variable stakes and guarantee."""
 from datetime import timedelta
 
+from sqlalchemy import select
+
+from dzmm_bot.core.schema import OutboundRecord
+
 import pytest
 
 from tests.core.test_blackjack_v3 import NOW, balances, conserved, game, rig, send, table, postgres_database
@@ -23,11 +27,10 @@ def test_eight_seats_high_seat_side_bets_and_settlement(table, monkeypatch):
         assert f"闲家{seat} +1" in send(table, "p9", f"/外围 闲家{seat} 1", seat + 10)
     assert "1～8" in send(table, "p9", "/边注 闲家9 1", 19)
     repo.run_blackjack_jobs(NOW + timedelta(seconds=70), table[2].id)
-    repo.run_blackjack_jobs(NOW + timedelta(seconds=130), table[2].id)
     for seat in range(1, 9):
-        assert f"轮到闲家{seat} " in send(table, f"p{seat}", "/当前游戏", 130 + seat * 2)
-        send(table, f"p{seat}", "/停牌", 131 + seat * 2)
-    assert "流水校验" in send(table, "dealer", "/停牌", 149)
+        assert f"轮到闲家{seat} " in send(table, f"p{seat}", "/当前游戏", 70 + seat * 2)
+        send(table, f"p{seat}", "/停牌", 71 + seat * 2)
+    assert "流水校验" in send(table, "dealer", "/停牌", 89)
     conserved(table)
 
 
@@ -97,7 +100,7 @@ def test_help_uses_requested_guide(table):
     for line in (
         "【真人坐庄 21 点】", "/21点 保证金：开桌坐庄", "/加入 金额：报名锁底注",
         "/边注 闲家1 20：押注闲家获胜", "/加倍：追加底注，只补一张后停牌",
-        "/分牌：可追加底注拆分", "/要牌 /停牌：首张后的外围封盘后行动",
+        "/分牌：可追加底注拆分", "/要牌 /停牌：外围封盘并发出首张明牌后行动",
     ):
         assert line in text
 
@@ -115,21 +118,37 @@ def test_variable_stakes_guarantee_and_public_hands(table, monkeypatch):
     assert game(table).guarantee == 150
     assert "外围开放" in send(table, "dealer", "/开始", 10)
     assert "+10" in send(table, "p3", "/外围 闲家1 10", 20)
-    table[0].run_blackjack_jobs(NOW + timedelta(seconds=69), table[2].id)
+    repo = table[0]
+    repo.run_blackjack_jobs(NOW + timedelta(seconds=60), table[2].id)
+    repo.run_blackjack_jobs(NOW + timedelta(seconds=61), table[2].id)
     assert game(table).runtime["phase"] == "predeal"
-    table[0].run_blackjack_jobs(NOW + timedelta(seconds=70), table[2].id)
-    assert game(table).runtime["phase"] == "betting"
-    table[0].run_blackjack_jobs(NOW + timedelta(seconds=129), table[2].id)
-    assert game(table).runtime["phase"] == "betting"
-    table[0].run_blackjack_jobs(NOW + timedelta(seconds=130), table[2].id)
-    assert "闲家1A" not in send(table, "p1", "/当前游戏", 131)
-    send(table, "p1", "/要牌", 132)
-    assert "分牌 +20" in send(table, "p1", "/分牌", 133)
-    assert "闲家1A" in send(table, "p1", "/停牌", 134)
-    send(table, "p1", "/停牌", 135)
-    result = send(table, "p2", "/停牌", 136)
+    assert not game(table).dealer_cards
+    assert "+10" in send(table, "p3", "/外围 闲家1 10", 69)
+    before = balances(table)
+    # This command reaches the deadline before the scheduler does.
+    assert "已封盘" in send(table, "p3", "/外围 闲家1 10", 70, "deadline-bet")
+    send(table, "p3", "/外围 闲家1 10", 70, "deadline-bet")
+    repo.run_blackjack_jobs(NOW + timedelta(seconds=70), table[2].id)
+    assert "已封盘" in send(table, "p3", "/边注 闲家1 10", 71)
+    assert balances(table) == before
+    dealt = game(table)
+    assert dealt.runtime["phase"] == "players" and dealt.current_seat == 1
+    assert dealt.deadline == NOW + timedelta(seconds=190)
+    assert len(dealt.deck) == 49 and len(dealt.dealer_cards) == 1
+    assert all(len(hand["cards"]) == 1 for hand in dealt.runtime["hands"])
+    assert len(dealt.runtime["bets"]) == 2
+    with table[1]() as session:
+        texts = list(session.scalars(select(OutboundRecord.text)))
+    assert sum(text.startswith("【外围最后10秒】") for text in texts) == 1
+    assert sum(text.startswith("【21点·首张明牌】") for text in texts) == 1
+    assert "闲家1A" not in send(table, "p1", "/当前游戏", 71)
+    send(table, "p1", "/要牌", 72)
+    assert "分牌 +20" in send(table, "p1", "/分牌", 73)
+    assert "闲家1A" in send(table, "p1", "/停牌", 74)
+    send(table, "p1", "/停牌", 75)
+    result = send(table, "p2", "/停牌", 76)
     assert "【所有闲家牌型】" in result and "闲家1A" in result and "闲家1B" in result and "闲家2" in result
-    result = send(table, "dealer", "/停牌", 137)
+    result = send(table, "dealer", "/停牌", 77)
     assert "金额单位：" not in result and "流水校验" in result
     conserved(table)
 
@@ -171,10 +190,9 @@ def test_player_quits_forfeits_hand_and_following_side_bet(table, monkeypatch):
     send(table, "p3", "/边注 闲家1 10", 4)
     assert "判负" in send(table, "p1", "/退出", 5)
     table[0].run_blackjack_jobs(NOW + timedelta(seconds=63), table[2].id)
-    table[0].run_blackjack_jobs(NOW + timedelta(seconds=123), table[2].id)
     assert game(table).runtime["current"] == 1
-    send(table, "p2", "/停牌", 124)
-    send(table, "dealer", "/停牌", 125)
+    send(table, "p2", "/停牌", 64)
+    send(table, "dealer", "/停牌", 65)
     g = game(table)
     assert g.runtime["hands"][0]["result"] == "loss"
     assert g.runtime["bets"][0]["result"] == "loss"

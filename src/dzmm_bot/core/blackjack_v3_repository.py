@@ -23,7 +23,7 @@ from .texas_holdem import build_deck
 
 
 DEFAULT_RULES = dict(enabled=True, maximum_players=8, maximum_buy_in=100, maximum_opening_guarantee=99999,
-                     signup_seconds=120, predeal_seconds=60, betting_seconds=60,
+                     signup_seconds=120, predeal_seconds=60, betting_seconds=0,
                      reminder_seconds=10, action_seconds=120)
 PHASES = dict(signup="报名", predeal="外围开放", betting="首张明牌", players="闲家行动",
               dealer="庄家行动", settlement="待结算", finished="已结算", cancelled="已作废")
@@ -61,7 +61,8 @@ class BlackjackRepositoryMixin(PreviousBlackjackRepositoryMixin):
             # games, but never silently apply insurance/private-card settings here.
             stored = ({"enabled": row.rules.get("enabled", True), **row.rules.get("public_v3", {})}
                       if row else {})
-            return {**DEFAULT_RULES, **stored, "predeal_seconds": 60, "betting_seconds": 60,
+            return {**DEFAULT_RULES, **stored, "predeal_seconds": DEFAULT_RULES["predeal_seconds"],
+                    "betting_seconds": DEFAULT_RULES["betting_seconds"],
                     "rake_percent": self.get_club_game_economy_settings("blackjack").rake_percent}
 
     def set_blackjack_settings(self, values):
@@ -72,14 +73,18 @@ class BlackjackRepositoryMixin(PreviousBlackjackRepositoryMixin):
             raise ValueError("开关须为布尔值")
         limits = {"maximum_players": (1, 8), "maximum_buy_in": (1, 99999), "maximum_opening_guarantee": (1, 99999),
                   "rake_percent": (0, 100)}
-        limits.update({k: (10, 3600) for k in DEFAULT_RULES if k.endswith("_seconds")})
+        limits.update({k: (10, 3600) for k in DEFAULT_RULES if k.endswith("_seconds") and k != "betting_seconds"})
         for key, (low, high) in limits.items():
             if type(values[key]) is not int or not low <= values[key] <= high:
                 raise ValueError(f"{key} 须为 {low}～{high} 的整数")
-        if values["predeal_seconds"] != 60 or values["betting_seconds"] != 60:
-            raise ValueError("外围两个等待阶段均为60秒")
-        if values["reminder_seconds"] >= values["betting_seconds"]:
-            raise ValueError("最后提醒须短于首张后的外围时间")
+        if values["predeal_seconds"] != DEFAULT_RULES["predeal_seconds"]:
+            raise ValueError("发牌前外围时间固定为60秒")
+        # Older admin tabs can still submit their previous read-only value.
+        if type(values["betting_seconds"]) is not int or values["betting_seconds"] not in {0, 60}:
+            raise ValueError("发牌后不开放外围")
+        values["betting_seconds"] = DEFAULT_RULES["betting_seconds"]
+        if values["reminder_seconds"] >= values["predeal_seconds"]:
+            raise ValueError("最后提醒须短于发牌前的外围时间")
         with self.transaction(), self._session() as session:
             self._lock_gameplay_gate(session)
             row = session.get(BlackjackSettingsRecord, 1)
@@ -202,6 +207,9 @@ class BlackjackRepositoryMixin(PreviousBlackjackRepositoryMixin):
                 expired = self._blackjack_expire(session, game, now)
                 if expired:
                     self._blackjack_announce(group_chat_id, expired)
+                if (command == "/边注" and not game.runtime["rules"]["betting_seconds"]
+                        and game.runtime["phase"] in {"players", "dealer", "settlement", "finished"}):
+                    return "外围已封盘，本局不再接受下注。"
                 return "上一阶段已到时，请按最新提示操作。"
             d = game.runtime
             user = session.scalar(select(UserRecord).where(UserRecord.platform_id == platform_id).with_for_update())
@@ -291,7 +299,7 @@ class BlackjackRepositoryMixin(PreviousBlackjackRepositoryMixin):
                     return "仅庄家可在报名时 /开始。"
                 if not d["seats"]:
                     return "至少1位闲家后才能开始。"
-                game.state, d["phase"] = "betting", "predeal"
+                game.state, d["phase"], d["reminded"] = "betting", "predeal", False
                 game.deadline = now + timedelta(seconds=d["rules"]["predeal_seconds"])
                 roster = "、".join(f"闲家{p['seat']} {d['people'][p['user_id']]['name']}" for p in d["seats"])
                 return (f"【21点·外围开放】\n{roster}\n/边注 闲家1 20，可多次下注、投注不同闲家。\n"
@@ -436,23 +444,22 @@ class BlackjackRepositoryMixin(PreviousBlackjackRepositoryMixin):
         if d["phase"] == "signup":
             return self._bj3_prepare_settlement(session, game, now, void=True, reason="报名超时")
         if d["phase"] == "predeal":
-            betting_deadline = game.deadline + timedelta(seconds=d["rules"]["betting_seconds"])
+            betting_seconds = d["rules"]["betting_seconds"]
             deck = list(build_deck())
             SystemRandom().shuffle(deck)
             game.deck = [[c.suit, c.rank] for c in deck]
             game.dealer_cards = [self._blackjack_draw(game)]
             for h in d["hands"]:
                 h["cards"] = [self._blackjack_draw(game)]
-            d["phase"], d["reminded"] = "betting", False
-            game.deadline = betting_deadline
-            if now >= betting_deadline:
-                cards = ["【21点·首张明牌】", f"庄家 {d['dealer_name']}：{_hand(game.dealer_cards)}"]
-                cards.extend(f"{self._bj3_label(h, d)} {d['people'][h['user_id']]['name']}：{_hand(h['cards'])}" for h in d["hands"])
-                return "\n".join(cards) + "\n" + self._blackjack_expire(session, game, now)
-            remaining = max(0, int((betting_deadline - now).total_seconds()))
-            return self._blackjack_status(session, game) + f"\n外围还剩{remaining}秒，封盘后闲家开始行动。"
+            betting_deadline = game.deadline + timedelta(seconds=betting_seconds)
+            if betting_seconds and now < betting_deadline:
+                d["phase"], d["reminded"] = "betting", False
+                game.deadline = betting_deadline
+                remaining = int((betting_deadline - now).total_seconds())
+                return self._blackjack_status(session, game) + f"\n外围还剩{remaining}秒，封盘后闲家开始行动。"
+            return self._bj3_close_betting(session, game, now, show_first_cards=True)
         if d["phase"] == "betting":
-            return f"【外围已封盘】{len(d['bets'])}笔，共 {sum(b['amount'] for b in d['bets'])}。\n" + self._bj3_next(session, game, now)
+            return self._bj3_close_betting(session, game, now)
         if d["phase"] == "players":
             h = d["hands"][d["current"]]
             h["state"] = "stood"
@@ -460,6 +467,16 @@ class BlackjackRepositoryMixin(PreviousBlackjackRepositoryMixin):
         if d["phase"] == "dealer":
             return f"庄家超时停牌：{_hand(game.dealer_cards)}\n" + self._bj3_prepare_settlement(session, game, now)
         return self._bj3_try_settle(session, game, now)
+
+    def _bj3_close_betting(self, session, game, now, *, show_first_cards=False):
+        d = game.runtime
+        lines = []
+        if show_first_cards:
+            lines = ["【21点·首张明牌】", f"庄家 {d['dealer_name']}：{_hand(game.dealer_cards)}"]
+            lines.extend(f"{self._bj3_label(h, d)} {d['people'][h['user_id']]['name']}：{_hand(h['cards'])}" for h in d["hands"])
+        lines.append(f"【外围已封盘】{len(d['bets'])}笔，共 {sum(b['amount'] for b in d['bets'])}。")
+        lines.append(self._bj3_next(session, game, now))
+        return "\n".join(lines)
 
     def run_blackjack_jobs(self, now, group_chat_id):
         with self.transaction(), self._session() as session, self._bj3_scope(session):
@@ -473,11 +490,16 @@ class BlackjackRepositoryMixin(PreviousBlackjackRepositoryMixin):
                 text = self._blackjack_expire(session, game, now)
                 if text:
                     self._blackjack_announce(group_chat_id, text)
-            elif (game.runtime["phase"] == "betting" and not game.runtime["reminded"]
-                  and now >= game.deadline - timedelta(seconds=game.runtime["rules"]["reminder_seconds"])):
-                game.runtime["reminded"] = True
-                self._blackjack_announce(group_chat_id,
-                f"【外围最后{game.runtime['rules']['reminder_seconds']}秒】\n{game.deadline:%H:%M:%S} 统一封盘，可继续 /边注 闲家1 20。")
+            else:
+                d = game.runtime
+                reminder_phase = "betting" if d["rules"]["betting_seconds"] else "predeal"
+                seconds = d["rules"]["reminder_seconds"]
+                if d["phase"] == reminder_phase and not d.get("reminded") and now >= game.deadline - timedelta(seconds=seconds):
+                    d["reminded"] = True
+                    self._blackjack_announce(
+                        group_chat_id,
+                        f"【外围最后{seconds}秒】\n{game.deadline:%H:%M:%S} 统一封盘，可继续 /边注 闲家1 20。",
+                    )
 
     @staticmethod
     def _bj3_check_ledger(session, game):
